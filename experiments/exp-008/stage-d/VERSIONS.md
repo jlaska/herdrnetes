@@ -34,6 +34,32 @@ Reproducibility mechanics: pinned base, apt snapshot, `SOURCE_DATE_EPOCH=1793827
 - H_B vs H_B2: all 13 layer diff-ids identical (so the root filesystem is byte-identical); the `Config` (entrypoint, user, env, workdir) is identical; the only difference is the label `io.herdrnetes.exp008d.digest-control` (`none` vs `control-b2`), hence different image id and manifest digest.
 - H_A vs H_B: layers 3 (the `herdr` COPY) and 13 (the manifest layer holding `herdr_sha256`) differ; the other 11 layers are identical.
 
+## 2a. Pre-D1 rebuild with the corrected `hn-attach` (PR #56; supersedes §2 for D1)
+
+§1's `hn-attach` row and the §2 table are **historical D0 evidence**: they were built from `hn-attach` sha256 `7058636f…369bcb`
+(261 lines), before the workspace-targeting correction. The images for D1 must contain the corrected file, sha256
+`b4ecc6afd3aec93c07398fa0d39c71b97083582406a2ec2936c307bf1a8a4bd1` (283 lines, PR #56).
+
+Rebuilt locally on 2026-11-29 with `image/build.sh <variant> r1|r2` (`--no-cache`), using the same pinned inputs as §1. Nothing was
+pushed (D-5 still applies).
+
+| Variant | Herdr | Manifest digest (OCI, local; r1 = r2) | Image id (r1 = r2) |
+|---|---|---|---|
+| H_A | 0.9.4 | `sha256:a65506ba87a81c5114a8a77c658daba7f23902315f9b5c021f6de576015b60a3` | `a9832adeda9095390e8b338ba2514a2ffa2b390842a8aca51e4187476d226b79` |
+| H_B | 0.9.5 | `sha256:a54508637e1e5d5efd01075771063acf06ccb4daf52715056e2146fed0ef63ae` | `e7a844eff3cfc3dc012b7b4e0e63674de3bb44117642185327c098d8abe01791` |
+| H_B2 (digest-only control) | 0.9.5 | `sha256:13203f5aed0a97f054dc8ab83741efa0867ec3127575bb2d124cc82eda47e81b` | `7f11b6d1f815ec92db7f0b76c2994483a69caed2ad65f83dfc4a8260e434be1a` |
+
+[O] r1 = r2 for all three. Each image has 13 layers. The `hn-attach` inside each image equals the repo file. Checked inside each
+image with `--network=none`, the herdr and openshell binaries match the §1 sha256 pins and print `herdr 0.9.4` / `0.9.5` /
+`0.9.5` and `openshell 0.1.9`. `tests/image/run.sh` with `REBUILD_CHECK=1`: `PASS 74 / FAIL 0 / SKIP 0`. As in §2, a pushed
+image yields different digests; D1 must pin the digest the owner actually pushes.
+
+Runtime shell check: in H_B, `/bin/sh` is dash 0.5.12-12 and coreutils is 9.7. Running `tests/hn-attach/run.sh` inside H_B with
+`DASH=/usr/bin/dash` gave `PASS 247 / FAIL 2` before the test fix. Both failures were the `sigign` scenario (dash and
+`bash --posix`). The cause is in the test harness: GNU `timeout` 9.7 resets an inherited `SIG_IGN` for SIGHUP. Observed in H_B,
+`trap '' HUP` gives `SigIgn …01` directly and `…00` under `timeout`; the host's coreutils 9.12 keeps it. The test now sets the
+ignore inside `timeout`. A re-run of the fixed suite under dash in H_B is pending (see the PR #56 notes).
+
 ## 3. Image content decisions (Containerfile versus EXP-002)
 
 | Change | Reason |

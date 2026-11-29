@@ -141,7 +141,8 @@ scenarios() {
   setup herdr-fail; modes "rc 0"; echo 1 >"$SIM/herdr-rc"; runha $S
   chk "herdr register failure is logged, session still proceeds" '[ $RC -eq 0 ] && grep -q "event=register .*rc=1" "$T/err"'
 
-  setup sigign; modes "rc 0"; ( trap '' HUP; exec timeout 90 $SHCMD "$HA" $S </dev/null >"$T/out" 2>"$T/err" ); RC=$?
+  # The ignore is set inside timeout: GNU timeout 9.7 (Debian trixie, the image) resets an inherited SIG_IGN for HUP; 9.12 keeps it.
+  setup sigign; modes "rc 0"; ( exec timeout 90 sh -c 'trap "" HUP; exec "$@"' sh $SHCMD "$HA" $S </dev/null >"$T/out" 2>"$T/err" ); RC=$?
   chk "signals ignored on entry: loud warning, warn event, sigign logged with the HUP bit, still runs (exit 0)" '[ $RC -eq 0 ] && grep -q "WARNING SIGHUP and/or SIGTERM are IGNORED" "$T/err" && grep -q "event=warn sandbox=$S reason=signals_ignored" "$T/err" && v=$(sed -n "s/.*event=start .* sigign=\([0-9a-f]*\) .*/\1/p" "$T/err") && [ -n "$v" ] && [ $(( 0x$v & 1 )) -eq 1 ]'
   # ---- review fixes (M1, M3, M4, m1-m6)
   setup m1-reset; modes "rc 255" "attach 3 255" "rc 255"; HN_ATTACH_RESET_AFTER_S=2 HN_ATTACH_RETRY_TOTAL_S=3 runha $S
