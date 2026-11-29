@@ -183,7 +183,7 @@ D1 is **unblocked only if all of B1-B8 hold**. Any "no" or "unknown" in B1-B4 is
 | B3 | The run principal's `sub` is a member (role `user`) of **exactly one** scratch OpenShell workspace, and of no other (including `default`). Only that workspace holds the run's provider. | O-4, O-7 | 4.1-4.3, 5.5 |
 | B4 | Positive and negative identity probes by the owner agree: `whoami` shows `identity_provider: oidc`, roles `[user_role]`; other workspaces are denied. | O-6, O-7 | 4.2, 2.6 |
 | B5 | `scopes_claim`: record it. Not a blocker either way (3.4). If set, the IdP client's scopes include `sandbox:read`, `sandbox:write` **and `config:read`** (needed by `sandbox get`; not necessarily `openshell:all`). If unset, the IdP scopes are not enforced and must not be cited as a control. | O-1, O-5 | 3.1-3.4 |
-| B5b | **Positive scope probe (D1 gate):** as the principal, `openshell sandbox get <S> --workspace <scratch>` succeeds (exercises `GetSandbox` + `GetSandboxConfig`), and `sandbox get <X> --workspace default` returns the masked NotFound. | O-7 | 3.3, 4.2 |
+| B5b | **Positive scope probe (D1 gate):** as the principal, `openshell sandbox get <S> --workspace <scratch>` succeeds (exercises `GetSandbox` + `GetSandboxConfig`), and `sandbox get <X> --workspace default` returns the masked NotFound for an `<X>` that **exists** in `default` (an absent name gives NotFound to members too). | O-7 | 3.3, 4.2 |
 | B6 | CLI compatibility: the IdP accepts `client_secret_post`; issues a token whose `aud` equals the gateway `audience`, and whose roles claim path is populated for the service account; the token lifetime is known; the IdP discovery document is reachable from the Herdr pod; the metadata bootstrap (1.5) is accepted by `hn-attach`. | O-5, O-11, O-12 | 1.2-1.8 |
 | B7 | D-T8 (vii) method decided and **has a positive control**: either the OCSF stream (JSONL or OTLP) is already enabled, or the owner accepts a gateway config change to enable it, or the owner accepts reading gateway stdout and shows that `OCSF API:` lines appear for an owner mutation. Without one of these, D-T8 (vii) must be recorded as **not measurable**, not as PASS. | O-1, O-8, O-9 | 7.1-7.7 |
 | B8 | D-T7a P3 chosen (Section 6). | owner decision | 9.3, 1.11 |
@@ -314,32 +314,87 @@ openshell workspace member list --workspace default
 Post: workspace names (rename to `<scratch>`/`default`), and for each member list only `role` and the count, with
 subjects as `<sub-1>`, `<sub-2>`. State whether the scratch workspace exists and holds only the run's provider.
 
-**O-6. Identity as the dedicated principal.** Resolves B2, B4, Q1.13, Q4.5. Run **after** you have created the IdP
-client (O-5), in a fresh isolated config dir, using your own shell. Never share the secret or the token.
+**O-6 + O-7 (+ O-11). Identity and isolation as the dedicated principal: one owner-run script.** Resolves B2, B3,
+B4, B5b, Q1.13, Q4.5. Run it **after** you have created the IdP client (O-5), yourself, in your own interactive terminal:
 ```
-env -i PATH="$PATH" HOME="$(mktemp -d)" XDG_CONFIG_HOME="$(mktemp -d)" \
-  OPENSHELL_OIDC_CLIENT_SECRET="$(read -rs s; echo "$s")" \
-  openshell gateway add <endpoint> --name d4check --oidc-issuer <issuer> --oidc-client-id <client-id> \
-    --oidc-audience <audience> --oidc-scopes "sandbox:read sandbox:write config:read"
-env -i PATH="$PATH" HOME=... XDG_CONFIG_HOME=... openshell -g d4check whoami --output json
+experiments/exp-008/stage-d/d1/owner-identity-check.sh
 ```
-Post `whoami` with `subject` replaced by `<sa-subject>`: `identity_provider`, `roles`, `scopes` (must include `config:read` when `scopes_claim` is set), and whether
-`display_name` is empty. (`whoami` is `GetCurrentUser`: bearer-only, no role or scope required, read-only.) Delete the
-temporary dirs afterwards. This also proves 1.2-1.5 end to end against your IdP.
+[`d1/owner-identity-check.sh`](d1/owner-identity-check.sh) replaces the earlier inline commands. Those commands lost
+the temporary directories between calls, and they passed the secret through `env` argv.
 
-**O-7. Isolation probes as the principal (read-only).** Resolves B3, B4, Q4.2, Q4.3.
-```
-openshell -g d4check workspace list
-openshell -g d4check sandbox list --workspace <SCRATCH_WS>
-openshell -g d4check sandbox list --workspace default
-openshell -g d4check sandbox get <S> --workspace <SCRATCH_WS>
-openshell -g d4check sandbox get <X> --workspace default
-openshell -g d4check workspace member list --workspace default
-```
-Post the exit status and first error line for each, with names redacted. Expected in RBAC with correct membership:
-`workspace list` shows exactly the scratch workspace; scratch `sandbox list` succeeds; the two `default` calls are
-denied. **Do not** run `workspace create`, `member add`, or `sandbox create` as the principal. Under auth-only those
-would succeed and mutate state.
+- **Checks before the secret is used.**
+  - It requires an interactive terminal. This is a convenience against accidental non-interactive runs, **not** a
+    control: a same-UID agent can fake a terminal.
+  - It refuses an openshell whose version is not 0.1.9, and it refuses a non-`https://` issuer or endpoint.
+  - On the terminal only, it shows the resolved openshell path and sha256 (with a warning if it is not the pinned
+    linux-musl build), the issuer host, the gateway host and the client id. It then requires a typed `yes` before
+    it reads the secret.
+  - Check these yourself: a preset `OC_*` variable or an earlier `openshell` on PATH would otherwise decide where the
+    secret goes.
+- **Private root.** It creates **one** private temporary root (`umask 077`, mode 0700) and points `HOME` and
+  `XDG_CONFIG_HOME` at it for **every** openshell call.
+- **Setup and read-only phases are separate:**
+  - **SETUP (contacts the IdP only, not the gateway).** `gateway add <endpoint> --name d4check --oidc-issuer ...
+    --oidc-client-id ... --oidc-audience ... --oidc-scopes "<granted scopes>"` registers the gateway in the temporary
+    root and runs the client-credentials grant (1.4).
+    - The secret is read with `read -s` from the terminal into a shell variable.
+    - It is exported only into that one child's environment, through a subshell, never through argv, so it does not
+      show in `ps`.
+    - It is unset right after.
+    - It is never written to a file, the repo or shell history.
+    - The token cache's mode is printed. The token's claims are printed as names, shapes and match booleans only (O-11).
+  - **READ-ONLY (gateway).** `whoami --output json`, then the probes below. No secret is in the environment for these
+    calls; they use the cached token. The script never issues create, member add, delete, exec, connect or forward.
+- **Same-UID limits (general).**
+  - While `gateway add` runs, the secret is in that process's `/proc/<pid>/environ`.
+  - The token cache sits in the temporary root for the duration of the run.
+  - Modes 0700/0600 protect both only against other UIDs, not against processes of your own UID.
+  - So run it in a session where no agent is active.
+- **Cleanup.** On every exit, including Ctrl-C, the temporary root, which holds the metadata and the token cache, is
+  removed. The IdP token is **not revoked** by this; it expires after the printed `lifetime_s`.
+- **Non-secret inputs.** The endpoint, issuer, client id, audience, scopes, workspace and sandbox names are prompted
+  for, or taken from `OC_*` environment variables. They are typed at a prompt, so they stay out of the shell history.
+- **Output.**
+  - The subject is replaced by `<sa-subject>`, including the server's `--subject` hint in denial messages.
+  - URLs, UUIDs and the names you typed are replaced by placeholders.
+  - Role and scope names are posted.
+  - Redaction is string-based. Read the output before posting it, especially if one of your names is a substring of
+    another.
+
+Request **only the scopes O-5 shows as granted**. If `scopes_claim` is set, an IdP may refuse a token request for a scope
+the client lacks.
+
+| Probe | Call | RPC: scope, role | Expected (RBAC, correct membership) | Status |
+|---|---|---|---|---|
+| — | `whoami` | `GetCurrentUser`: none (bearer only) | `identity_provider: oidc`; `roles` = `[user_role]` and no `admin_role`; `scopes` include `config:read` when `scopes_claim` is set | required |
+| R1 | `sandbox list --workspace <scratch>` | `ListSandboxes`: `sandbox:read`, workspace `user` | succeeds | required |
+| R2 | `sandbox get <S> --workspace <scratch>` | `GetSandbox` `sandbox:read` + `GetSandboxConfig` `config:read`, workspace `user` | succeeds (B5b); needs an existing sandbox | required (skipped and reported if no sandbox is given) |
+| R3 | `sandbox list --workspace <other>` | `ListSandboxes`: `sandbox:read`, workspace `user` | `PermissionDenied` "not a member of workspace" (exact text only) | required |
+| R4 | `sandbox get <X> --workspace <other>` | `GetSandbox`: `sandbox:read`, workspace `user` | masked `NotFound` "sandbox not found"; evidence **only if `<X>` exists** in `<other>` | required (INCONCLUSIVE when no existing `<X>` is given) |
+| W1 | `workspace list` | `ListWorkspaces`: **`workspace:read`**, role `user` | lists only `<scratch>` | **optional** |
+| W2 | `workspace member list --workspace <other>` | `ListWorkspaceMembers`: **`workspace:read`**, workspace `user` | denied (non-member) | **optional** |
+
+RPC annotations: `OS/proto/openshell.proto:32-35,83-89,456-463,816-822,852-858`. **VERIFIED-FROM-SOURCE.**
+
+- The required probes use only `sandbox:read` and `config:read`. They are inside the scopes recommended in B5.
+- W1 and W2 need `workspace:read`, which the recommended scope set does **not** include. So W1 and W2 are optional.
+  Run them only if `scopes_claim` is unset or `workspace:read` is granted (`OC_WORKSPACE_PROBES=yes`).
+- A `scope '...' required` failure is reported as **INCONCLUSIVE**. It is **not** evidence that the sandbox is
+  isolated, and it is not evidence that it is not isolated.
+- **What a denial does and does not show** (`OS/crates/openshell-server/src/auth/workspace_authz.rs:153-194`;
+  `grpc/sandbox.rs:197-233`):
+  - The membership lookup does not check that the workspace exists. A mistyped `<other>` also returns "not a member".
+    R3 therefore counts only if `<other>` exists (per O-4) and R1 passed.
+  - `GetSandbox` returns the same masked NotFound to a non-member and to a member asking for an absent sandbox. R4
+    therefore counts only for a sandbox that exists in `<other>`.
+  - Any other denial text, such as an ingress 403/404, is reported INCONCLUSIVE.
+- An unexpected success of R3 or R4 is reported as a B1/B3 failure: D1 stays BLOCKED.
+- B3 ("member of exactly one workspace") rests on O-4 (your Platform Admin member lists) when W1/W2 are not run. R3/R4
+  show only that the one `<other>` workspace you name is denied.
+- The real subject is never in the posted output. For the D-T8 filter (Section 5 step 1), `OC_SHOW_SUBJECT=1`
+  prints it to your terminal only, marked `LOCAL ONLY`. It can also be read at the IdP (4.5).
+- **Do not** run `workspace create`, `member add`, or `sandbox create` as the principal. Under auth-only they would
+  succeed and mutate state.
 
 ### Tier C: IdP and operational facts
 
@@ -349,8 +404,8 @@ accepted (client authentication = secret); service account holds the realm role 
 `admin_role`; an audience mapper makes `aud` equal the gateway `audience`; the client's scopes (list names only; confirm `config:read` is granted);
 the access-token lifespan (minutes); no refresh/offline tokens issued; the secret can be revoked and rotated by you.
 
-**O-11. Token claims (names and shapes only).** Resolves B2, B6, Q1.13. In your shell, with a token you obtained
-yourself and never paste:
+**O-11. Token claims (names and shapes only).** Resolves B2, B6, Q1.13. The O-6/O-7 script already prints this, from the
+token in its temporary root; it never prints the token itself. The manual form below is only for a token you obtained another way and never paste:
 ```
 printf '%s' "$TOKEN" | cut -d. -f2 | tr '_-' '/+' | awk '{while(length($0)%4)$0=$0"=";print}' | base64 -d \
  | uv run python -I -c 'import sys,json;c=json.load(sys.stdin);print({"aud":c.get("aud"),"azp":c.get("azp"),"lifetime_s":c["exp"]-c["iat"],"roles":(c.get("realm_access") or {}).get("roles"),"scope":c.get("scope"),"sub_is_uuid":len(str(c["sub"]))==36})'

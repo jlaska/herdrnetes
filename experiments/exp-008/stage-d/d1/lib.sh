@@ -211,6 +211,9 @@ declare -A HXS=(
   [backups]='for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done'
   [hclock]='date +%s%3N'
   [hnlog]='cat -- /run/hn-attach/hn-attach.log 2>/dev/null'
+  # D1 credential-file preflight: who the container runs as, and the mounted Secret file's type, mode and owner, plus
+  # whether this UID can OPEN it. `(: <f)` opens and closes without reading; the content is never read or printed.
+  [credperm]='f=${HN_ATTACH_CRED_FILE:-/var/run/hn-attach/credential/env}; echo "uid=$(id -u) gid=$(id -g) groups=$(id -G | tr " " ,)"; if [ -e "$f" ]; then echo "target=$(stat -L -c "%F|%a|%u|%g" -- "$f")"; else echo "target=missing"; fi; if (: <"$f") 2>/dev/null; then echo "readable=yes"; else echo "readable=no"; fi'
   [scan]='n=0; for p in /home/herdr /run/herdr /tmp; do c=$(grep -rIlE "sk-ant-|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+" -- $p 2>/dev/null | wc -l); echo "files_with_key_or_jwt $p $c"; done; echo "oidc_token_json $(find /home/herdr /run/herdr /tmp -name oidc_token.json 2>/dev/null | wc -l)"; e=0; for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline; do tr "\0" "\n" <$f 2>/dev/null | grep -qE "sk-ant-|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+" && e=$((e+1)); done; echo "proc_hits $e"'
 )
 declare -A WXS=(
@@ -219,6 +222,22 @@ declare -A WXS=(
   [clock]='date +%s%3N'
   [ptysize]='pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); stty -F /proc/$pid/fd/0 size 2>&1'
 )
+# cred_preflight_ok <credperm output> [uid] [fsgroup]: the projected Secret file is a regular file that the container
+# UID can open, with no write bit and no world bits, owned by that UID or group-owned by fsGroup. Prints the reason.
+cred_preflight_ok() {
+  local f=$1 uid=${2:-1000} fsg=${3:-1000} t typ mode ou og
+  grep -qx "uid=$uid gid=[0-9]* groups=.*" "$f" || { echo "container is not running as uid $uid"; return 1; }
+  grep -q -E "^uid=.* groups=(.*,)?$fsg(,.*)?$" "$f" || { echo "fsGroup $fsg is not among the container's groups"; return 1; }
+  t=$(sed -n 's/^target=//p' "$f"); [ -n "$t" ] && [ "$t" != missing ] || { echo "credential file missing"; return 1; }
+  IFS='|' read -r typ mode ou og <<<"$t"
+  [ "$typ" = "regular file" ] || { echo "credential target is not a regular file ($typ)"; return 1; }
+  [[ $mode =~ ^[0-7]{3,4}$ ]] || { echo "unparsable mode ($mode)"; return 1; }
+  (( (8#$mode & 8#0222) == 0 )) || { echo "credential file is writable (mode $mode)"; return 1; }
+  (( (8#$mode & 8#0007) == 0 )) || { echo "credential file has world permission bits (mode $mode)"; return 1; }
+  [ "$ou" = "$uid" ] || [ "$og" = "$fsg" ] || { echo "credential file is owned by $ou:$og, neither uid $uid nor group $fsg"; return 1; }
+  grep -qx 'readable=yes' "$f" || { echo "uid $uid cannot open the credential file (mode $mode owner $ou:$og; check fsGroup and the Secret defaultMode)"; return 1; }
+  echo "ok mode=$mode owner=$ou:$og"
+}
 KXH() { # KXH <script-id> [arg]: exec a fixed script in the Herdr pod
   local id=$1 s
   s=${HXS[$id]:-}

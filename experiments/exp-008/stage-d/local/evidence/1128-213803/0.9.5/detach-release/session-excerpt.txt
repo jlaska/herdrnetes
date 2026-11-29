@@ -1,2 +1,0 @@
-# session.json version: 3
-# agent_resume entries: []

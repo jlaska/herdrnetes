@@ -1,5 +1,10 @@
 # hn-attach (P0 + P2) report, EXP-008 Stage D0 (agent-generated; offline/local only; nothing committed)
 
+> **Closeout note (2026-11-29, owner review of #55):** this report is kept as written.
+> - The per-scenario captures of `1128-211203`, `1128-213803` and `1128-223024` are no longer in Git. Only their `records.txt` and `binaries.txt` are kept.
+> - The complete evidence is the final run `local/evidence/1128-230946/`. The index is [local/evidence/README.md](../local/evidence/README.md).
+> - The test counts below are intermediate. The final counts are in [../README.md](../README.md).
+
 Files (all under experiments/exp-008/stage-d/):
 - image/hn-attach (POSIX sh, ~175 lines)
 - tests/hn-attach/{run.sh,pty_run.py,stubs/openshell,stubs/herdr}

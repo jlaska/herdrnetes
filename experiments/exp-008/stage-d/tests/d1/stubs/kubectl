@@ -29,6 +29,7 @@ version) exit 0 ;;
   case $a in
   *"-- sh -c date +%s%3N") date +%s%3N ;;
   *HN_GATEWAY_ENDPOINT*) cat "$SIM/endpoint" ;;
+  *"readable=yes"*) cat "$SIM/credperm" 2>/dev/null || printf 'uid=1000 gid=1000 groups=1000\ntarget=regular file|440|0|1000\nreadable=yes\n' ;;
   *hn-attach.log*) cat "$SIM/hnlog" 2>/dev/null ;;
   *session.json*) cat "$SIM/session" 2>/dev/null || echo '{"version":3,"workspaces":[{"tabs":[{"panes":{"1":{"agent_resume":{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","exp008d-1128-1200","1000"]}}}}]}]}' ;;
   *session-backups*) cat "$SIM/backups" 2>/dev/null ;;

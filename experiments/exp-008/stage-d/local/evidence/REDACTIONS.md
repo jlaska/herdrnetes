@@ -13,3 +13,5 @@ local username.
 - **What did not change:** no other content.
 - **Why this is allowed:** these files had never been committed, so this is a pre-publication redaction, not an edit of
   recorded evidence.
+
+**Closeout note (2026-11-29).** The four redacted captures listed above belong to runs whose per-scenario captures are no longer in Git (see [README.md](README.md)). The redacted copies are kept unchanged in the workstation archive. This note does not alter the redaction record.

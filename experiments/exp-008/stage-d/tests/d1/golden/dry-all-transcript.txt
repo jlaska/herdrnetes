@@ -13,6 +13,7 @@ KW apply -f <E>/rendered/herdr-statefulset.yaml
 KW -n herdrnetes-exp008d-1128-1200 rollout status statefulset/herdr --timeout=240s
 K -n herdrnetes-exp008d-1128-1200 wait --for=condition=Ready pod/herdr-0 --timeout=240s
 KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c printenv HN_GATEWAY_ENDPOINT
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c f=${HN_ATTACH_CRED_FILE:-/var/run/hn-attach/credential/env}; echo "uid=$(id -u) gid=$(id -g) groups=$(id -G | tr " " ,)"; if [ -e "$f" ]; then echo "target=$(stat -L -c "%F|%a|%u|%g" -- "$f")"; else echo "target=missing"; fi; if (: <"$f") 2>/dev/null; then echo "readable=yes"; else echo "readable=no"; fi
 KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c cat -- /run/hn-attach/hn-attach.log 2>/dev/null
 CLIENT start geometry=100x30 target=herdrnetes-exp008d-1128-1200/herdr-0
 O sandbox create --name exp008d-1128-1200 --from ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16 --detach --tty --restart-policy never --no-auto-providers --label exp008.run=1128-1200 --label exp008.stage=d1 -- /usr/local/bin/counter.sh /sandbox/out

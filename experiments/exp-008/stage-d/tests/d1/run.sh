@@ -518,6 +518,70 @@ rr LIVE_HERDR_NS=livens >/dev/null; chk "render: STORAGE_CLASS alone is not enou
 o=$(rr LIVE_HERDR_NS=livens STORAGE_CLASS=fast-ssd); chk "render with both set" 0 "$?"; has "storage class parameterized" "storageClassName: fast-ssd" "$(cat "$SC/rl/herdr-statefulset.yaml")"; has "live namespace parameterized" "kubernetes.io/metadata.name: livens" "$(cat "$SC/rl/herdr-statefulset.yaml")"
 rr RENDER_ALLOW_PLACEHOLDER=1 >/dev/null; chk "render with RENDER_ALLOW_PLACEHOLDER=1 keeps the documented defaults" 0 "$?"; has "default storage class longhorn" "storageClassName: longhorn" "$(cat "$SC/rl/herdr-statefulset.yaml")"
 
+echo "== 13. D1 credential-file preflight (owner review #55 item 3; parser and harness wiring only, no cluster)"
+cp_case() { printf '%b' "$2" >"$SC/cp-$1.txt"; L dry-run "cred_preflight_ok '$SC/cp-$1.txt' 1000 1000"; }
+o=$(cp_case ok 'uid=1000 gid=1000 groups=1000\ntarget=regular file|440|0|1000\nreadable=yes\n'); chk "preflight: 0440 root:fsGroup, readable -> ok" 0 "$?"; has "...records mode and owner" "ok mode=440 owner=0:1000" "$o"
+cp_case own 'uid=1000 gid=1000 groups=1000\ntarget=regular file|400|1000|1000\nreadable=yes\n' >/dev/null; chk "preflight: 0400 owned by uid 1000 -> ok" 0 "$?"
+o=$(cp_case unread 'uid=1000 gid=1000 groups=1000\ntarget=regular file|400|0|1000\nreadable=no\n'); chk "preflight: 0400 root-owned, not openable -> refused" 1 "$?"; has "...names fsGroup/defaultMode" "check fsGroup and the Secret defaultMode" "$o"
+o=$(cp_case world 'uid=1000 gid=1000 groups=1000\ntarget=regular file|444|0|1000\nreadable=yes\n'); chk "preflight: world-readable -> refused" 1 "$?"; has "...world bits" "world permission bits" "$o"
+o=$(cp_case wr 'uid=1000 gid=1000 groups=1000\ntarget=regular file|640|0|1000\nreadable=yes\n'); chk "preflight: writable -> refused" 1 "$?"
+o=$(cp_case root 'uid=0 gid=0 groups=0\ntarget=regular file|440|0|1000\nreadable=yes\n'); chk "preflight: container running as root -> refused" 1 "$?"
+o=$(cp_case nofsg 'uid=1000 gid=1000 groups=1000,5\ntarget=regular file|440|0|1000\nreadable=yes\n'); chk "preflight: groups list containing 1000 with others -> ok" 0 "$?"
+o=$(cp_case nog 'uid=1000 gid=2000 groups=2000\ntarget=regular file|440|0|1000\nreadable=yes\n'); chk "preflight: fsGroup not applied -> refused" 1 "$?"
+o=$(cp_case miss 'uid=1000 gid=1000 groups=1000\ntarget=missing\nreadable=no\n'); chk "preflight: missing file -> refused" 1 "$?"
+o=$(cp_case other 'uid=1000 gid=1000 groups=1000\ntarget=regular file|440|0|0\nreadable=yes\n'); chk "preflight: root:root 0440 -> refused (neither uid nor fsGroup)" 1 "$?"
+o=$(cp_case dir 'uid=1000 gid=1000 groups=1000\ntarget=directory|550|0|1000\nreadable=yes\n'); chk "preflight: a directory -> refused" 1 "$?"
+s_cp=$(grep -c 'credperm\|readable=yes' "$Ed/transcript.txt"); chk "dry-run transcript runs the preflight once, in the herdr step" 1 "$s_cp"
+hasnt "the preflight script never reads the file content (no cat/head/source of the credential)" "cat -- \"\$f\"" "$(grep -F 'readable=yes' "$D/d1/lib.sh")"
+n=$((n + 1000)); newsim; S stub-exec 1128-1200 pre >/dev/null 2>&1 </dev/null; S stub-exec 1128-1200 apply >/dev/null 2>&1 </dev/null   # fresh sim index (subshell newsim calls do not advance n)
+printf 'uid=1000 gid=1000 groups=1000\ntarget=regular file|400|0|1000\nreadable=no\n' >"$SIM/credperm"
+o=$(S stub-exec 1128-1200 herdr 2>&1 </dev/null); rc=$?; chk "stub-exec herdr step stops (exit 3) on an unreadable credential file" 3 "$rc" || true; [ "$rc" = 3 ] || tail -n 4 <<<"$o"; has "...with the preflight reason" "credential file preflight failed" "$o"
+n=$((n + 1)); newsim; S stub-exec 1128-1200 pre >/dev/null 2>&1 </dev/null; S stub-exec 1128-1200 apply >/dev/null 2>&1 </dev/null
+o=$(S stub-exec 1128-1200 herdr 2>&1 </dev/null); chk "stub-exec herdr step passes the preflight on 0440 root:1000" 0 "$?"; has "...and records it" "ok mode=440 owner=0:1000" "$(cat "$HXD/run/1128-1200/e/obs/cred-preflight.txt" 2>/dev/null)"
+r=$(cat "$SC/rl/herdr-statefulset.yaml" 2>/dev/null)
+has "rendered StatefulSet: runAsUser 1000" "runAsUser: 1000" "$r"; has "rendered StatefulSet: fsGroup 1000" "fsGroup: 1000" "$r"; has "rendered StatefulSet: Secret defaultMode 0400" "defaultMode: 0400" "$r"
+
+echo "== 14. owner-only identity check script (owner review #55 item 2; stub openshell, no IdP, no gateway)"
+OCS=$D/d1/owner-identity-check.sh
+oc() { # oc <sim> [extra env...]: run the owner script under env -i with the stub, parameters from env, the secret on stdin
+  local sim=$1; shift; mkdir -p "$sim"
+  printf 'yes\nS3cr3t-value-xyz\n' | env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" TMPDIR="$sim" OC_SIM="$sim" OC_TEST=1 \
+    OPENSHELL_BIN="$T/stubs/openshell-owner" OC_ENDPOINT=https://gw.test:8080 OC_ISSUER=https://idp.test/realms/r OC_CLIENT_ID=cid-x OC_AUDIENCE=aud-x \
+    OC_SCOPES="sandbox:read sandbox:write config:read" OC_SCRATCH_WS=scratch-ws OC_SCRATCH_SANDBOX=sbx-1 OC_OTHER_WS=default OC_OTHER_SANDBOX=sbx-2 \
+    OC_ROLES_CLAIM=realm_access.roles OC_WORKSPACE_PROBES=yes OC_TTY_OUT="$sim/tty.out" "$@" "$OCS" 2>&1; }
+o=$(printf 'x\n' | env -i PATH=/usr/bin:/bin OPENSHELL_BIN=/bin/true "$OCS" 2>&1); chk "owner script refuses without a terminal (agent guard)" 2 "$?"
+o=$(printf 'x\n' | env -i PATH=/usr/bin:/bin OC_TEST=1 OPENSHELL_BIN=/bin/true "$OCS" 2>&1); chk "OC_TEST is refused outside the test sentinel (KUBECONFIG=/dev/null)" 2 "$?"
+O1=$SC/oc1; o=$(oc "$O1"); chk "owner script (RBAC-like stub) exits 0" 0 "$?"
+nc=$(cat "$O1/n"); chk "openshell calls: 1 setup + whoami + 4 required + 2 optional probes" 8 "$nc"
+chk "secret never appears in any argv" 0 "$(cat "$O1"/argv.* | grep -c 'S3cr3t')"
+chk "secret is in the environment of exactly one call (gateway add)" 1 "$(grep -l 'OPENSHELL_OIDC_CLIENT_SECRET=S3cr3t-value-xyz' "$O1"/env.* | wc -l)"
+has "...and that call is the setup" "gateway add" "$(cat "$O1/argv.1")"
+chk "every call uses the same isolated HOME" 1 "$(grep -h '^HOME=' "$O1"/env.* | sort -u | wc -l)"
+chk "every call uses the same isolated XDG_CONFIG_HOME" 1 "$(grep -h '^XDG_CONFIG_HOME=' "$O1"/env.* | sort -u | wc -l)"
+chk "HOME is not the caller's HOME" 0 "$(grep -c -x "HOME=$HOME" "$O1/env.1")"
+chk "caller env is not inherited (only PATH, HOME, XDG_CONFIG_HOME, OPENSHELL_NO_BROWSER, LANG, secret on setup; PWD/SHLVL/_ from bash)" 0 "$(cat "$O1"/env.* | cut -d= -f1 | sort -u | grep -v -x -E 'PATH|HOME|XDG_CONFIG_HOME|OPENSHELL_NO_BROWSER|LANG|OPENSHELL_OIDC_CLIENT_SECRET|PWD|SHLVL|_|OLDPWD' | wc -l)"
+chk "no create/add-member/delete/exec/connect issued" 0 "$(cat "$O1"/argv.* | grep -c -E 'create|member add|delete|exec|connect|forward')"
+hasnt "output: no secret" "S3cr3t" "$o"; hasnt "output: no subject (non-UUID, incl. the server's --subject hint)" "svc-principal" "$o"; hasnt "output: no endpoint" "gw.test" "$o"; hasnt "output: no issuer" "idp.test" "$o"
+hasnt "output: no workspace name" "scratch-ws" "$o"; hasnt "output: no sandbox name" "sbx-" "$o"; hasnt "output: no JWT" "eyJ" "$o"
+has "whoami subject redacted" '"subject": "<sa-subject>"' "$o"
+has "claims: audience match reported as a boolean" '"aud_contains_gateway_audience": true' "$o"; has "claims: lifetime" '"lifetime_s": 300' "$o"; has "claims: roles at the claim path" '"roles_at_claim_path": ["openshell-user"]' "$o"
+has "token cache mode reported" "token cache: present, mode 600" "$o"
+has "R1 scratch list as expected" "R1   required" "$o"; has "R3: PermissionDenied not-a-member is the expected list denial" "as expected (PermissionDenied: not a member" "$o"; has "R4: masked NotFound for an existing <X>" "as expected (masked NotFound" "$o"
+has "owner is shown what receives the secret (terminal only), then asked to confirm" "About to send the principal's secret" "$(cat "$O1/tty.out")"
+hasnt "...and that confirmation is not in the postable output" "About to send" "$o"
+O10=$SC/oc10; mkdir -p "$O10"; touch "$O10/rolehint"; o=$(oc "$O10"); has "a printed denial line has its --subject hint redacted" "--subject <sa-subject>" "$o"; hasnt "...no subject in that output" "svc-principal" "$o"; has "...and the insufficient role is INCONCLUSIVE/UNEXPECTED, not as expected" "MISSING_ROLE" "$o"
+has "W1 workspace list without workspace:read is INCONCLUSIVE, not an isolation result" "INCONCLUSIVE: the token lacks the scope" "$o"
+has "cleanup reported" "cleanup: temporary HOME/XDG (registration + token cache) removed" "$o"
+chk "temporary root removed" 0 "$(find "$O1" -maxdepth 1 -name 'hn-owner-check.*' | wc -l)"
+O2=$SC/oc2; mkdir -p "$O2"; touch "$O2/authonly"; o=$(oc "$O2"); has "auth-only-like gateway: other workspace readable is flagged" "UNEXPECTED SUCCESS" "$o"
+O3=$SC/oc3; mkdir -p "$O3"; touch "$O3/noscope"; o=$(oc "$O3"); has "missing sandbox:read on the scratch probe is an UNEXPECTED FAILURE / INCONCLUSIVE, never 'as expected'" "INCONCLUSIVE: the token lacks the scope" "$o"
+O5=$SC/oc5; o=$(oc "$O5" OC_OTHER_SANDBOX=); has "R4 with a random absent sandbox name is INCONCLUSIVE (a member would also get NotFound)" "INCONCLUSIVE: <X> is a random absent name" "$o"
+O6=$SC/oc6; o=$(oc "$O6" OC_ISSUER=http://idp.test/realms/r); chk "a non-https issuer is refused before the secret prompt" 2 "$?"; chk "...and openshell is never called" 0 "$(cat "$O6/n" 2>/dev/null || echo 0)"
+O7=$SC/oc7; mkdir -p "$O7"; o=$(printf 'no\nS3cr3t-value-xyz\n' | env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" KUBECONFIG=/dev/null TMPDIR="$O7" OC_TEST=1 OPENSHELL_BIN="$T/stubs/openshell-owner" OC_ENDPOINT=https://gw.test:8080 OC_ISSUER=https://idp.test/r OC_CLIENT_ID=c OC_AUDIENCE=a OC_SCOPES=s OC_SCRATCH_WS=w1 OC_SCRATCH_SANDBOX= OC_OTHER_WS=default OC_OTHER_SANDBOX=x OC_ROLES_CLAIM=r OC_WORKSPACE_PROBES=no "$OCS" 2>&1); chk "no typed 'yes' -> nothing done (exit 2)" 2 "$?"; chk "...and openshell is never called" 0 "$(cat "$O7/n" 2>/dev/null || echo 0)"
+O8=$SC/oc8; mkdir -p "$O8"; touch "$O8/authfail"; o=$(oc "$O8"); chk "a failed grant (gateway add rc 0, no token) exits 1" 1 "$?"; has "...and shows the redacted reason" "Authentication failed: invalid_client" "$o"; hasnt "...without the secret" "S3cr3t" "$o"
+O9=$SC/oc9; o=$(oc "$O9" HNOC_SECRET=leak SECRET=leak2); chk "pre-set HNOC_SECRET/SECRET in the caller env do not break the run" 0 "$?"; chk "...and are not passed to openshell" 0 "$(cat "$O9"/env.* | grep -c -E '^(HNOC_SECRET|SECRET)=')"
+O4=$SC/oc4; o=$(oc "$O4" OC_WORKSPACE_PROBES=no); has "optional probes are skipped by default" "W1/W2 optional workspace:read probes: NOT RUN" "$o"; chk "...6 calls without them" 6 "$(cat "$O4/n")"
+
 echo "-- hygiene: no secrets, tokens, internal hostnames, or untracked placeholders"
 files=$(ls "$D"/k8s/* "$D"/d1/* "$T"/run.sh "$T"/stubs/* "$T"/golden/* 2>/dev/null)
 n1=$(grep -E -l 'sk-ant-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}' $files 2>/dev/null | wc -l); chk "no secret-shaped strings in k8s/, d1/, tests/d1" 0 "$n1"
@@ -527,8 +591,9 @@ n4=$(grep -n 'basename' "$D/d1/lib.sh" "$D/d1/staged1.sh" | grep -v -E 'basename
 n6=$(grep -n -E '(^|[^A-Za-z_])(kubectl|openshell) [a-z]' "$D/d1/staged1.sh" | grep -v -E '^\s*[0-9]+:\s*#|MUTATE|usage|#' | wc -l); chk "staged1.sh never calls kubectl/openshell directly (only the wrappers)" 0 "$n6"
 chk "counter image digest pinned in sandbox-counter.env" 1 "$(grep -c 'herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16$' "$D/k8s/sandbox-counter.env")"
 chk "counter digest matches the one recorded by Stage B" 1 "$(grep -c '9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16' "$X/k8s/stageb.sh")"
-EXE=$(EI dry-run shellcheck -S error "$D/d1/lib.sh" "$D/d1/staged1.sh" "$D/k8s/render.sh" "$T/run.sh" "$T/stubs/kubectl" "$T/stubs/openshell" 2>&1); [ -z "$EXE" ] && ok "shellcheck -S error clean" || { bad "shellcheck: $(head -n 5 <<<"$EXE")"; }
-for f in "$D/d1/lib.sh" "$D/d1/staged1.sh" "$D/k8s/render.sh" "$T/run.sh"; do bash -n "$f" && ok "bash -n $(basename -- "$f")" || bad "bash -n $f"; done
+SCB=$(command -v shellcheck || true); [ -n "$SCB" ] || bad "shellcheck is not on PATH (required)"
+EXE=$(PATH="$PATH:$(dirname -- "${SCB:-/nonexistent/x}")" EI dry-run env PATH="$UVBIN:/usr/bin:/bin:$(dirname -- "${SCB:-/nonexistent/x}")" shellcheck -S error "$D/d1/lib.sh" "$D/d1/staged1.sh" "$D/d1/owner-identity-check.sh" "$D/k8s/render.sh" "$T/run.sh" "$T/stubs/kubectl" "$T/stubs/openshell" "$T/stubs/openshell-owner" 2>&1); [ -z "$EXE" ] && ok "shellcheck -S error clean" || { bad "shellcheck: $(head -n 5 <<<"$EXE")"; }
+for f in "$D/d1/lib.sh" "$D/d1/staged1.sh" "$D/d1/owner-identity-check.sh" "$D/k8s/render.sh" "$T/run.sh"; do bash -n "$f" && ok "bash -n $(basename -- "$f")" || bad "bash -n $f"; done
 
 if [ "${RUN_EXISTING:-0}" = 1 ]; then
   echo "== 11. existing suites this harness depends on (stage-c4/tests/run-all.sh includes the unchanged stage-c suite)"

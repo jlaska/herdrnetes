@@ -49,7 +49,7 @@ After a STOP (exit 3) only `cleanup` and `report` run.
 |---|---|---|---|
 | 0 | `pre` | endpoint refusal (in-cluster Service only, port 8080, never loopback or a tunnel), cluster pin, pre inventory, manifest render with H_A | endpoint and pin must pass |
 | 1a | `apply` | `kubectl apply` of the namespace and NetworkPolicy; then **owner creates the Secret** | |
-| 1b | `herdr` | Secret present (by name), apply StatefulSet, rollout, reads back `HN_GATEWAY_ENDPOINT` from the pod and re-checks it | Kubernetes readiness only; **not** evidence about sessions |
+| 1b | `herdr` | Secret present (by name), apply StatefulSet, rollout, reads back `HN_GATEWAY_ENDPOINT` from the pod and re-checks it; **credential-file preflight** (below) | Kubernetes readiness only; **not** evidence about sessions |
 | 2 | `create` | `openshell sandbox create` of the pinned counter (no provider, no model); records sandbox id, workload pod, policy hash, baseline identity | id and pod discovered |
 | 3 | `ctl` | **A' control**: D-T1, D-T2, D-T3, then D-T4a with a MANUAL `hn-attach` typed by the harness | recorded as CONTROL; class is *Recoverable with manual action* |
 | 4 | `t1 t2 t3` | **A**: attach (typed `hn-attach`), pane close (counter keeps ticking), reattach (replay contains earlier ACK) | identity unchanged |
@@ -156,6 +156,26 @@ a credential refusal seen in the hn-attach log; a key or JWT outside the exclude
 4. only then delete PVCs by run label, then the namespace (and only with this run's label); if step 2 or 3 failed the namespace is kept;
 5. residue inventory (namespace, PV claimRef, Sandbox CR, OpenShell sandbox by run prefix), post inventory, and
    `stage-c/restore-check.sh generation|verdict`. No provider or profile exists in D1, so those inputs are `removed` only when no residue was found.
+
+**Credential-file preflight (step 1b; for a future authorized scratch run only).** The fixed script `credperm` (`lib.sh` `HXS`)
+runs in `herdr-0` as the container user. It prints only:
+- `id -u`, `id -g` and `id -G`;
+- `stat -L` of `$HN_ATTACH_CRED_FILE`: file type, octal mode, owner uid and owner gid;
+- whether that UID can **open** the file, via `(: <file)`, which opens and closes it without reading.
+
+The file content is never read or printed.
+
+`cred_preflight_ok` stops the run unless every one of these holds:
+- the container runs as uid 1000, with group 1000 (fsGroup) among its groups;
+- the target is a regular file;
+- the file has no write bit and no world bits;
+- it is owned by uid 1000 or group-owned by 1000;
+- it is openable.
+
+Expected with the template (`runAsUser: 1000`, `fsGroup: 1000`, Secret `defaultMode: 0400`): kubelet group-owns the projected
+file to the fsGroup and adds group read, giving `0440 0:1000`. That kubelet behaviour is **(general)**, not shown here; the preflight
+measures it. The observed line goes to `obs/cred-preflight.txt`. A `0400 0:1000` file that does not open is refused, with
+"check fsGroup and the Secret defaultMode". Tested offline (parser cases and stub-exec wiring) only.
 
 Owner steps after cleanup: revoke the run credential and delete its Secret if it persists; confirm the gateway generation. [P]
 

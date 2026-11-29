@@ -8,7 +8,7 @@
 #     pre      read-only guards, endpoint check, pre inventory, render manifests (Herdr image H_A)
 #     apply    M1  kubectl apply of the rendered Namespace and NetworkPolicy (run namespace only)
 #              OWNER STEP: create the credential Secret in the run namespace
-#     herdr    M1b apply the StatefulSet; wait for Herdr; read back and re-check the gateway endpoint
+#     herdr    M1b apply the StatefulSet; wait for Herdr; read back and re-check the gateway endpoint; credential-file preflight
 #     create   M2  openshell sandbox create (the pinned Stage A/B counter; no provider, no policy, no model)
 #     ctl      A' control: D-T1..D-T4a with MANUAL hn-attach after the restore (class: Recoverable with manual action)
 #     t1 t2 t3 t4a       A: attach, pane close, reattach, graceful Herdr pod replacement (restore must be AUTOMATIC)
@@ -247,6 +247,9 @@ step_herdr() { # the StatefulSet: needs the owner's Secret (checked by NAME only
   local ep; ep=$(KXH endpoint 2>/dev/null)
   if dry; then ep=$GW_ENDPOINT; fi
   endpoint_ok "$ep" "$GATEWAY_SVC_DNS" || stop "Herdr pod gateway endpoint refused: ${ep:-<empty>}"
+  # Credential-file preflight (runAsUser 1000, fsGroup 1000, Secret defaultMode from the template): metadata only, never content.
+  KXH credperm >"$E/obs/cred-preflight.txt" 2>&1
+  if ! dry; then local why; why=$(cred_preflight_ok "$E/obs/cred-preflight.txt" 1000 1000) || stop "credential file preflight failed: $why"; echo "$why" >>"$E/obs/cred-preflight.txt"; fi
   KXH hnlog >/dev/null 2>&1
   client_start
   log "herdr done"
