@@ -183,13 +183,34 @@ The wrapper cannot see keystrokes either. It therefore classifies from the **san
 | Attach | Run `openshell sandbox connect S` as a child, not with `exec`. The OpenShell credential goes into the child's environment only (§4.2). |
 | Identity guard | Before each (re)attach, compare `main_process_started_time` with the baseline. If it differs, print a loud `NEW MAIN PROCESS` warning and record it; do not silently present a new process as the old one. |
 | After any exit | Poll `sandbox get S` for up to about 10 s; the terminal result lags the exit status. |
-| → terminal (`exit_code` set, or phase Completed, Error, Stopping, Stopped, Suspending, Suspended or Deleting) | `release-agent` with a fresh, higher `--seq`. Print the phase. Return to the shell. |
+| → terminal (`exit_code` set, or phase Completed, Error, Stopping, Stopped, Suspending, Suspended or Deleting) | `release-agent` with a fresh, higher `--seq`. Print the phase. Print a hint that `sandbox connect` cannot attach once the main process has exited, and that a retained sandbox can still be inspected with `sandbox exec` and download, which only the operator should run (upstream [NVIDIA/OpenShell#4949](https://github.com/NVIDIA/OpenShell/issues/4949), open). Return to the shell. |
 | → phase Ready and exit 0 | Treat as a deliberate detach (Ctrl-P Ctrl-Q or Ctrl-D): release (fresh `--seq`). |
 | → otherwise | Transport failure. Retry `connect` with backoff for at most 120 s in total, counting connect's own 60 s window; then release and print. |
 | SIGHUP/SIGTERM (Herdr is going away) | Exit **without** releasing, so the saved resume survives. |
 
 Explicit release is close to redundant, because Herdr's idle-prompt safety net clears an unreleased resume once
 `hn-attach` returns to the prompt. It is kept for clarity, and D0 tests the `--seq` handling.
+
+**Input readiness after (re)attach.** A reconnect can attach read-only while a previous session still holds the
+input lease. Upstream [NVIDIA/OpenShell#4445](https://github.com/NVIDIA/OpenShell/issues/4445) (open, 2026-10-12)
+reports this. Through `kubectl port-forward`, the read-only window lasted about 30 s and the first input was
+discarded. Direct in-cluster paths recovered in about 0.3 s. The cause has not been established.
+
+`hn-attach` cannot observe the lease itself:
+- `connect` owns the TTY;
+- no OpenShell v0.1.9 RPC exposes the active writer.
+
+The supervisor does announce lease changes in the terminal stream:
+- `attached read-only; retry input after the owner disconnects` (`…/supervisor-process/src/ssh.rs:862`);
+- `openshell: input enabled` (`ssh.rs:1024`).
+
+The pane must therefore be treated as **not input-ready** until neither read-only marker is the latest lease message
+on the pane. Two rules follow:
+- **Wrapper:** before connecting, `hn-attach` prints one line telling the user that a "read-only" notice right after
+  a restore is expected, and that the next keystroke retries.
+- **Harness:** after every attach it reads the pane (wrap-aware). If the latest marker is read-only, it sends one
+  recorded no-op key and waits for `input enabled`. It records the read-only duration and every keystroke sent in
+  the window as **discarded**. No probe or task input counts toward a PASS until the pane is input-ready.
 
 The pane runs an interactive shell, so it stays open when `hn-attach` exits. A pane created with a direct argv
 (`layout.apply`) would instead close when its command exits (`src/app/api.rs:538-551`).
@@ -200,8 +221,14 @@ Live status is out of scope (D-8).
 
 ### 1.4 Multiple workspaces under one Herdr server
 
-- Any Herdr workspace or tab can host panes that each run `hn-attach` against a **different** sandbox. OpenShell's
-  default cap is `max_ssh_connections_per_sandbox = 20`.
+- Any Herdr workspace or tab can host panes that each run `hn-attach` against a **different** sandbox. OpenShell
+  v0.1.9 has two connection caps:
+  - **Per sandbox:** `max_ssh_connections_per_sandbox`, default 20 and configurable. It is separate from
+    `max_service_connections_per_sandbox` (`crates/openshell-server/src/cli.rs:702-708`), so the shared-budget
+    defect in upstream [#4472](https://github.com/NVIDIA/OpenShell/issues/4472) (closed) is already fixed in the
+    pinned version.
+  - **Per session token:** a hard-coded `MAX_CONNECTIONS_PER_TOKEN = 3` (`crates/openshell-server/src/grpc/sandbox.rs:3085`).
+    `hn-attach` never reuses a token, because each `connect` creates a new session, so this cap does not bind.
 - One sandbox has one agent and at most one input lease. Herdr full-UI clients have **no** write lock [S]. Two
   humans attached to the **same Herdr pane** therefore share that pane's single OpenShell lease, and both can type.
   Single-writer holds **per OpenShell attachment**, not per human. A second pane that attaches to the same sandbox,
@@ -316,8 +343,12 @@ and it must not (no internal hostnames). The owner confirms them in D-4.
   option (a), the IdP token endpoint. No other Internet egress.
 - **Sandbox policy.** Unchanged. An attachment is a supervisor relay, not a sandbox egress path [S]. Stage D
   records the policy hash before and after, and repeats the Stage C blocked-destination probe.
+- **Gateway path.** The Herdr pod reaches the gateway **only through its in-cluster Service** (the cluster DNS name
+  covered by the gateway certificate SANs). It never uses `kubectl port-forward` or any other tunnel: upstream #4445
+  observed the long read-only window specifically on the port-forward path (§1.3). The harness records the
+  resolved endpoint, and refuses to run if the endpoint is a loopback address.
 - **Forbidden in Stage D:** `sandbox forward`, `ExposeService`, `ExecSandbox*` and `sandbox exec` from the
-  Herdr pod (§6.3 D-T8).
+  Herdr pod (§6.3 D-T8). Forwards would also compete with attachments for relay slots.
 
 ## 5. Components and files (proposed; none implemented)
 
@@ -328,6 +359,7 @@ and it must not (no internal hostnames). The owner confirms them in D-4.
 | `experiments/exp-008/stage-d/image/entrypoint.sh` | The EXP-002 entrypoint, plus one allowlisted, non-secret variable naming the credential **file path**. No secret values in the server environment. |
 | `experiments/exp-008/stage-d/image/config.toml` | The EXP-002 config, plus an explicit `[session] resume_agents_on_restore = true`. `pane_history` stays `false`, so no scrollback is persisted. |
 | `experiments/exp-008/stage-d/image/hn-attach` | The wrapper (§1.3) |
+| `experiments/exp-008/stage-d/image/ssh_config` | An empty system ssh config for the OpenShell child. `hn-attach` sets `HOME`, or passes `-F`, so that no user `~/.ssh/config` applies. v0.1.9 already forces `ControlMaster=no`, `ControlPath=none` and `ControlPersist=no` (`crates/openshell-core/src/forward.rs:955-971`; upstream [#3935](https://github.com/NVIDIA/OpenShell/issues/3935), closed). With one Herdr attaching many sandboxes, an inherited `Host *` option is still the main cross-sandbox risk. |
 | `experiments/exp-008/stage-d/proposed-workflow-exp008d-herdr-image.yml` | Image build workflow in an **inactive** path; the owner installs it (the agent token has no `workflow` scope) |
 | `experiments/exp-008/stage-d/k8s/` | Namespace; the Herdr **StatefulSet** (1 replica, so pod replacement keeps the home PVC). It is based on `experiments/exp-006/k8s/stage3/herdr-pod.yaml`, whose `emptyDir` HOME is why FIND-074's replacement had no workspaces. Also: the scratch Longhorn home PVC, a tmpfs `emptyDir` for the CLI config, a Secret **file** mount reference, and the egress NetworkPolicy. |
 | `experiments/exp-008/stage-d/staged.sh` | Harness. It reuses: from Stage C, the `c0-create` sandbox create, `task/launch.sh`, the `task/step.sh` ledger, `metrics.py` (ledger verification, usage estimate), `restore-check.sh` and the inventory; from Stage A, the wrap-aware `ack_rows_match`/`verify_ack` (`experiments/exp-008/local/demo.sh:1198-1300`), adapted to `herdr pane read` through `kubectl exec`; from Stage C4, discovery-gated cleanup (`sbx_discover`) and the gzip/byte-budget argv preflight (FIND-098). It attaches a scripted Herdr client (for example `herdr` under `script(1)` with fixed geometry, run through `kubectl exec`), so restore has a terminal area (§1.2). |
@@ -446,7 +478,10 @@ disproven hypothesis is still a valid result.
 | No Herdr client after replacement, so nothing restores | Inherent to the design (§1.2); the harness attaches a scripted client; the attach time is recorded |
 | Restore types `hn-attach` before the network or DNS is ready | Bounded retry in `hn-attach`; D-T4a measures latency |
 | Debounced save misses a fresh registration on SIGKILL | Registration aged > 5 s before D-T4b; recorded, not required |
-| Stale input lease after abrupt loss leaves the restored pane read-only | Measured; the next keystroke retries; the harness sends a no-op key and records it |
+| Stale input lease after abrupt loss leaves the restored pane read-only, and early keystrokes are silently discarded (upstream #4445) | In-cluster Service path only (§4.3); input-readiness rule (§1.3); the harness sends a no-op key, measures the read-only window and records discarded input |
+| Connection caps refuse an attach | Per-sandbox SSH cap 20, separate from service forwards in v0.1.9; per-token cap 3 does not bind (a new session per `connect`); Stage D forbids forwards |
+| User opens `connect` against a sandbox whose main process has exited | The wrapper's terminal branch stops retrying and points to operator-side inspection (upstream #4949) |
+| An inherited ssh option routes one sandbox's session into another | v0.1.9 disables connection sharing; empty ssh config for the child (§5) |
 | Raw 1 MiB replay garbles Claude Code's TUI until redraw | One resize after attach (SIGWINCH); check the codeword reply, not screen equality |
 | A reattach silently reaches a new main process | `hn-attach` identity guard; the harness's primary identity is independent of Herdr |
 | Ctrl-D sent through the pane detaches instead of reaching the agent | Documented; the harness never sends 0x04 |
@@ -485,7 +520,10 @@ those records unchanged for the owner to reconcile.
    forced replacement, upgrade and rollback?
 2. Does a real Claude Code agent behind an actual Kubernetes Herdr pane keep its identity and conversation across
    those events, and make model-driven progress while Herdr is absent?
-3. How long does the OpenShell input lease stay held after abrupt client-pod loss?
+3. How long does the OpenShell input lease stay held after abrupt client-pod loss, on the in-cluster Service path?
+   Upstream [NVIDIA/OpenShell#4445](https://github.com/NVIDIA/OpenShell/issues/4445) reports about 30 s through
+   `kubectl port-forward` and about 0.3 s direct, with the cause not established. Stage D's measurement would be
+   evidence for this specific Herdr-pod-loss case only.
 4. Do two-attachment single-writer semantics (FIND-086, local) hold on Kubernetes? What happens with two Herdr
    clients sharing one pane, and does a read-only attachment resize the agent PTY?
 5. Do a gateway credential and egress path in the Herdr pod leave the model credential and sandbox policy
@@ -554,6 +592,20 @@ decisions D-1 to D-9 on issue #39.
     disconnect neither ends the main process nor deletes the sandbox.
 - The lead checked these claims directly in the pinned source: the client-geometry gate, the `restart_count` and
   `exit_code` semantics, the `code.max(0)` exit status, the Ctrl-D detach key, and the entrypoint allowlist.
+
+- **Prior-art search** (2026-11-28, public web and GitHub issues; GitHub code search was not available without a
+  login). **No public Herdr + OpenShell integration was found**, and no third-party use of Herdr's `pane
+  report-agent` resume for remote or container agents. The lead read these upstream OpenShell issues directly, and
+  the proposal now incorporates them:
+  - #4445 (open): delayed input-lease release after a client loss, on the `kubectl port-forward` path. It added the
+    §1.3 input-readiness rule, the §4.3 Service-only gateway path, and context for §8 question 3.
+  - #4472 (closed): already fixed in v0.1.9. The per-token cap of 3 is noted in §1.4.
+  - #4949 (open): `connect` fails after the main process exits. It is reflected in the §1.3 terminal branch.
+  - #3935 (closed): fixed in v0.1.9. The empty ssh config is in §5.
+
+  Two analogues were noted, not adopted:
+  - Herdr's own `terminal session observe`/`control` protocol, a possible template for an Option B broker;
+  - the kubernetes-sigs agent-sandbox SSH forced-command gateway example, a narrow-credential pattern for Option B.
 
 ## Appendix: upstream source pins
 
