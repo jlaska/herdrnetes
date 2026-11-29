@@ -56,7 +56,7 @@ H_B2, which follows D-T5a and carries the same 0.9.5 binary as H_B.
 
 ## Amendment 2 (2026-11-28): D0 implementation findings (agent-generated; not owner-reviewed)
 
-D0 is implemented in a separate draft PR (see #39). It changes this design in three places. The evidence is in that
+D0 is implemented in the separate draft PR [#55](https://github.com/jlaska/herdrnetes/pull/55) (head `715d661`). It changes this design in three places. The evidence is in that
 PR, under `experiments/exp-008/stage-d/`.
 
 1. **Restore does not need a client [E-local, confirmed in source by the independent review].** §1.2 said a headless server types nothing
