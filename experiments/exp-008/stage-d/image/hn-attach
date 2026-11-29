@@ -1,0 +1,261 @@
+#!/bin/sh
+# hn-attach <sandbox> [<expected-start-ms>] -- attach this Herdr pane to an OpenShell-owned main process (EXP-008 Stage D, proposal 1.3).
+# Calls only `openshell sandbox get`, `sandbox connect` and (bootstrap) `gateway login` (IdP only); nothing else.
+# Exit: 0 detach | 2 usage/validation | 3 baseline unavailable | 10 terminal | 11 identity changed | 12 retries exhausted |
+#   13 gateway auth failure (login failed/timed out) | 128+N on SIGHUP/SIGTERM (NOT released: the saved Herdr resume
+#   survives) | 130 on SIGINT (user cancel: released). Everything but 3/2/HUP/TERM releases the Herdr resume.
+#
+# Credential/env allowlist (names only; values come from the KEY=VALUE file HN_ATTACH_CRED_FILE, parsed, never sourced):
+ALLOW="OPENSHELL_OIDC_CLIENT_SECRET OPENSHELL_GATEWAY OPENSHELL_WORKSPACE OPENSHELL_SYSTEM_GATEWAY_DIR"
+# HN_ATTACH_MTLS_DIR (optional, path, not secret) is symlinked to the gateway's mtls dir in the tmpfs XDG config.
+# Deliberately NOT allowed: OPENSHELL_GATEWAY_INSECURE (TLS off), OPENSHELL_GATEWAY_ENDPOINT (bypasses metadata).
+# The secret is never in hn-attach's own env or argv. It is in the env of the openshell child (and of its ssh /
+# ssh-proxy children); the OpenShell SESSION TOKEN (not the secret) is visible in ssh/ssh-proxy argv (SECURITY-PREREQS 9.2).
+set -u
+OPENSHELL_BIN=${OPENSHELL_BIN:-/usr/local/bin/openshell}
+HERDR_BIN=${HERDR_BIN:-herdr}
+CRED=${HN_ATTACH_CRED_FILE:-/var/run/hn-attach/credential/env}
+STATE=${HN_ATTACH_STATE_DIR:-/run/hn-attach}
+SSHCFG=${HN_ATTACH_SSH_CONFIG:-/etc/hn-attach/ssh_config}
+RETRY_TOTAL=${HN_ATTACH_RETRY_TOTAL_S:-120}   # budget per interruption (reset by a connect longer than RESET_AFTER)
+RESET_AFTER=${HN_ATTACH_RESET_AFTER_S:-30}
+POLL_S=${HN_ATTACH_POLL_S:-10}                # after an exit the terminal result may lag: poll this long
+POLL_INT=${HN_ATTACH_POLL_INTERVAL_S:-1}
+GET_TMO=${HN_ATTACH_GET_TIMEOUT_S:-20}        # bounds `sandbox get` and `gateway login` (needs coreutils timeout)
+LOGIN_RETRY=${HN_ATTACH_LOGIN_RETRY_S:-60}    # a failed login is not retried for this long
+SRC=herdrnetes-openshell AGENT=openshell SEQ=0 REG=0 CHILD= STARTED= PHASE= EXITC= LASTPH=
+
+# <expected-start-ms> is the identity baseline carried in the registered resume argv (`hn-attach S <ms>`): tmpfs state
+# does not survive a pod replacement, so a restored run must compare against the identity the saved session recorded.
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] || { echo "usage: hn-attach <sandbox> [<expected-start-ms>]" >&2; exit 2; }
+S=$1 EXPECT=${2:-}
+case $EXPECT in *[!0-9]*) echo "hn-attach: invalid expected start" >&2; exit 2;; esac
+[ "${#EXPECT}" -le 19 ] || { echo "hn-attach: invalid expected start" >&2; exit 2; }
+case $S in exp008d-*) ;; *) echo "hn-attach: invalid sandbox name" >&2; exit 2;; esac
+rest=${S#exp008d-}   # [a-z0-9-]{1,40}; the case glob below rejects any other character, incl. newlines/quotes
+case $rest in ''|*[!a-z0-9-]*) echo "hn-attach: invalid sandbox name" >&2; exit 2;; esac
+[ "${#rest}" -le 40 ] || { echo "hn-attach: invalid sandbox name" >&2; exit 2; }
+umask 077
+mkdir -p -- "$STATE/home" "$STATE/xdg" "$STATE/bin" && [ -w "$STATE" ] || { echo "hn-attach: state dir unusable" >&2; exit 2; }
+
+log() { # log <event> [k=v ...]; appends pid=<hn-attach pid> ts=<epoch-ms>; never pass secrets here
+  ev=$1; shift
+  t=$(date +%s%3N 2>/dev/null); case $t in ''|*[!0-9]*) t=$(( $(date +%s) * 1000 ));; esac
+  l="hn-attach: event=$ev sandbox=$S${*:+ $*} pid=$$ ts=$t"   # ts = epoch ms; pid separates instances sharing the log
+  echo "$l" >&2; echo "$l" >>"$STATE/hn-attach.log" 2>/dev/null || :
+}
+nap() { sleep "$1" & wait $!; }  # backgrounded so a trapped signal interrupts the sleep immediately
+now_s() { date +%s; }
+next_seq() { # strictly increasing --seq: epoch ms, bumped past the last value used
+  n=$(date +%s%3N 2>/dev/null); case $n in ''|*[!0-9]*) n=$(( $(now_s) * 1000 ));; esac
+  [ "$n" -gt "$SEQ" ] || n=$((SEQ + 1)); SEQ=$n
+}
+release() { # fresh, higher seq; a release without a higher seq is ignored by Herdr (terminal/state.rs:1822-1827)
+  [ -n "${HERDR_PANE_ID:-}" ] && [ "$REG" = 1 ] || return 0
+  next_seq
+  "$HERDR_BIN" pane release-agent "$HERDR_PANE_ID" --source "$SRC" --agent "$AGENT" --seq "$SEQ" >/dev/null 2>&1
+  log release seq=$SEQ rc=$?
+}
+register() { # REG=1 only if Herdr accepted it; one retry with a bumped seq, then warn
+  [ -n "${HERDR_PANE_ID:-}" ] || { log register skipped=no-pane-id; return 0; }
+  for try in 1 2; do
+    next_seq
+    "$HERDR_BIN" pane report-agent "$HERDR_PANE_ID" --source "$SRC" --agent "$AGENT" --state idle --seq "$SEQ" -- hn-attach "$S" "$BASE" >/dev/null 2>&1
+    r=$?; log register seq=$SEQ rc=$r try=$try
+    [ "$r" -eq 0 ] && { REG=1; return 0; }
+  done
+  echo "hn-attach: WARNING Herdr did not accept the resume registration; this pane will NOT be restored automatically" >&2
+}
+finish() { log done rc="$1"; exit "$1"; }
+tmo() { t=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout -k 2 "$t" "$@"; else "$@"; fi; }
+
+# ssh in the child: OpenSSH reads ~/.ssh/config from the passwd home, NOT $HOME, and the CLI builds the ssh argv itself
+# (no -F). So a PATH shim named ssh injects -F <our config> (this also disables /etc/ssh/ssh_config). Written atomically
+# (temp + mv) because several panes share the state dir.
+[ -r "$SSHCFG" ] || { : >"$STATE/ssh_config"; SSHCFG=$STATE/ssh_config; }
+cat >"$STATE/bin/ssh.$$" <<'SHIM'
+#!/bin/sh
+IFS=:
+for d in $PATH; do
+  [ "$d" = "$HN_ATTACH_SHIM_DIR" ] && continue
+  [ -x "$d/ssh" ] && exec "$d/ssh" -F "$HN_ATTACH_SSH_CONFIG" "$@"
+done
+echo "hn-attach ssh shim: no ssh in PATH" >&2; exit 127
+SHIM
+chmod 700 "$STATE/bin/ssh.$$" && mv -f "$STATE/bin/ssh.$$" "$STATE/bin/ssh"
+
+CR=$(printf '\r')
+# cred_check: one-time, non-secret diagnostics (line numbers only) for lines os_run will skip.
+cred_check() {
+  [ -r "$CRED" ] || return 0; ln=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    ln=$((ln + 1)); line=${line%"$CR"}
+    case $line in ''|'#'*) continue;; esac
+    k=${line%%=*}; v=${line#*=}; good=0
+    [ "$k" != "$line" ] && for a in $ALLOW; do [ "$k" = "$a" ] && good=1; done
+    case $v in \"*|\'*) good=0;; esac
+    [ "$good" = 1 ] || echo "hn-attach: credential file line $ln ignored (malformed, quoted or not allowlisted)" >&2
+  done <"$CRED"
+}
+
+# os_run get|connect <sandbox>: run openshell in a subshell whose env holds the allowlisted credential. The secret is
+# in that child's (and ssh / ssh-proxy children's) /proc/<pid>/environ -- accepted, see SECURITY-PREREQS. Exit 13 = login failed.
+os_run() (
+  unset OPENSHELL_GATEWAY_INSECURE OPENSHELL_GATEWAY_ENDPOINT OPENSHELL_OIDC_CLIENT_SECRET SSH_AUTH_SOCK SSH_ASKPASS \
+        OPENSHELL_TLS_CA OPENSHELL_TLS_CERT OPENSHELL_TLS_KEY OPENSHELL_LOCAL_TLS_DIR OPENSHELL_GATEWAY_TLS_SERVER_NAME OPENSHELL_SSH_LOG_LEVEL
+  if [ -r "$CRED" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line=${line%"$CR"}; k=${line%%=*}; v=${line#*=}
+      [ "$k" != "$line" ] || continue
+      case $v in \"*|\'*) continue;; esac
+      for a in $ALLOW; do [ "$k" = "$a" ] && export "$k=$v"; done
+    done <"$CRED"
+  fi
+  HOME=$STATE/home XDG_CONFIG_HOME=$STATE/xdg HN_ATTACH_SHIM_DIR=$STATE/bin HN_ATTACH_SSH_CONFIG=$SSHCFG
+  PATH=$STATE/bin:$PATH OPENSHELL_NO_BROWSER=1
+  export HOME XDG_CONFIG_HOME HN_ATTACH_SHIM_DIR HN_ATTACH_SSH_CONFIG PATH OPENSHELL_NO_BROWSER
+  gw=${OPENSHELL_GATEWAY:-}
+  if [ -n "$gw" ] && [ -n "${HN_ATTACH_MTLS_DIR:-}" ] && [ ! -e "$XDG_CONFIG_HOME/openshell/gateways/$gw/mtls" ]; then
+    mkdir -p -- "$XDG_CONFIG_HOME/openshell/gateways/$gw" && ln -s -- "$HN_ATTACH_MTLS_DIR" "$XDG_CONFIG_HOME/openshell/gateways/$gw/mtls"
+  fi
+  # OIDC bootstrap: metadata comes read-only via OPENSHELL_SYSTEM_GATEWAY_DIR; the client-credentials token is fetched
+  # from the IdP (not the gateway) into the tmpfs once, bounded by a timeout, and a failure is stamped so that a wrong
+  # secret does not hit the IdP on every poll. Renewal re-runs the grant, so the secret stays in the env.
+  if [ -n "$gw" ] && [ -n "${OPENSHELL_OIDC_CLIENT_SECRET:-}" ] && [ ! -e "$XDG_CONFIG_HOME/openshell/gateways/$gw/oidc_token.json" ]; then
+    now=$(date +%s); last=$(cat "$STATE/login-failed" 2>/dev/null); case $last in ''|*[!0-9]*) last=0;; esac
+    [ "$last" -eq 0 ] || [ $((now - last)) -ge "$LOGIN_RETRY" ] || exit 13
+    if tmo "$GET_TMO" "$OPENSHELL_BIN" gateway login -- "$gw" >/dev/null 2>&1; then rm -f "$STATE/login-failed"
+    else echo "$now" >"$STATE/login-failed"; exit 13; fi
+  fi
+  if [ "${1:-}" = get ]; then shift
+    if command -v timeout >/dev/null 2>&1; then exec timeout -k 2 "$GET_TMO" "$OPENSHELL_BIN" sandbox get -o json -- "$@"; fi
+    exec "$OPENSHELL_BIN" sandbox get -o json -- "$@"
+  fi
+  shift; exec "$OPENSHELL_BIN" sandbox connect -- "$@"
+)
+# get_state: sets STARTED PHASE EXITC from `sandbox get -o json` (pretty JSON; top-level keys have exactly 2-space
+# indent: main_process_started_at_ms, phase, exit_code -- run.rs sandbox_detail_to_json). Runs the CLI in the background
+# + wait so a trapped signal is honoured at once. Returns 0 ok, 1 unavailable, 2 login/auth failure (exit 13 of os_run).
+get_state() {
+  STARTED= PHASE= EXITC=
+  os_run get "$S" >"$STATE/get.$$" 2>/dev/null & CHILD=$!
+  wait "$CHILD"; r=$?; CHILD=
+  out=$(cat "$STATE/get.$$" 2>/dev/null); rm -f "$STATE/get.$$"
+  [ "$r" -ne 13 ] || return 2
+  [ "$r" -eq 0 ] || return 1
+  STARTED=$(printf '%s\n' "$out" | sed -n 's/^  "main_process_started_at_ms": \([0-9][0-9]*\).*/\1/p' | head -n 1)
+  PHASE=$(printf '%s\n' "$out" | sed -n 's/^  "phase": "\([A-Za-z]*\)".*/\1/p' | head -n 1)
+  EXITC=$(printf '%s\n' "$out" | sed -n 's/^  "exit_code": \([-0-9a-z]*\).*/\1/p' | head -n 1)
+  [ -n "$PHASE" ] || return 1
+}
+exit_set() { case $EXITC in ''|null) return 1;; esac; return 0; }
+is_terminal() { # exit_code set, or a terminal phase -- except a restart in progress (Starting/Provisioning keeps exit_code)
+  case $PHASE in Completed|Error|Stopping|Stopped|Suspending|Suspended|Deleting) return 0;; esac
+  case $PHASE in Starting|Provisioning) return 1;; esac
+  exit_set
+}
+restarting() { exit_set && case $PHASE in Starting|Provisioning) return 0;; esac; return 1; }
+terminal_exit() {
+  echo "hn-attach: sandbox $S has finished (phase=$PHASE exit_code=${EXITC:-none}); connect cannot attach to an exited main process." >&2
+  echo "hn-attach: a retained sandbox can still be inspected by the operator (sandbox exec / download; upstream NVIDIA/OpenShell#4949). Not done from this pane." >&2
+  log classify result=terminal phase="$PHASE"; release; finish 10
+}
+identity_exit() {
+  echo "hn-attach: WARNING NEW MAIN PROCESS: $S main process is not the one this pane attached to (baseline ${BASE}, now ${STARTED:-restarting}). Not reconnecting." >&2
+  log classify result=identity_changed phase="$PHASE" baseline="$BASE" now="${STARTED:-none}"; release; finish 11
+}
+auth_exit() {
+  echo "hn-attach: gateway login failed or timed out (check the mounted credential and IdP reachability); not retrying here." >&2
+  log classify result=auth_failed; release; finish 13
+}
+manual_hint() { echo "hn-attach: to retry by hand, run exactly:  hn-attach $S ${BASE:-$EXPECT}   (keeps the original identity check)" >&2; }
+on_sig() { # HUP/TERM: Herdr is going away, keep the registration. INT: the user cancelled, release.
+  trap '' HUP INT TERM   # a second signal (pane close sends HUP to the whole group) must not re-enter
+  [ -n "$CHILD" ] && { kill -TERM "$CHILD" 2>/dev/null; wait "$CHILD" 2>/dev/null; }
+  if [ "$1" = INT ]; then log signal name=INT released=yes; release; else log signal name="$1" released=no; fi
+  finish "$2"
+}
+trap 'on_sig HUP 129' HUP; trap 'on_sig INT 130' INT; trap 'on_sig TERM 143' TERM
+
+# guard: fresh state before any attach. 0 = same live identity (go); 1 = uncertain (no/zero identity, get failed);
+# terminal/identity/auth conditions exit here. Never attach without a confirmed identity.
+guard() {
+  get_state; g=$?
+  [ "$g" -ne 2 ] || auth_exit
+  [ "$g" -eq 0 ] || return 1
+  if is_terminal; then [ -z "$STARTED" ] || [ "$STARTED" = 0 ] || [ "$STARTED" = "$BASE" ] || echo "hn-attach: WARNING NEW MAIN PROCESS also observed" >&2; terminal_exit; fi
+  restarting && identity_exit
+  [ -n "$STARTED" ] && [ "$STARTED" != 0 ] || return 1
+  [ "$STARTED" = "$BASE" ] || identity_exit
+  LASTPH=$PHASE; return 0
+}
+
+cred_check
+TTY=$(tty 2>/dev/null); case $TTY in /dev/*) ;; *) TTY=none;; esac
+# Signals ignored on entry (SigIgn in /proc, hex mask) cannot be trapped by a shell: if HUP/TERM are ignored, Herdr's pane
+# shutdown would go unnoticed here. Observed: Herdr 0.9.4/0.9.5 panes start with them default (local/run.sh). Warn, do not refuse.
+SIGIGN=$(sed -n 's/^SigIgn:[[:space:]]*//p' "/proc/$$/status" 2>/dev/null); case $SIGIGN in ''|*[!0-9a-fA-F]*) SIGIGN=unknown;; esac
+log start ppid="$PPID" tty="$TTY" pane="${HERDR_PANE_ID:-none}" sigign="$SIGIGN"
+if [ "$SIGIGN" != unknown ] && [ $(( 0x$SIGIGN & 0x4001 )) -ne 0 ]; then   # bit0 = SIGHUP, bit14 = SIGTERM
+  echo "hn-attach: WARNING SIGHUP and/or SIGTERM are IGNORED in this process (SigIgn=$SIGIGN): a Herdr shutdown cannot be detected, so the registration may be released or left inconsistent." >&2
+  log warn reason=signals_ignored sigign="$SIGIGN"
+fi
+# Baseline. A restored run (EXPECT set) retries within the budget: it runs ~1 s after the pod's server starts, when DNS /
+# IdP / gateway may not answer yet, and nobody is watching. A manual run fails fast (the user can just retry).
+t0=$(now_s); bo=1
+while :; do
+  get_state; g=$?
+  [ "$g" -ne 2 ] || { log classify result=auth_failed; manual_hint; finish 13; }
+  if [ "$g" -eq 0 ] && { is_terminal || { [ -n "$STARTED" ] && [ "$STARTED" != 0 ]; }; }; then break; fi
+  el=$(( $(now_s) - t0 ))
+  if [ -z "$EXPECT" ] || [ "$el" -ge "$RETRY_TOTAL" ]; then
+    echo "hn-attach: cannot read baseline identity for $S" >&2; [ -z "$EXPECT" ] || manual_hint; finish 3
+  fi
+  log baseline_retry elapsed_s=$el; w=$bo; [ $((el + w)) -le "$RETRY_TOTAL" ] || w=$((RETRY_TOTAL - el)); [ "$w" -ge 1 ] || w=1
+  nap "$w"; [ "$bo" -ge 16 ] || bo=$((bo * 2))
+done
+BASE=${EXPECT:-$STARTED}; log baseline started_time="$STARTED" expected="${EXPECT:-none}" phase="$PHASE"
+is_terminal && { [ -z "$EXPECT" ] || register; terminal_exit; }
+# A restored run holds no registration in the new server (a bare release would be ignored), so to clear the saved
+# resume it registers once and releases with a higher seq; otherwise every later restart would retype it.
+{ [ "$STARTED" = "$BASE" ] && ! restarting; } || { register; identity_exit; }
+register
+echo "hn-attach: a 'read-only' notice right after a restore is expected; your next keystroke retries input (OpenShell#4445)." >&2
+
+n=0 t0= bo=1
+while :; do
+  if guard; then   # also runs immediately before the FIRST connect, and again before every reattach
+    n=$((n + 1)); log connect n=$n; ts=$(now_s)
+    exec 3<&0   # async commands get /dev/null as stdin in a non-job-control shell; hand the tty over explicitly
+    os_run connect "$S" <&3 & CHILD=$!
+    wait "$CHILD"; rc=$?; CHILD=; exec 3<&-
+    dur=$(( $(now_s) - ts )); log exit rc=$rc dur_s=$dur
+    # classify from authoritative state, polling: the terminal result lags the exit status
+    end=$(( $(now_s) + POLL_S )); lastok=
+    while :; do
+      get_state; g=$?
+      [ "$g" -ne 2 ] || auth_exit
+      if [ "$g" -eq 0 ]; then
+        if is_terminal; then [ -z "$STARTED" ] || [ "$STARTED" = 0 ] || [ "$STARTED" = "$BASE" ] || echo "hn-attach: WARNING NEW MAIN PROCESS also observed" >&2; terminal_exit; fi
+        restarting && identity_exit
+        if [ -n "$STARTED" ] && [ "$STARTED" != 0 ]; then [ "$STARTED" = "$BASE" ] || identity_exit; lastok=$PHASE; fi
+      fi
+      [ "$(now_s)" -lt "$end" ] || break
+      nap "$POLL_INT"
+    done
+    if [ "$lastok" = Ready ] && [ "$rc" -eq 0 ]; then
+      log classify result=detach phase="$lastok"; release; finish 0
+    fi
+    log classify result=transport phase="${lastok:-unknown}" rc=$rc
+    # a long healthy attach ends the previous interruption: the retry budget starts over
+    [ "$dur" -le "$RESET_AFTER" ] || { t0=; bo=1; }
+  else
+    log guard result=uncertain
+  fi
+  [ -n "$t0" ] || t0=$(now_s)
+  el=$(( $(now_s) - t0 ))
+  [ "$el" -lt "$RETRY_TOTAL" ] || { echo "hn-attach: retries exhausted after ${el}s for $S" >&2; manual_hint; release; finish 12; }
+  log retry n=$n elapsed_s=$el
+  w=$bo; [ $((el + w)) -le "$RETRY_TOTAL" ] || w=$((RETRY_TOTAL - el)); [ "$w" -ge 1 ] || w=1
+  nap "$w"; [ "$bo" -ge 16 ] || bo=$((bo * 2))
+done

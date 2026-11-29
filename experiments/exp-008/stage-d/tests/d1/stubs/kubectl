@@ -1,0 +1,51 @@
+#!/bin/bash
+# Offline kubectl stub for the D1 tests. State and failure injection live in files under $SIM. No cluster, no network.
+echo "$*" >>"$SIM/kubectl-calls"
+a="$*"
+case $a in
+*"apply -f "*) b=$(basename -- "${a##* }"); [ -e "$SIM/fail-apply-$b" ] && { echo "apply failed (injected)" >&2; exit 1; }; [ "$b" = namespace.yaml ] && { touch "$SIM/ns-exists"; echo 1128-1200 >"$SIM/ns-label"; }; echo applied; exit 0 ;;
+*"delete namespace"*) [ -e "$SIM/fail-delete-ns" ] && exit 1; rm -f "$SIM/ns-exists"; exit 0 ;;
+*"delete pvc"*) exit 0 ;;
+*"delete pod"*) [ -e "$SIM/fail-delete-pod" ] && exit 1; exit 0 ;;
+*"set image"*) exit 0 ;;
+*"rollout status"*) [ -e "$SIM/dyn" ] && sleep 0.6; [ -e "$SIM/fail-rollout" ] && { echo "timed out (injected)" >&2; exit 1; }; exit 0 ;;
+*" wait "*) [ -e "$SIM/fail-wait" ] && exit 1; exit 0 ;;
+*" logs "*) echo "p3 log: attached read-only" ;;
+version) exit 0 ;;
+*"get namespace kube-system"*) cat "$SIM/ks-uid" ;;
+*"get namespace "*labels*) cat "$SIM/ns-label" 2>/dev/null ;;
+*"get namespace "*"-o name"*) [ -e "$SIM/ns-exists" ] && { echo namespace/x; exit 0; }; echo "Error from server (NotFound)" >&2; exit 1 ;;
+*"get namespaces -l"*) [ -e "$SIM/ns-exists" ] && echo namespace/x; exit 0 ;;
+*"get namespaces"*) cat "$SIM/ns-list" 2>/dev/null; [ -e "$SIM/ns-exists" ] && echo namespace/scratch; exit 0 ;;
+*"get sandboxes"*) [ -e "$SIM/fail-crs" ] && exit 1; cat "$SIM/crs" 2>/dev/null; exit 0 ;;
+*"get pv "*) cat "$SIM/pvs" 2>/dev/null; exit 0 ;;
+*"get statefulset openshell"*) echo "gen=7" ;;
+*"get statefulset"*) echo "openshell gen=7" ;;
+*"get pods -l"*) echo "wpod-1 wuid-1 main" ;;
+*"get pod "*labels*) echo "sid-1 workload wuid-1" ;;
+*"get pod p3"*) echo "p3uid ghcr.io/x/hb@sha256:bbbb" ;;
+*"get pod "*uid*) case $a in *"-n openshell"*) echo wuid-1 ;; *) cat "$SIM/pod-uid" 2>/dev/null || echo huid-1 ;; esac ;;
+*" exec "*"-- sh -c "*)
+  case $a in
+  *"-- sh -c date +%s%3N") date +%s%3N ;;
+  *HN_GATEWAY_ENDPOINT*) cat "$SIM/endpoint" ;;
+  *hn-attach.log*) cat "$SIM/hnlog" 2>/dev/null ;;
+  *session.json*) cat "$SIM/session" 2>/dev/null || echo '{"version":3,"workspaces":[{"tabs":[{"panes":{"1":{"agent_resume":{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","exp008d-1128-1200","1000"]}}}}]}]}' ;;
+  *session-backups*) cat "$SIM/backups" 2>/dev/null ;;
+  *sk-ant-*) cat "$SIM/scan" 2>/dev/null ;;
+  *"tail -n 20000"*) cat "$SIM/counter.log" 2>/dev/null
+    [ -e "$SIM/dyn" ] && awk -v now="$(date +%s.%N)" 'BEGIN {for (i = 0; i < 600; i++) printf "%.3f 2026-01-01T00:00:00 COUNT n=%d\n", now - 60 + i * 0.1, i + 1}' ;;
+  *"stty -F"*) echo "30 100" ;;
+  */sandbox/out/identity*) cat "$SIM/ident" ;;
+  */dev/tcp*) cat "$SIM/egress" 2>/dev/null || echo blocked ;;
+  esac ;;
+*" exec "*"-- herdr "*)
+  case $a in
+  *"workspace create"*) echo '{"result":{"root_pane":{"pane_id":"pw1"}}}' ;;
+  *"pane split"*) echo '{"result":{"pane":{"pane_id":"pw2"}}}' ;;
+  *"pane read"*) pane=$(sed -n 's/.*pane read \([^ ]*\) .*/\1/p' <<<"$a"); n=$(cat "$SIM/reads-$pane" 2>/dev/null || echo 0); echo $((n + 1)) >"$SIM/reads-$pane"
+    if [ -e "$SIM/pane-$pane.$n" ]; then cat "$SIM/pane-$pane.$n"; elif [ -e "$SIM/pane-$pane" ]; then cat "$SIM/pane-$pane"; fi ;;
+  esac ;;
+*" exec -i "*) sleep 1 ;;
+esac
+exit 0

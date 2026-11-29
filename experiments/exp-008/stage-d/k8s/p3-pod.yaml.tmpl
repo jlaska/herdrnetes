@@ -1,0 +1,81 @@
+# EXP-008 Stage D D-T7a, P3 (P3_SOURCE=pod, the default): an INDEPENDENT second attachment source.
+# A scratch pod in the run namespace: the same pinned image digest, the same run-principal Secret (read-only file),
+# its own tmpfs config root, no Herdr server. It runs `hn-attach` under script(1) (a pty), types one token after a
+# delay, and exits; the harness reads the result with `kubectl logs`. Same NetworkPolicy profile as the Herdr pod
+# (label egress-profile=herdr). Not part of the StatefulSet selector (component=p3), so it is never adopted.
+# Applied only by the d1 `t7a` step and deleted at its end and again at cleanup.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: p3
+  namespace: herdrnetes-exp008d-${RUN}
+  labels:
+    herdrnetes.io/experiment: exp-008
+    herdrnetes.io/run-id: "${RUN}"
+    herdrnetes.io/component: p3
+    herdrnetes.io/egress-profile: herdr
+    herdrnetes.io/disposable: "true"
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: p3
+      image: ${P3_IMAGE}
+      imagePullPolicy: IfNotPresent
+      command: ["/bin/bash", "-c"]
+      args:
+        - 'mkdir -p /tmp/p3home; { sleep 20; printf "mark ${P3_WORD}\r"; sleep 15; } | script -qefc "hn-attach ${SBX}" /dev/null'
+      env:
+        - name: HOME
+          value: /tmp/p3home
+        - name: HN_ATTACH_CRED_FILE
+          value: /var/run/hn-attach/credential/env
+        - name: HN_ATTACH_STATE_DIR
+          value: /run/hn-attach
+        - name: TERM
+          value: xterm-256color
+      securityContext:
+        allowPrivilegeEscalation: false
+        privileged: false
+        readOnlyRootFilesystem: true
+        runAsNonRoot: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: 20m
+          memory: 32Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+      volumeMounts:
+        - name: hn-attach-run
+          mountPath: /run/hn-attach
+        - name: tmp
+          mountPath: /tmp
+        - name: gateway-credential
+          mountPath: /var/run/hn-attach/credential
+          readOnly: true
+  volumes:
+    - name: hn-attach-run
+      emptyDir:
+        medium: Memory
+        sizeLimit: 8Mi
+    - name: tmp
+      emptyDir:
+        sizeLimit: 32Mi
+    - name: gateway-credential
+      secret:
+        secretName: ${CRED_SECRET}
+        defaultMode: 0400

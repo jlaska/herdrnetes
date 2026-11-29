@@ -1,0 +1,6 @@
+#!/bin/sh
+# Offline stub of herdr: records argv (one line per call, with an epoch-ms timestamp) and env HERDR-relevant bits.
+echo "$(date +%s%3N) $*" >>"$SIM/herdr-calls"
+n=$(cat "$SIM/herdr-n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$SIM/herdr-n"
+[ "$n" -le "$(cat "$SIM/herdr-failn" 2>/dev/null || echo 0)" ] && exit 1   # fail the first N calls
+exit "$(cat "$SIM/herdr-rc" 2>/dev/null || echo 0)"

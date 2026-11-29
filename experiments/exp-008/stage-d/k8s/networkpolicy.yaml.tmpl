@@ -1,0 +1,61 @@
+# Default deny, then ONE narrow egress rule set for the Herdr pod: DNS and the gateway Service on TCP 8080.
+# Applies after Service DNAT, so the rule selects the gateway POD (namespace + label), not the ClusterIP.
+# The gateway pod label and namespace are parameters (no site-specific names in this repository).
+# No ingress is allowed to the Herdr pod (kubectl exec is not subject to NetworkPolicy).
+# An IdP egress rule (credential option (a), D-4) is NOT here: it is the separate optional
+# networkpolicy-idp.yaml.tmpl, rendered only when IDP_CIDR is set.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: herdrnetes-exp008d-${RUN}
+  labels:
+    herdrnetes.io/experiment: exp-008
+    herdrnetes.io/run-id: "${RUN}"
+    herdrnetes.io/component: networkpolicy
+    herdrnetes.io/disposable: "true"
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: herdr-egress
+  namespace: herdrnetes-exp008d-${RUN}
+  labels:
+    herdrnetes.io/experiment: exp-008
+    herdrnetes.io/run-id: "${RUN}"
+    herdrnetes.io/component: networkpolicy
+    herdrnetes.io/disposable: "true"
+spec:
+  podSelector:
+    matchLabels:
+      herdrnetes.io/egress-profile: herdr
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ${GATEWAY_NS}
+          podSelector:
+            matchLabels:
+              ${GATEWAY_POD_LABEL_KEY}: ${GATEWAY_POD_LABEL_VALUE}
+      ports:
+        - protocol: TCP
+          port: 8080

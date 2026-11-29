@@ -1,0 +1,13 @@
+#!/bin/bash
+# Offline openshell stub (-g <gw> <args>). Records calls; $SIM/phase=absent -> "sandbox not found".
+shift 2; echo "$*" >>"$SIM/openshell-calls"
+case "$1 $2" in
+"sandbox create") [ -e "$SIM/create-fail" ] && { echo "Error: transport closed" >&2; echo admitted >"$SIM/phase"; exit 1; }; echo Ready >"$SIM/phase"; exit 0 ;;
+"sandbox get") [ "$(cat "$SIM/phase" 2>/dev/null)" = absent ] && { echo "Error: not found: sandbox not found" >&2; exit 1; }
+  [ -e "$SIM/get-fail" ] && { echo "Error: unavailable" >&2; exit 1; }
+  if [ -e "$SIM/sbx-json" ]; then cat "$SIM/sbx-json"; else printf '{"id":"sid-1","name":"%s","labels":{"exp008.run":"%s","exp008.stage":"d1"},"phase":"Ready","exit_code":null,"main_process_started_at_ms":1000}\n' "$SIM_SBX" "$SIM_RUN"; fi ;;
+"sandbox delete") [ -e "$SIM/delete-fail" ] && exit 1; echo absent >"$SIM/phase"; : >"$SIM/crs" ;;
+"sandbox list") [ "$(cat "$SIM/phase" 2>/dev/null)" = absent ] || echo "$SIM_SBX" ;;
+"gateway list") echo gw ;;
+esac
+exit 0

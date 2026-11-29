@@ -1,0 +1,17 @@
+bash-5.3$ hn-attach exp008d-p2
+hn-attach: event=start sandbox=exp008d-p2 ppid=62
+3964 tty=/dev/pts/13 pane=w2:p1
+hn-attach: event=baseline sandbox=exp008d-p2 star
+ted_time=1000 expected=none phase=Ready
+hn-attach: event=register sandbox=exp008d-p2 seq=
+1795918637739 rc=0
+hn-attach: a 'read-only' notice right after a res
+tore is expected; your next keystroke retries inp
+ut (OpenShell#4445).
+hn-attach: event=connect sandbox=exp008d-p2 n=1
+STUB-BANNER connect#1 pid=624028
+attached read-only; retry input after the owner d
+isconnects
+k
+openshell: input enabled
+STUB-DISCARDED:k

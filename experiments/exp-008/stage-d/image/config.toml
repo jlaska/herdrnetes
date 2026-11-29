@@ -1,0 +1,30 @@
+# EXP-008 Stage D Herdr config. In the pod, HERDR_CONFIG_PATH may point at a
+# read-only ConfigMap with the same content; this copy lets the image run
+# standalone (local podman tests). Keys verified against src/config/model.rs
+# of BOTH Herdr v0.9.4 and v0.9.5 (identical files; SessionConfig at line 266).
+onboarding = false
+
+[update]
+version_check = false
+manifest_check = false
+
+[terminal]
+default_shell = "/usr/local/bin/pane-shell"
+shell_mode = "non_login"
+
+[session]
+# Default is already true in 0.9.4 and 0.9.5 (model.rs:278); explicit so that a
+# future default change cannot silently disable restore of the hn-attach resume.
+resume_agents_on_restore = true
+
+[server]
+# Virtual terminal size used while NO client is attached (default 120x40 in both
+# versions, model.rs:1046-1048). D0 observed that a restarted headless server
+# types the saved resume without a client, so the sandbox PTY is created at this
+# size until a client resizes it. Pinned explicitly (not changed) so a future
+# default change cannot silently alter measured behaviour.
+headless_cols = 120
+headless_rows = 40
+
+[experimental]
+pane_history = false

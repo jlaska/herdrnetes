@@ -1,0 +1,5 @@
+herdr server running; you can use any herdr CLI command in another terminal.
+api socket: <SOCK>/9.sock
+client socket: <SOCK>/9-client.sock
+logs: <WORK>/0.9.4-restart-clean/config/herdr/herdr-server.log
+did you mean to open the Herdr TUI? run `herdr`; you do not need `herdr server`.

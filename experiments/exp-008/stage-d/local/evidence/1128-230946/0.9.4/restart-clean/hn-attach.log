@@ -1,0 +1,10 @@
+hn-attach: event=start sandbox=exp008d-p2 ppid=2195883 tty=/dev/pts/11 pane=w1:p1 sigign=0000000000000004 pid=2195910 ts=1795925549019
+hn-attach: event=baseline sandbox=exp008d-p2 started_time=1000 expected=none phase=Ready pid=2195910 ts=1795925549043
+hn-attach: event=register sandbox=exp008d-p2 seq=1795925549046 rc=0 try=1 pid=2195910 ts=1795925549051
+hn-attach: event=connect sandbox=exp008d-p2 n=1 pid=2195910 ts=1795925549074
+hn-attach: event=signal sandbox=exp008d-p2 name=HUP released=no pid=2195910 ts=1795925556870
+hn-attach: event=done sandbox=exp008d-p2 rc=129 pid=2195910 ts=1795925556876
+hn-attach: event=start sandbox=exp008d-p2 ppid=2196226 tty=/dev/pts/11 pane=w1:p1 sigign=0000000000000004 pid=2196228 ts=1795925568573
+hn-attach: event=baseline sandbox=exp008d-p2 started_time=1000 expected=1000 phase=Ready pid=2196228 ts=1795925568599
+hn-attach: event=register sandbox=exp008d-p2 seq=1795925568602 rc=0 try=1 pid=2196228 ts=1795925568608
+hn-attach: event=connect sandbox=exp008d-p2 n=1 pid=2196228 ts=1795925568641

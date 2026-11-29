@@ -1,0 +1,15 @@
+# EXP-008 Stage D scratch namespace (D1/D2). PROPOSED: nothing here has been applied.
+# Rendered by render.sh; never the live namespace (herdrnetes-exp). ${RUN} is MMDD-HHMM.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: herdrnetes-exp008d-${RUN}
+  labels:
+    herdrnetes.io/experiment: exp-008
+    herdrnetes.io/stage: d
+    herdrnetes.io/run-id: "${RUN}"
+    herdrnetes.io/component: namespace
+    herdrnetes.io/disposable: "true"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

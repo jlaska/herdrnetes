@@ -1,0 +1,9 @@
+workspace create --cwd
+pane read w1:p1
+pane read w1:p1
+pane run w1:p1
+pane send-text w1:p1
+pane send-keys w1:p1
+pane read w1:p1
+pane read w1:p1
+server stop 
