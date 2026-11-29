@@ -21,7 +21,8 @@
 #
 # Non-secret parameters are prompted for (and echoed) unless already set in the environment:
 #   OC_ENDPOINT OC_ISSUER OC_CLIENT_ID OC_AUDIENCE OC_SCOPES OC_SCRATCH_WS OC_SCRATCH_SANDBOX OC_OTHER_WS OC_OTHER_SANDBOX
-#   OC_ROLES_CLAIM (dotted claim path, default realm_access.roles), OC_WORKSPACE_PROBES (yes|no, see O-7)
+#   OC_ROLES_CLAIM (dotted claim path, default groups = the recorded gateway roles_claim), OC_WORKSPACE_PROBES (yes|no, see O-7)
+#   OC_USER_ROLE / OC_ADMIN_ROLE (not prompted; defaults "OpenShell Users" / "OpenShell Admins" = the recorded gateway roles)
 #   OC_SHOW_SUBJECT=1 also prints the real subject to the terminal (marked LOCAL ONLY) for the D-T8 audit filter
 #   OPENSHELL_BIN (default: openshell on PATH)
 set -uo pipefail
@@ -83,12 +84,12 @@ ask OC_ENDPOINT "Gateway endpoint (https://...)"
 ask OC_ISSUER "OIDC issuer URL"
 ask OC_CLIENT_ID "Principal's IdP client id"
 ask OC_AUDIENCE "Gateway audience"
-ask OC_SCOPES "Scopes to request (only scopes granted in O-5)" "sandbox:read sandbox:write config:read"
+ask OC_SCOPES "Scopes to request (Authentik emits the groups claim only for scope groups; unknown scopes are dropped)" "openid groups sandbox:read sandbox:write config:read"
 ask OC_SCRATCH_WS "Scratch workspace name"
 ask OC_SCRATCH_SANDBOX "An existing sandbox in the scratch workspace (empty: skip the get probe)"
 ask OC_OTHER_WS "A workspace the principal must NOT reach" default
 ask OC_OTHER_SANDBOX "An existing sandbox name in that workspace (empty: use a random name)"
-ask OC_ROLES_CLAIM "Roles claim path (gateway roles_claim)" realm_access.roles
+ask OC_ROLES_CLAIM "Roles claim path (gateway roles_claim; recorded B1 value: groups)" groups
 ask OC_WORKSPACE_PROBES "Run the optional workspace:read probes? yes only if scopes_claim is unset or workspace:read is granted" no
 for v in OC_ENDPOINT OC_ISSUER OC_CLIENT_ID OC_AUDIENCE OC_SCRATCH_WS OC_OTHER_WS; do [ -n "${!v}" ] || { echo "missing $v" >&2; exit 2; }; done
 RANDOM_X=0; [ -n "$OC_OTHER_SANDBOX" ] || { OC_OTHER_SANDBOX=hn-absent-$RANDOM$RANDOM; RANDOM_X=1; }
@@ -141,9 +142,9 @@ if [ -f "$TOK" ]; then echo "token cache: present, mode $(stat -c %a -- "$TOK"),
 else echo "token cache: ABSENT (gateway add exits 0 even when the grant fails): $(grep -m 1 -E 'Authentication failed|error' "$HNOC_ROOT/add.err" | redact)"; exit 1; fi
 
 echo "-- token claims (names, shapes and match results only; O-11)"
-uv run --no-project --quiet python -I - "$TOK" "$OC_AUDIENCE" "$OC_CLIENT_ID" "$OC_ISSUER" "$OC_ROLES_CLAIM" <<'PY' || echo "claims: could not decode (uv/python unavailable or not a JWT)"
+uv run --no-project --quiet python -I - "$TOK" "$OC_AUDIENCE" "$OC_CLIENT_ID" "$OC_ISSUER" "$OC_ROLES_CLAIM" "${OC_USER_ROLE:-OpenShell Users}" "${OC_ADMIN_ROLE:-OpenShell Admins}" <<'PY' || echo "claims: could not decode (uv/python unavailable or not a JWT)"
 import base64, json, sys
-tok, aud_want, cid, iss_want, roles_path = sys.argv[1:6]
+tok, aud_want, cid, iss_want, roles_path, user_role, admin_role = sys.argv[1:8]
 at = json.load(open(tok)).get("access_token", "")
 p = at.split(".")[1]; c = json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
 aud = c.get("aud"); auds = aud if isinstance(aud, list) else [aud]
@@ -156,9 +157,13 @@ print(json.dumps({
     "iss_equals_issuer": c.get("iss") == iss_want,
     "lifetime_s": (c["exp"] - c["iat"]) if "exp" in c and "iat" in c else None,
     "roles_at_claim_path": r,
+    "has_user_role": isinstance(r, list) and user_role in r,
+    "has_admin_role": isinstance(r, list) and admin_role in r,
+    "roles_exactly_user_role": r == [user_role],
     "scope": c.get("scope"),
     "sub_present": bool(c.get("sub")),
     "sub_is_uuid": len(str(c.get("sub", ""))) == 36,
+    "sub_shape": ("uuid" if len(str(c.get("sub", ""))) == 36 else "hex64" if len(str(c.get("sub", ""))) == 64 and all(ch in "0123456789abcdef" for ch in str(c.get("sub", ""))) else "other"),
     "refresh_token_in_cache": "refresh_token" in json.load(open(tok)),
 }))
 PY

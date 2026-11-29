@@ -98,10 +98,30 @@ cred_check() {
   done <"$CRED"
 }
 
+# ws_select: fail-closed OpenShell workspace selection. The v0.1.9 CLI silently uses `default` when neither --workspace
+# nor OPENSHELL_WORKSPACE is set (OS/crates/openshell-cli/src/main.rs:466-477). So: exactly ONE OPENSHELL_WORKSPACE line
+# in the credential file, a DNS label (server rule) other than `default`, equal to any inherited value; os_run then
+# passes it explicitly as --workspace on every call (the flag wins over the env). Sets WSEL.
+# Pinned like the exp008d- sandbox prefix: the only workspace this Stage D build may attach in (= lib.sh D1_APPROVED_WORKSPACE).
+HN_WS=exp008d
+INH_WS=${OPENSHELL_WORKSPACE-}
+ws_select() {
+  WSEL='' n=0
+  [ -r "$CRED" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%"$CR"}
+    case $line in OPENSHELL_WORKSPACE=*) n=$((n + 1)); WSEL=${line#OPENSHELL_WORKSPACE=};; esac
+  done <"$CRED"
+  [ "$n" = 1 ] || return 1
+  case $WSEL in ''|default|-*|*-|*[!a-z0-9-]*) return 1;; esac
+  [ "${#WSEL}" -le 63 ] && [ "$WSEL" = "$HN_WS" ] || return 1
+  [ -z "$INH_WS" ] || [ "$INH_WS" = "$WSEL" ]
+}
+
 # os_run get|connect <sandbox>: run openshell in a subshell whose env holds the allowlisted credential. The secret is
 # in that child's (and ssh / ssh-proxy children's) /proc/<pid>/environ -- accepted, see SECURITY-PREREQS. Exit 13 = login failed.
 os_run() (
-  unset OPENSHELL_GATEWAY_INSECURE OPENSHELL_GATEWAY_ENDPOINT OPENSHELL_OIDC_CLIENT_SECRET SSH_AUTH_SOCK SSH_ASKPASS \
+  unset OPENSHELL_GATEWAY_INSECURE OPENSHELL_GATEWAY_ENDPOINT OPENSHELL_OIDC_CLIENT_SECRET OPENSHELL_WORKSPACE SSH_AUTH_SOCK SSH_ASKPASS \
         OPENSHELL_TLS_CA OPENSHELL_TLS_CERT OPENSHELL_TLS_KEY OPENSHELL_LOCAL_TLS_DIR OPENSHELL_GATEWAY_TLS_SERVER_NAME OPENSHELL_SSH_LOG_LEVEL
   if [ -r "$CRED" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
@@ -111,6 +131,7 @@ os_run() (
       for a in $ALLOW; do [ "$k" = "$a" ] && export "$k=$v"; done
     done <"$CRED"
   fi
+  OPENSHELL_WORKSPACE=$WSEL; export OPENSHELL_WORKSPACE   # the validated value only (ws_select), never a second source
   HOME=$STATE/home XDG_CONFIG_HOME=$STATE/xdg HN_ATTACH_SHIM_DIR=$STATE/bin HN_ATTACH_SSH_CONFIG=$SSHCFG
   PATH=$STATE/bin:$PATH OPENSHELL_NO_BROWSER=1
   export HOME XDG_CONFIG_HOME HN_ATTACH_SHIM_DIR HN_ATTACH_SSH_CONFIG PATH OPENSHELL_NO_BROWSER
@@ -128,10 +149,10 @@ os_run() (
     else echo "$now" >"$STATE/login-failed"; exit 13; fi
   fi
   if [ "${1:-}" = get ]; then shift
-    if command -v timeout >/dev/null 2>&1; then exec timeout -k 2 "$GET_TMO" "$OPENSHELL_BIN" sandbox get -o json -- "$@"; fi
-    exec "$OPENSHELL_BIN" sandbox get -o json -- "$@"
+    if command -v timeout >/dev/null 2>&1; then exec timeout -k 2 "$GET_TMO" "$OPENSHELL_BIN" sandbox get --workspace "$WSEL" -o json -- "$@"; fi
+    exec "$OPENSHELL_BIN" sandbox get --workspace "$WSEL" -o json -- "$@"
   fi
-  shift; exec "$OPENSHELL_BIN" sandbox connect -- "$@"
+  shift; exec "$OPENSHELL_BIN" sandbox connect --workspace "$WSEL" -- "$@"
 )
 # get_state: sets STARTED PHASE EXITC from `sandbox get -o json` (pretty JSON; top-level keys have exactly 2-space
 # indent: main_process_started_at_ms, phase, exit_code -- run.rs sandbox_detail_to_json). Runs the CLI in the background
@@ -191,6 +212,7 @@ guard() {
 }
 
 cred_check
+ws_select || { echo "hn-attach: OPENSHELL_WORKSPACE must appear exactly once in the credential file, equal to '$HN_WS' (never 'default'), and match any inherited value" >&2; log refuse reason=workspace; finish 2; }
 TTY=$(tty 2>/dev/null); case $TTY in /dev/*) ;; *) TTY=none;; esac
 # Signals ignored on entry (SigIgn in /proc, hex mask) cannot be trapped by a shell: if HUP/TERM are ignored, Herdr's pane
 # shutdown would go unnoticed here. Observed: Herdr 0.9.4/0.9.5 panes start with them default (local/run.sh). Warn, do not refuse.

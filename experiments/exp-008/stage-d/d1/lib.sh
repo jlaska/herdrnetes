@@ -21,6 +21,12 @@ D_ROOT=$(cd "$D1_HERE/.." && pwd)               # stage-d
 X008=$(cd "$D_ROOT/.." && pwd)                  # experiments/exp-008
 LIVE_NS=herdrnetes-exp                          # the LIVE Herdr namespace: never touched
 HPOD=herdr-0 HCTR=herdr HSTS=herdr
+# ---- OpenShell logical workspace (FIND/defect: D0 harness called the operator CLI with no --workspace, so v0.1.9 fell
+# back to `default` silently: OS/crates/openshell-cli/src/main.rs:466-477 `default_value = "default"`, env OPENSHELL_WORKSPACE).
+# The ONLY workspace this harness may target. Not overridable from the environment; a different name is a reviewed code change.
+D1_APPROVED_WORKSPACE=exp008d
+# ws_ok <name>: the approved scratch workspace, a DNS-1123 label (server rule, OS/crates/openshell-server/src/auth/workspace_authz.rs:94-123), never `default`.
+ws_ok() { [ "${1:-}" = "$D1_APPROVED_WORKSPACE" ] && [ "$1" != default ] && [[ $1 =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; }
 
 # ---- reuse: Stage A wrap-aware matcher, extracted from its source file (so there is one definition)
 _demo=$X008/local/demo.sh
@@ -65,6 +71,9 @@ d1_init() { # d1_init <RUN>: derive names; create the evidence tree. HX_D1 overr
   case $NS in "$LIVE_NS" | "$LIVE_NS"-*) [ "$NS" != "herdrnetes-exp008d-$RUN" ] && { echo "live namespace refused" >&2; return 2; } ;; esac
   SBX=exp008d-$RUN
   [[ $SBX =~ ^exp008d-[a-z0-9-]{1,40}$ ]] || { echo "bad sandbox name" >&2; return 2; }
+  # Operator-side workspace: REQUIRED in every mode (no default). Missing, `default` or any other name fails closed.
+  WS=${D1_WORKSPACE:-}
+  ws_ok "$WS" || { echo "refusing: D1_WORKSPACE must be the approved scratch workspace '$D1_APPROVED_WORKSPACE' (got '${WS:-<unset>}')" >&2; return 2; }
   GW_NS=${GW_NS:-openshell}   # where the Agent Sandbox controller places the workload pod (Stage C: openshell)
   GWNAME=${GWNAME:-exp008d}   # isolated CLI registration name (owner-run login)
   HX=${HX_D1:-$HOME/.cache/hxd}
@@ -124,7 +133,8 @@ _exec() { # _exec <kind> <bin-key> args...: record, then run only outside dry-ru
   [ "$D1_MODE" = dry-run ] && return 0
   case $key in
   k) _kargv; "${KARGV[@]}" "$@" ;;
-  o) if [ "$D1_MODE" = live ]; then env -i HOME="$HX/home" XDG_CONFIG_HOME="$HX/home/.config" PATH=/usr/bin:/bin "$OPENSHELL_BIN" -g "$GWNAME" "$@"; else "${OPENSHELL_BIN:?}" -g "$GWNAME" "$@"; fi ;;
+  # o: the workspace comes ONLY from the explicit --workspace flag that O() enforced; OPENSHELL_WORKSPACE is never in the child env.
+  o) if [ "$D1_MODE" = live ]; then env -i HOME="$HX/home" XDG_CONFIG_HOME="$HX/home/.config" PATH=/usr/bin:/bin "$OPENSHELL_BIN" -g "$GWNAME" "$@"; else env -u OPENSHELL_WORKSPACE "${OPENSHELL_BIN:?}" -g "$GWNAME" "$@"; fi ;;
   esac
 }
 _flagbad() { # arguments that could redirect the client are never accepted from anywhere
@@ -214,8 +224,20 @@ declare -A HXS=(
   # D1 credential-file preflight: who the container runs as, and the mounted Secret file's type, mode and owner, plus
   # whether this UID can OPEN it. `(: <f)` opens and closes without reading; the content is never read or printed.
   [credperm]='f=${HN_ATTACH_CRED_FILE:-/var/run/hn-attach/credential/env}; echo "uid=$(id -u) gid=$(id -g) groups=$(id -G | tr " " ,)"; if [ -e "$f" ]; then echo "target=$(stat -L -c "%F|%a|%u|%g" -- "$f")"; else echo "target=missing"; fi; if (: <"$f") 2>/dev/null; then echo "readable=yes"; else echo "readable=no"; fi'
+  # Herdr-side workspace selection, checked independently of the operator side. Reads ONE non-secret key of the credential
+  # file (count + exact-line match only; nothing is printed from the file) and the container env. @WS@ = the approved name.
+  [credws]='f=${HN_ATTACH_CRED_FILE:-/var/run/hn-attach/credential/env}; if ! (: <"$f") 2>/dev/null; then echo cred_ws=unreadable; else n=$(grep -c "^OPENSHELL_WORKSPACE=" -- "$f"); if [ "$n" = 0 ]; then echo cred_ws=missing; elif [ "$n" != 1 ]; then echo cred_ws=multiple; elif grep -qx "OPENSHELL_WORKSPACE=@WS@" -- "$f"; then echo cred_ws=match; else echo cred_ws=mismatch; fi; fi; if [ -z "${OPENSHELL_WORKSPACE+x}" ]; then echo env_ws=unset; elif [ "$OPENSHELL_WORKSPACE" = @WS@ ]; then echo env_ws=match; else echo env_ws=mismatch; fi'
   [scan]='n=0; for p in /home/herdr /run/herdr /tmp; do c=$(grep -rIlE "sk-ant-|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+" -- $p 2>/dev/null | wc -l); echo "files_with_key_or_jwt $p $c"; done; echo "oidc_token_json $(find /home/herdr /run/herdr /tmp -name oidc_token.json 2>/dev/null | wc -l)"; e=0; for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline; do tr "\0" "\n" <$f 2>/dev/null | grep -qE "sk-ant-|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+" && e=$((e+1)); done; echo "proc_hits $e"'
 )
+HXS[credws]=${HXS[credws]//@WS@/$D1_APPROVED_WORKSPACE}
+# credws_ok <credws output>: the credential file names exactly the approved workspace once, and the container env does not
+# name a different one (hn-attach also refuses a conflict itself). Prints the reason.
+credws_ok() {
+  local f=$1
+  grep -qx 'cred_ws=match' "$f" || { echo "credential file OPENSHELL_WORKSPACE is not exactly '$D1_APPROVED_WORKSPACE' ($(grep -o 'cred_ws=[a-z]*' "$f" || echo cred_ws=no-output))"; return 1; }
+  grep -qxE 'env_ws=(unset|match)' "$f" || { echo "container env OPENSHELL_WORKSPACE conflicts with the approved workspace ($(grep -o 'env_ws=[a-z]*' "$f" || echo env_ws=no-output))"; return 1; }
+  echo "ok workspace=$D1_APPROVED_WORKSPACE $(grep -o 'env_ws=[a-z]*' "$f")"
+}
 declare -A WXS=(
   [ident]='cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"'
   [log]='tail -n 20000 /sandbox/out/counter.log'
@@ -295,26 +317,39 @@ sends_since() { # <pane> <t0_ms>: number of harness sends to <pane> at or after 
 }
 
 # O: OpenShell CLI on the operator side, isolated config, explicit -g. Mutations: the recorded create/delete only.
+# Every `sandbox` call carries `--workspace $WS` as arguments 3-4, exactly; any other workspace selector anywhere
+# (`--workspace=…`, a second `--workspace`, `--all-workspaces`) is refused, and `gateway list` takes none.
 O() {
   local sub="${1:-} ${2:-}" x
+  for x in "$@"; do case $x in --all-workspaces* | --workspace=*) refuse "O $* (workspace selector form: $x)"; return 97 ;; esac; done
   case $sub in
-  "sandbox get") [ "$3" = "$SBX" ] && [ "$*" = "sandbox get $SBX -o json" ] || { refuse "O $*"; return 97; } ;;
-  "sandbox list" | "gateway list") [ "$#" -eq 2 ] || { refuse "O $*"; return 97; } ;;
+  "sandbox "*)
+    [ "${3:-}" = --workspace ] && ws_ok "${4:-}" && [ "$4" = "$WS" ] || { refuse "O $* (workspace: arguments 3-4 must be exactly --workspace $WS)"; return 97; }
+    for x in "${@:5}"; do case $x in --workspace*) refuse "O $* (a second workspace selector)"; return 97 ;; esac; done ;;
+  *) for x in "$@"; do case $x in --workspace*) refuse "O $* (no workspace selector outside sandbox calls)"; return 97 ;; esac; done ;;
+  esac
+  case $sub in
+  "sandbox get") [ "${5:-}" = "$SBX" ] && [ "$*" = "sandbox get --workspace $WS $SBX -o json" ] || { refuse "O $*"; return 97; } ;;
+  "sandbox list") [ "$#" -eq 4 ] || { refuse "O $*"; return 97; } ;;
+  "gateway list") [ "$#" -eq 2 ] || { refuse "O $*"; return 97; } ;;
   "sandbox create")
-    [ "${3:-}" = --name ] && [ "${4:-}" = "$SBX" ] && [ "${*:5}" = "${CREATE_OPTS[*]} -- ${LAUNCH_ARGV[*]}" ] || { refuse "O sandbox create (not the exact recorded argv)"; return 97; }
-    for x in "$@"; do [ "$(nbytes "$x")" -le "$ARG_ELEM_MAX" ] || { refuse "O sandbox create (argument over $ARG_ELEM_MAX bytes)"; return 97; }
+    [ "${5:-}" = --name ] && [ "${6:-}" = "$SBX" ] && [ "${*:7}" = "${CREATE_OPTS[*]} -- ${LAUNCH_ARGV[*]}" ] || { refuse "O sandbox create (not the exact recorded argv)"; return 97; }
+    for x in "$@"; do [ "$(nbytes "$x")" -le "$ARG_ELEM_MAX" ] || { refuse "O sandbox create (argument over $ARG_ELEM_MAX bytes)"; return 97; }; done
+    for x in "${@:5}"; do
       case $x in --no-keep | --keep | --driver-config* | --upload* | --workspace* | --editor* | --forward* | --expose* | --provider* | --policy*) refuse "O sandbox create ($x)"; return 97 ;; esac
     done
     [ ! -e "$E/created-sandbox-id" ] || { refuse "O sandbox create (already created by this run)"; return 97; } ;;
   "sandbox delete")
-    [ "$#" -eq 3 ] && [ "$3" = "$SBX" ] || { refuse "O $* (only this run's sandbox name)"; return 97; }
+    [ "$#" -eq 5 ] && [ "$5" = "$SBX" ] || { refuse "O $* (only this run's sandbox name)"; return 97; }
     sbx_identity_guard || { refuse "O sandbox delete (identity guard: not the sandbox this run created)"; return 97; } ;;
   *) refuse "O $* (never exec, forward, connect, provider, policy, upload, download, stop, start from the harness)"; return 97 ;;
   esac
-  case $sub in "sandbox create" | "sandbox delete") log "MUTATE openshell $sub $SBX" ;; esac
+  case $sub in "sandbox create" | "sandbox delete") log "MUTATE openshell $sub $SBX (workspace $WS)" ;; esac
   _exec O o "$@"
 }
-sbx_json() { O sandbox get "$SBX" -o json >"$1" 2>"$1.err"; }
+sbx_json() { O sandbox get --workspace "$WS" "$SBX" -o json >"$1" 2>"$1.err"; }
+# sbx_ws_ok <get-json>: the gateway reports the sandbox in the approved workspace (`workspace` key: OS/crates/openshell-cli/src/run.rs:3121)
+sbx_ws_ok() { [ "$(sbx_field "$1" '.workspace // empty')" = "$WS" ]; }
 sbx_field() { jq -r "$2" "$1" 2>/dev/null; }
 # identity guard: the sandbox now bearing $SBX has the id recorded at create AND this run's label AND this name
 sbx_identity_guard() {
@@ -325,13 +360,13 @@ sbx_identity_guard() {
   n=$(sbx_field "$f" '.name // empty'); id=$(sbx_field "$f" '.id // empty'); lr=$(sbx_field "$f" '.labels["exp008.run"] // empty')
   # want=none: the create request failed after it may have been admitted, so no id was ever read back. The run-unique
   # name AND label must then match (the name embeds this RUN; no other run can produce both).
-  [ -n "$id" ] && [ "$n" = "$SBX" ] && [ "$lr" = "$RUN" ] && { [ "$want" = none ] || [ "$id" = "$want" ]; }
+  [ -n "$id" ] && [ "$n" = "$SBX" ] && [ "$lr" = "$RUN" ] && sbx_ws_ok "$f" && { [ "$want" = none ] || [ "$id" = "$want" ]; }
 }
 # sbx_discover: read-only (as Stage C4). present | absent | ambiguous:<why> | mismatch:<why>. Never assumes absence.
 sbx_discover() {
   local f=$E/obs/cleanup-sbx.json rc crs mine=0 want r n id lr
   if dry; then echo present; return 0; fi
-  O sandbox get "$SBX" -o json >"$f" 2>"$f.err"; rc=$?
+  O sandbox get --workspace "$WS" "$SBX" -o json >"$f" 2>"$f.err"; rc=$?
   want=$(cat "$E/created-sandbox-id" 2>/dev/null)
   if ! crs=$(K get sandboxes.agents.x-k8s.io -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' 2>/dev/null); then r=ambiguous:sandbox-cr-list-unreadable
   else
@@ -340,6 +375,7 @@ sbx_discover() {
       n=$(sbx_field "$f" '.name // empty'); id=$(sbx_field "$f" '.id // empty'); lr=$(sbx_field "$f" '.labels["exp008.run"] // empty')
       if ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then r=ambiguous:get-output-not-json
       elif [ "$n" != "$SBX" ]; then r=mismatch:name
+      elif ! sbx_ws_ok "$f"; then r=mismatch:workspace
       elif [ "$lr" != "$RUN" ]; then r=mismatch:labels
       elif [ -z "$id" ]; then r=mismatch:no-id
       elif [ -n "$want" ] && [ "$want" != none ] && [ "$want" != "$id" ]; then r=mismatch:id-differs-from-recorded
@@ -610,7 +646,7 @@ inventory() { # inventory <pre|post>: read-only listings, names only
   K get sandboxes.agents.x-k8s.io -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' >"$d/sandbox-crs.txt" 2>&1 || true
   K get pv -o jsonpath='{range .items[*]}{.metadata.name} {.spec.claimRef.namespace}/{.spec.claimRef.name}{"\n"}{end}' >"$d/pvs.txt" 2>&1 || true
   K -n "$GW_NS" get statefulset -o jsonpath='{range .items[*]}{.metadata.name} gen={.metadata.generation}{"\n"}{end}' >"$d/gw-sts.txt" 2>&1 || true
-  O sandbox list >"$d/sandboxes.txt" 2>&1 || true
+  O sandbox list --workspace "$WS" >"$d/sandboxes.txt" 2>&1 || true
   O gateway list >"$d/gateways.txt" 2>&1 || true
   K -n "$GW_NS" get statefulset openshell -o jsonpath='gen={.metadata.generation}{"\n"}' >"$d/gw-generation.txt" 2>&1 || true
 }
@@ -620,7 +656,7 @@ residue_inventory() { # residue by run label / prefix; prints one line per findi
   K get namespaces -l "herdrnetes.io/run-id=$RUN" -o name >>"$E/obs/res-ns.txt" 2>&1; sed 's/^/namespace /' "$E/obs/res-ns.txt" >>"$out"; : >"$E/obs/res-ns.txt"
   K get pv -o jsonpath='{range .items[*]}{.metadata.name} {.spec.claimRef.namespace}{"\n"}{end}' 2>/dev/null | awk -v ns="$NS" '$2 == ns {print "pv " $1}' >>"$out"
   K get sandboxes.agents.x-k8s.io -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' 2>/dev/null | grep -F -e "$SBX" | sed 's/^/sandbox-cr /' >>"$out"
-  O sandbox list 2>/dev/null | grep -F -e "$SBX" | sed 's/^/openshell-sandbox /' >>"$out"
+  O sandbox list --workspace "$WS" 2>/dev/null | grep -F -e "$SBX" | sed 's/^/openshell-sandbox /' >>"$out"
   cat "$out"
 }
 # cleanup: guarded ordering, safe after a partial failure at ANY point.
@@ -637,7 +673,7 @@ cleanup_all() {
   fi
   disc=$(sbx_discover); log "cleanup: sandbox discovery: $disc"
   case $disc in
-  present) O sandbox delete "$SBX" >"$E/obs/cleanup-delete.out" 2>&1 || { log "cleanup: sandbox delete failed"; rc=1; } ;;
+  present) O sandbox delete --workspace "$WS" "$SBX" >"$E/obs/cleanup-delete.out" 2>&1 || { log "cleanup: sandbox delete failed"; rc=1; } ;;
   absent) log "cleanup: sandbox absent (nothing to delete)" ;;
   *) log "cleanup: sandbox NOT deleted ($disc): owner inspection required"; echo "sandbox $SBX discovery=$disc" >>"$E/obs/residue-owner.txt"; rc=1 ;;
   esac

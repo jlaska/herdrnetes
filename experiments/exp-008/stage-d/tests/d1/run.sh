@@ -27,7 +27,7 @@ newsim() { n=$((n + 1)); SIM=$SC/sim$n; HXD=$SC/hx$n; mkdir -p "$SIM" "$HXD"; ec
 # E <mode> <cmd...>: run a command under env -i with the stubs wired
 EI() { local mode=$1; shift
   env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" \
-    HX_D1="$HXD" SIM="$SIM" SIM_RUN=1128-1200 SIM_SBX=exp008d-1128-1200 D1_TESTING=1 KUBECTL_BIN="$T/stubs/kubectl" OPENSHELL_BIN="$T/stubs/openshell" \
+    HX_D1="$HXD" D1_WORKSPACE="${D1_WORKSPACE-exp008d}" SIM="$SIM" SIM_RUN=1128-1200 SIM_SBX=exp008d-1128-1200 D1_TESTING=1 KUBECTL_BIN="$T/stubs/kubectl" OPENSHELL_BIN="$T/stubs/openshell" \
     CRED_SECRET=cred PIN_KUBE_SYSTEM_UID=uid-ks IMG_HA=ghcr.io/x/ha@sha256:$(printf 'a%.0s' {1..64}) IMG_HB=ghcr.io/x/hb@sha256:$(printf 'b%.0s' {1..64}) IMG_HB2=ghcr.io/x/hb@sha256:$(printf 'c%.0s' {1..64}) \
     H_A_APPROVED="${H_A_APPROVED:-}" P3_SOURCE="${P3_SOURCE:-}" READY_TIMEOUT=1 POLL_S=0.2 NAP_FACTOR=0.02 D1_MODE="$mode" "$@"; }
 # L <mode> <script>: run a script that sources lib.sh and initialises a run
@@ -36,7 +36,7 @@ S() { local mode=$1; shift; EI "$mode" "$D/d1/staged1.sh" "--$mode" "$@"; }   # 
 
 echo "== 1. dry-run: golden transcript, nothing executed, nothing refused"
 newsim; mkdir -p "$SC/bin"; printf '#!/bin/sh\ntouch "%s/EXECUTED"\n' "$SC" >"$SC/bin/kubectl"; cp "$SC/bin/kubectl" "$SC/bin/openshell"; chmod +x "$SC/bin/"*
-out=$(env -i HOME="$HOME" PATH="$SC/bin:$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" HX_D1="$HXD" IMG_HA=ghcr.io/x/ha@sha256:$(printf 'a%.0s' {1..64}) IMG_HB=ghcr.io/x/hb@sha256:$(printf 'b%.0s' {1..64}) IMG_HB2=ghcr.io/x/hb@sha256:$(printf 'c%.0s' {1..64}) "$D/d1/staged1.sh" 1128-1200 all 2>&1); rc=$?
+out=$(env -i HOME="$HOME" PATH="$SC/bin:$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" HX_D1="$HXD" D1_WORKSPACE=exp008d IMG_HA=ghcr.io/x/ha@sha256:$(printf 'a%.0s' {1..64}) IMG_HB=ghcr.io/x/hb@sha256:$(printf 'b%.0s' {1..64}) IMG_HB2=ghcr.io/x/hb@sha256:$(printf 'c%.0s' {1..64}) "$D/d1/staged1.sh" 1128-1200 all 2>&1); rc=$?
 chk "dry-run 'all' exits 0" 0 "$rc"
 [ ! -e "$SC/EXECUTED" ] && ok "dry-run executed no kubectl or openshell binary" || bad "dry-run executed a binary"
 Ed=$HXD/run/1128-1200/e
@@ -147,19 +147,79 @@ GD=gateway rend >/dev/null; chk "render refuses a non-Service DNS name" 2 "$?"
 
 echo "== 4. identity guard on create/delete (stub-exec)"
 newsim; echo sid-1 >"$SIM/x"
-o=$(L stub-exec 'build_create; echo sid-1 >"$E/created-sandbox-id"; O sandbox delete "$SBX"; echo RC=$?' 2>&1); has "delete of the sandbox this run created is allowed" "RC=0" "$o"; has "stub saw sandbox delete" "sandbox delete exp008d-1128-1200" "$(cat "$SIM/openshell-calls")"
-newsim; o=$(L stub-exec 'echo sid-OTHER >"$E/created-sandbox-id"; O sandbox delete "$SBX"; echo RC=$?' 2>&1); has "delete refused when the id differs from the recorded one" "RC=97" "$o"; hasnt "stub never saw a delete (id mismatch)" "sandbox delete" "$(cat "$SIM/openshell-calls")"
-newsim; printf '{"id":"sid-1","name":"exp008d-1128-1200","labels":{"exp008.run":"0101-0101"}}' >"$SIM/sbx-json"; o=$(L stub-exec 'echo sid-1 >"$E/created-sandbox-id"; O sandbox delete "$SBX"; echo RC=$?' 2>&1); has "delete refused when the run label differs" "RC=97" "$o"; hasnt "no delete reached the CLI (label mismatch)" "sandbox delete" "$(cat "$SIM/openshell-calls")"
-newsim; printf '{"id":"sid-1","name":"someone-elses","labels":{"exp008.run":"1128-1200"}}' >"$SIM/sbx-json"; o=$(L stub-exec 'echo sid-1 >"$E/created-sandbox-id"; O sandbox delete "$SBX"; echo RC=$?' 2>&1); has "delete refused when the name differs" "RC=97" "$o"
-newsim; o=$(L stub-exec 'O sandbox delete "$SBX"; echo RC=$?' 2>&1); has "delete refused when this run recorded no created sandbox" "RC=97" "$o"
-newsim; o=$(L stub-exec 'echo none >"$E/created-sandbox-id"; O sandbox delete "$SBX"; echo RC=$?' 2>&1); has "after a failed create (id unknown) name+label still guard the delete" "RC=0" "$o"
+o=$(L stub-exec 'build_create; echo sid-1 >"$E/created-sandbox-id"; O sandbox delete --workspace "$WS" "$SBX"; echo RC=$?' 2>&1); has "delete of the sandbox this run created is allowed" "RC=0" "$o"; has "stub saw sandbox delete" "sandbox delete --workspace exp008d exp008d-1128-1200" "$(cat "$SIM/openshell-calls")"
+newsim; o=$(L stub-exec 'echo sid-OTHER >"$E/created-sandbox-id"; O sandbox delete --workspace "$WS" "$SBX"; echo RC=$?' 2>&1); has "delete refused when the id differs from the recorded one" "RC=97" "$o"; hasnt "stub never saw a delete (id mismatch)" "sandbox delete" "$(cat "$SIM/openshell-calls")"
+newsim; printf '{"id":"sid-1","name":"exp008d-1128-1200","workspace":"exp008d","labels":{"exp008.run":"0101-0101"}}' >"$SIM/sbx-json"; o=$(L stub-exec 'echo sid-1 >"$E/created-sandbox-id"; O sandbox delete --workspace "$WS" "$SBX"; echo RC=$?' 2>&1); has "delete refused when the run label differs" "RC=97" "$o"; hasnt "no delete reached the CLI (label mismatch)" "sandbox delete" "$(cat "$SIM/openshell-calls")"
+newsim; printf '{"id":"sid-1","name":"someone-elses","workspace":"exp008d","labels":{"exp008.run":"1128-1200"}}' >"$SIM/sbx-json"; o=$(L stub-exec 'echo sid-1 >"$E/created-sandbox-id"; O sandbox delete --workspace "$WS" "$SBX"; echo RC=$?' 2>&1); has "delete refused when the name differs" "RC=97" "$o"
+newsim; o=$(L stub-exec 'O sandbox delete --workspace "$WS" "$SBX"; echo RC=$?' 2>&1); has "delete refused when this run recorded no created sandbox" "RC=97" "$o"
+newsim; o=$(L stub-exec 'echo none >"$E/created-sandbox-id"; O sandbox delete --workspace "$WS" "$SBX"; echo RC=$?' 2>&1); has "after a failed create (id unknown) name+label still guard the delete" "RC=0" "$o"
 for c in "present|" "mismatch:id-differs-from-recorded|sid-X"; do
   newsim; w=${c#*|}; r=$(L stub-exec "echo '${w:-sid-1}' >\"\$E/created-sandbox-id\"; sbx_discover"); chk "sbx_discover ${c%%|*}" "${c%%|*}" "$r"; done
 newsim; echo absent >"$SIM/phase"; chk "sbx_discover absent (explicit not-found AND no CR)" absent "$(L stub-exec 'sbx_discover')"
 newsim; echo absent >"$SIM/phase"; echo "openshell/exp008d-1128-1200" >"$SIM/crs"; chk "sbx_discover: CLI not-found but a CR exists -> ambiguous" "ambiguous:cli-not-found-but-sandbox-cr-present" "$(L stub-exec 'sbx_discover')"
 newsim; touch "$SIM/get-fail"; chk "sbx_discover: get fails -> ambiguous (never assumes absence)" "ambiguous:sandbox-get-failed-rc=1" "$(L stub-exec 'sbx_discover')"
 newsim; touch "$SIM/fail-crs"; chk "sbx_discover: CR list unreadable -> ambiguous" "ambiguous:sandbox-cr-list-unreadable" "$(L stub-exec 'sbx_discover')"
-newsim; printf '{"id":"sid-1","name":"exp008d-1128-1200","labels":{"exp008.run":"9999-9999"}}' >"$SIM/sbx-json"; chk "sbx_discover: wrong run label -> mismatch" "mismatch:labels" "$(L stub-exec 'echo sid-1 >"$E/created-sandbox-id"; sbx_discover')"
+newsim; printf '{"id":"sid-1","name":"exp008d-1128-1200","workspace":"exp008d","labels":{"exp008.run":"9999-9999"}}' >"$SIM/sbx-json"; chk "sbx_discover: wrong run label -> mismatch" "mismatch:labels" "$(L stub-exec 'echo sid-1 >"$E/created-sandbox-id"; sbx_discover')"
+
+echo "-- workspace targeting (operator side and Herdr side; no silent fallback to default)"
+runstep() { S stub-exec 1128-1200 "$@" >"$SC/step.out" 2>&1 </dev/null; echo $?; }
+for w in "" default exp008e EXP008D "exp008d " "-exp008d"; do
+  newsim; o=$(D1_WORKSPACE="$w" L dry-run 'echo INIT-OK' 2>&1); rc=$?
+  chk "d1_init refuses D1_WORKSPACE='$w' (exit 2)" 2 "$rc"; hasnt "...and nothing ran ('$w')" "INIT-OK" "$o"; done
+newsim; o=$(D1_WORKSPACE=exp008d L dry-run 'echo "WS=$WS"' 2>&1); has "d1_init accepts exactly the approved workspace" "WS=exp008d" "$o"
+newsim; o=$(EI dry-run env D1_APPROVED_WORKSPACE=other D1_WORKSPACE=other bash -c ". '$D/d1/lib.sh'; d1_init 1128-1200" 2>&1); chk "D1_APPROVED_WORKSPACE from the environment is ignored (other refused)" 2 "$?"
+refused "O sandbox get without --workspace" dry-run 'O sandbox get "$SBX" -o json'
+refused "O sandbox get --workspace default" dry-run 'O sandbox get --workspace default "$SBX" -o json'
+refused "O sandbox get --workspace=exp008d (= form)" dry-run 'O sandbox get --workspace=exp008d "$SBX" -o json'
+refused "O sandbox get: a second --workspace" dry-run 'O sandbox get --workspace "$WS" "$SBX" -o json --workspace default'
+refused "O sandbox get: --workspace after the name" dry-run 'O sandbox get "$SBX" --workspace "$WS" -o json'
+refused "O sandbox list without --workspace" dry-run 'O sandbox list'
+refused "O sandbox list --all-workspaces" dry-run 'O sandbox list --workspace "$WS" --all-workspaces'
+refused "O sandbox list --workspace default" dry-run 'O sandbox list --workspace default'
+refused "O gateway list --workspace" dry-run 'O gateway list --workspace "$WS"'
+refused "O sandbox create without --workspace" dry-run 'build_create; O sandbox create --name "$SBX" "${CREATE_OPTS[@]}" -- "${LAUNCH_ARGV[@]}"'
+refused "O sandbox create --workspace default" dry-run 'build_create; O sandbox create --workspace default --name "$SBX" "${CREATE_OPTS[@]}" -- "${LAUNCH_ARGV[@]}"'
+refused "O sandbox create: second --workspace in the opts" dry-run 'build_create; CREATE_OPTS+=(--workspace default); O sandbox create --workspace "$WS" --name "$SBX" "${CREATE_OPTS[@]}" -- "${LAUNCH_ARGV[@]}"'
+refused "O sandbox delete without --workspace" dry-run 'echo sid-1 >"$E/created-sandbox-id"; O sandbox delete "$SBX"'
+refused "O sandbox delete --workspace default" dry-run 'echo sid-1 >"$E/created-sandbox-id"; O sandbox delete --workspace default "$SBX"'
+newsim; o=$(L dry-run 'build_create; O sandbox create --workspace "$WS" --name "$SBX" "${CREATE_OPTS[@]}" -- "${LAUNCH_ARGV[@]}"; echo RC=$?' 2>&1); has "create with exactly --workspace exp008d is accepted" "RC=0" "$o"
+newsim; L stub-exec 'export OPENSHELL_WORKSPACE=default; build_create; O sandbox create --workspace "$WS" --name "$SBX" "${CREATE_OPTS[@]}" -- "${LAUNCH_ARGV[@]}"; sbx_json "$E/x.json"; O sandbox list --workspace "$WS"; echo sid-1 >"$E/created-sandbox-id"; O sandbox delete --workspace "$WS" "$SBX"; O gateway list' >/dev/null 2>&1
+chk "stub-exec: every sandbox call carried --workspace exp008d at args 3-4" 0 "$(grep '^sandbox ' "$SIM/openshell-calls" | grep -vEc '^sandbox [a-z]+ --workspace exp008d( |$)')"
+chk "stub-exec: 5 sandbox calls (create, get, list, guard get, delete)" 5 "$(grep -c '^sandbox ' "$SIM/openshell-calls")"
+chk "stub-exec: an inherited OPENSHELL_WORKSPACE=default never reaches the operator CLI" 0 "$(grep -vc '^OPENSHELL_WORKSPACE=<unset>$' "$SIM/openshell-env")"
+chk "stub-exec: no call reached another workspace (stub records none)" absent "$([ -e "$SIM/cross-workspace" ] && echo present || echo absent)"
+newsim; echo default >"$SIM/ws-actual"; chk "sbx_discover: gateway reports another workspace -> mismatch:workspace" "mismatch:workspace" "$(L stub-exec 'echo sid-1 >"$E/created-sandbox-id"; sbx_discover')"
+newsim; echo default >"$SIM/ws-actual"; o=$(L stub-exec 'echo sid-1 >"$E/created-sandbox-id"; O sandbox delete --workspace "$WS" "$SBX"; echo RC=$?' 2>&1); has "delete refused when the sandbox is reported in another workspace" "RC=97" "$o"; hasnt "...no delete reached the CLI (workspace mismatch)" "sandbox delete" "$(cat "$SIM/openshell-calls")"
+newsim; echo default >"$SIM/ws-home"; echo "openshell/default--exp008d-1128-1200" >"$SIM/crs"; chk "sandbox only in another workspace: discovery is ambiguous (never absent)" "ambiguous:cli-not-found-but-sandbox-cr-present" "$(L stub-exec 'echo sid-1 >"$E/created-sandbox-id"; sbx_discover')"
+chk "...the stub's cross-workspace recorder works (control for the 'absent' check above)" present "$([ -s "$SIM/cross-workspace" ] && echo present || echo absent)"
+newsim; printf '{"id":"sid-1","name":"exp008d-1128-1200","labels":{"exp008.run":"1128-1200"}}' >"$SIM/sbx-json"; chk "sbx_discover: get JSON without a workspace -> mismatch:workspace" "mismatch:workspace" "$(L stub-exec 'echo sid-1 >"$E/created-sandbox-id"; sbx_discover')"
+# cleanup refusal end to end: created in the run, but the gateway now reports it in `default` -> no delete
+newsim; echo present >"$SIM/phase"; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; runstep create >/dev/null
+echo default >"$SIM/ws-actual"; : >"$SIM/openshell-calls"; r=$(runstep cleanup)
+hasnt "cleanup: never deletes a sandbox reported in another workspace" "sandbox delete" "$(cat "$SIM/openshell-calls")"
+has "cleanup: discovery recorded the workspace mismatch" "reason=workspace" "$(cat "$HXD/run/1128-1200/e/obs/cleanup-discovery.txt")"
+# create step: the get-after-create reports another workspace -> STOP
+newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; echo default >"$SIM/ws-actual"; r=$(runstep create); chk "create: sandbox reported in another workspace STOPs (exit 3)" 3 "$r"; has "...names the workspace" "not reported in workspace exp008d" "$(cat "$SC/step.out")"
+# site file cannot move the run to another workspace
+newsim; printf 'D1_WORKSPACE=default\n' >"$HXD/site-d1.env"; o=$(S dry-run 1128-1200 pre 2>&1); chk "site-d1.env changing D1_WORKSPACE is refused (exit 2)" 2 "$?"; has "...with the reason" "D1_WORKSPACE changed" "$o"
+# Herdr side (independent): the fixed in-pod script and its verdict
+chk "credws script has the approved name substituted" "0 1" "$(L dry-run 'printf "%s %s" "$(grep -c "@WS@" <<<"${HXS[credws]}")" "$(grep -c "OPENSHELL_WORKSPACE=exp008d" <<<"${HXS[credws]}")"')"
+CWS=$(L dry-run 'printf %s "${HXS[credws]}"'); mkdir -p "$SC/cws"
+cws() { printf '%b' "$1" >"$SC/cws/env"; env -i PATH=/usr/bin:/bin HN_ATTACH_CRED_FILE="$SC/cws/env" ${2:+OPENSHELL_WORKSPACE=$2} sh -c "$CWS" | tr '\n' ' '; }
+chk "credws: exactly one matching line, env unset" "cred_ws=match env_ws=unset " "$(cws 'OPENSHELL_OIDC_CLIENT_SECRET=s\nOPENSHELL_WORKSPACE=exp008d\n')"
+chk "credws: missing line" "cred_ws=missing env_ws=unset " "$(cws 'OPENSHELL_OIDC_CLIENT_SECRET=s\n')"
+chk "credws: two lines" "cred_ws=multiple env_ws=unset " "$(cws 'OPENSHELL_WORKSPACE=exp008d\nOPENSHELL_WORKSPACE=exp008d\n')"
+chk "credws: other workspace" "cred_ws=mismatch env_ws=unset " "$(cws 'OPENSHELL_WORKSPACE=default\n')"
+chk "credws: prefix is not a match" "cred_ws=mismatch env_ws=unset " "$(cws 'OPENSHELL_WORKSPACE=exp008d-x\n')"
+chk "credws: container env conflicts" "cred_ws=match env_ws=mismatch " "$(cws 'OPENSHELL_WORKSPACE=exp008d\n' default)"
+hasnt "credws: never prints the secret" "S3CR3T" "$(cws 'OPENSHELL_OIDC_CLIENT_SECRET=S3CR3T\nOPENSHELL_WORKSPACE=exp008d\n')"
+cwv() { printf '%b' "$1" >"$SC/cws/out"; L dry-run "credws_ok '$SC/cws/out'" >/dev/null 2>&1; echo $?; }
+chk "credws_ok: match+unset ok" 0 "$(cwv 'cred_ws=match\nenv_ws=unset\n')"; chk "credws_ok: match+match ok" 0 "$(cwv 'cred_ws=match\nenv_ws=match\n')"
+for b in 'cred_ws=missing\nenv_ws=unset' 'cred_ws=multiple\nenv_ws=unset' 'cred_ws=mismatch\nenv_ws=unset' 'cred_ws=unreadable\nenv_ws=unset' 'cred_ws=match\nenv_ws=mismatch' ''; do
+  chk "credws_ok refuses '$(printf %s "$b" | tr '\n' ' ')'" 1 "$(cwv "$b\n")"; done
+newsim; printf 'cred_ws=missing\nenv_ws=unset\n' >"$SIM/credws"; runstep pre >/dev/null; runstep apply >/dev/null; r=$(runstep herdr); chk "herdr step: credential file without the workspace STOPs (exit 3)" 3 "$r"; has "...reason" "Herdr workspace preflight failed" "$(cat "$SC/step.out")"
+newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; printf 'cred_ws=mismatch\nenv_ws=unset\n' >"$SIM/credws"; r=$(runstep create); chk "create: Herdr-side workspace re-check STOPs before the mutation" 3 "$r"; hasnt "...and no sandbox create reached the CLI" "sandbox create" "$(cat "$SIM/openshell-calls" 2>/dev/null)"
+newsim; runstep pre >/dev/null; runstep apply >/dev/null; r=$(runstep herdr); chk "herdr step: matching workspace passes" 0 "$r"; has "...and is recorded" "ok workspace=exp008d env_ws=unset" "$(cat "$HXD/run/1128-1200/e/obs/cred-workspace.txt")"
 
 mkdir -p "$SC/lease"
 printf 'Last login\nattached read-only; retry input after the owner disconnects\n' >"$SC/lease/ro.txt"
@@ -180,7 +240,7 @@ hasnt "5a no sandbox delete (never created)" "sandbox delete" "$(cat "$SIM/opens
 newsim; touch "$SIM/create-fail"; echo present >"$SIM/phase"; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; r=$(runstep create); chk "5b create failure stops (exit 3)" 3 "$r"
 chk "5b recorded id is none" none "$(cat "$HXD/run/1128-1200/e/created-sandbox-id")"
 rm -f "$SIM/create-fail"; echo Ready >"$SIM/phase"; : >"$SIM/openshell-calls"; : >"$SIM/kubectl-calls"; r=$(runstep cleanup)
-has "5b cleanup deletes the discovered sandbox" "sandbox delete exp008d-1128-1200" "$(cat "$SIM/openshell-calls")"
+has "5b cleanup deletes the discovered sandbox" "sandbox delete --workspace exp008d exp008d-1128-1200" "$(cat "$SIM/openshell-calls")"
 a=$(firstline "$SIM/openshell-calls" "sandbox delete"); b=$(firstline "$SIM/kubectl-calls" "delete namespace")
 [ -n "$a" ] && [ -n "$b" ] && ok "5b order: sandbox deleted, then the namespace (kubectl delete namespace follows)" || bad "5b order: sandbox delete [$a] namespace delete [$b]"
 a=$(firstline "$SIM/kubectl-calls" "delete pvc"); b=$(firstline "$SIM/kubectl-calls" "delete namespace"); [ -n "$a" ] && [ "$a" -lt "$b" ] && ok "5b PVCs deleted by label before the namespace" || bad "5b pvc/namespace order"
@@ -244,7 +304,7 @@ t7setup; r=$(runstep t7b); chk "T7b is recorded only" 0 "$r"; has "T7b expectati
 evsetup; printf 'files_with_key_or_jwt /home/herdr 0\nfiles_with_key_or_jwt /tmp 0\noidc_token_json 0\nproc_hits 0\n' >"$SIM/scan"; r=$(runstep t8); chk "T8 clean scan, blocked egress, same policy" 0 "$r"; has "T8 marks the not-D1 items" "not-applicable-D1" "$(cat "$Ee/obs/t8-items.txt")"
 evsetup; printf 'files_with_key_or_jwt /home/herdr 1\noidc_token_json 0\nproc_hits 0\n' >"$SIM/scan"; r=$(runstep t8); chk "T8: a key-shaped string in the Herdr pod STOPs" 3 "$r"
 evsetup; printf 'proc_hits 0\n' >"$SIM/scan"; echo reachable >"$SIM/egress"; r=$(runstep t8); chk "T8: external egress from the Herdr pod reachable STOPs" 3 "$r"
-evsetup; printf 'proc_hits 0\n' >"$SIM/scan"; printf '{"id":"sid-1","name":"exp008d-1128-1200","labels":{"exp008.run":"1128-1200"},"spec":{"policy":{"changed":true}}}' >"$SIM/sbx-json"; echo base >"$Ee/obs/policy-hash-base.txt"; r=$(runstep t8); chk "T8: sandbox policy hash change STOPs" 3 "$r"
+evsetup; printf 'proc_hits 0\n' >"$SIM/scan"; printf '{"id":"sid-1","name":"exp008d-1128-1200","workspace":"exp008d","labels":{"exp008.run":"1128-1200"},"spec":{"policy":{"changed":true}}}' >"$SIM/sbx-json"; echo base >"$Ee/obs/policy-hash-base.txt"; r=$(runstep t8); chk "T8: sandbox policy hash change STOPs" 3 "$r"
 
 echo "== 5i. final hn-attach contract: resume argv, log facts, exit codes, restore timing"
 SJ() { # SJ <argv-json> [source] [agent] [path-variant]: a session.json in the exact schema-3 shape
@@ -384,7 +444,7 @@ chk "ident same" same "$(L dry-run "ident_cmp $SC/i1 $SC/i1")"; chk "ident: nonc
 chk "ident: workload pod UID differs" changed "$(L dry-run "ident_cmp $SC/i1 $SC/i3")"; chk "ident: incomplete capture is not 'same'" changed "$(L dry-run "ident_cmp $SC/i1 $SC/i4")"
 
 echo "== 9. start-up refusals"
-newsim; o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" HX_D1="$HXD" "$D/d1/staged1.sh" 1128-1200 pre 2>&1); chk "dry-run without KUBECONFIG=/dev/null refused (exit 2)" 2 "$?"
+newsim; o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" D1_WORKSPACE=exp008d HX_D1="$HXD" "$D/d1/staged1.sh" 1128-1200 pre 2>&1); chk "dry-run without KUBECONFIG=/dev/null refused (exit 2)" 2 "$?"
 newsim; o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" KUBECONFIG=/dev/null HX_D1="$HXD" "$D/d1/staged1.sh" --live 1128-1200 pre 2>&1); chk "--live without the owner approval file refused (exit 2)" 2 "$?"
 newsim; o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" KUBECONFIG=/dev/null HX_D1="$HXD" "$D/d1/staged1.sh" --stub-exec 1128-1200 pre 2>&1); chk "--stub-exec without D1_TESTING refused (exit 2)" 2 "$?"
 newsim; o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" KUBECONFIG=/dev/null HX_D1="$HXD" ANTHROPIC_API_KEY=dummy-not-a-secret "$D/d1/staged1.sh" 1128-1200 pre 2>&1); chk "a credential-like variable in the environment is refused" 2 "$?"
@@ -492,7 +552,7 @@ n=$(grep -c 'KUBECTL_BIN' <<<"$body"); chk "KUBECTL_BIN is referenced only in _k
 n=$(grep -E '(^|[;&|(`]|\$\()\s*"?(kubectl|\$\{?KUBECTL_BIN)' <<<"$body" | wc -l); chk "no raw kubectl invocation outside _kargv" 0 "$n"
 n=$(grep -E '(^|[;&|(`]|\$\()\s*"?(openshell|\$\{?OPENSHELL_BIN)' <<<"$body" | grep -v 'KUBECTL' | wc -l); chk "no raw openshell invocation outside _exec" 0 "$n"
 has "_kargv is used by client_start, KP3 and _exec" "_kargv" "$(sed -n '/^client_start()/,/^# ------/p' "$D/d1/lib.sh")"
-lv_kargv() { newsim; mkdir -p "$SC/lv2"; printf 'D1-approved-by-owner\n1128-1200\n' >"$SC/lv2/owner-approval-d1"; env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" HX_D1="$SC/lv2" CTX=ctx1 KUBECTL_BIN=/x/kubectl OPENSHELL_BIN=/x/o bash -c ". '$D/d1/lib.sh'; D1_MODE=live; d1_init 1128-1200 && _kargv ${1:-} && echo \"\${KARGV[*]}\""; }
+lv_kargv() { newsim; mkdir -p "$SC/lv2"; printf 'D1-approved-by-owner\n1128-1200\n' >"$SC/lv2/owner-approval-d1"; env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" D1_WORKSPACE=exp008d HX_D1="$SC/lv2" CTX=ctx1 KUBECTL_BIN=/x/kubectl OPENSHELL_BIN=/x/o bash -c ". '$D/d1/lib.sh'; D1_MODE=live; d1_init 1128-1200 && _kargv ${1:-} && echo \"\${KARGV[*]}\""; }
 chk "live _kargv (short calls): --context and --request-timeout=20s" "/x/kubectl --context ctx1 --request-timeout=20s" "$(lv_kargv short)"
 chk "live _kargv (default) is the short form" "/x/kubectl --context ctx1 --request-timeout=20s" "$(lv_kargv)"
 chk "live _kargv (stream: client and KP3): --context and NO --request-timeout" "/x/kubectl --context ctx1" "$(lv_kargv stream)"
@@ -504,14 +564,14 @@ newsim; o=$(L stub-exec 'client_start; sleep 1; cat "$E/client.pid"' 2>&1); has 
 newsim; o=$(NAP=1 L stub-exec 'KP3 abc123' 2>&1); has "KP3 is recorded" "KP3 -n" "$(cat "$HXD/run/1128-1200/e/transcript.txt")"
 echo "-- parameters and approval"
 mkdir -p "$SC/ap"; for c in "empty:" "wrong-line:something" "no-run:D1-approved-by-owner" "ok:D1-approved-by-owner\n1128-1200"; do
-  printf '%b\n' "${c#*:}" >"$SC/ap/owner-approval-d1"; o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" HX_D1="$SC/ap" CTX=c KUBECTL_BIN=/bin/true OPENSHELL_BIN=/bin/true bash -c ". '$D/d1/lib.sh'; D1_MODE=live; d1_init 1128-1200" 2>&1); rc=$?
+  printf '%b\n' "${c#*:}" >"$SC/ap/owner-approval-d1"; o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" D1_WORKSPACE=exp008d HX_D1="$SC/ap" CTX=c KUBECTL_BIN=/bin/true OPENSHELL_BIN=/bin/true bash -c ". '$D/d1/lib.sh'; D1_MODE=live; d1_init 1128-1200" 2>&1); rc=$?
   if [ "${c%%:*}" = ok ]; then chk "approval file with the line and the RUN id is accepted by d1_init" 0 "$rc"; else chk "approval file '${c%%:*}' is refused" 2 "$rc"; fi; done
 newsim; mkdir -p "$SC/lv3"; printf 'D1-approved-by-owner\n1128-1200\n' >"$SC/lv3/owner-approval-d1"
-live() { env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" HX_D1="$SC/lv3" CTX=c KUBECTL_BIN=/bin/true OPENSHELL_BIN=/bin/true "$@" "$D/d1/staged1.sh" --live 1128-1200 pre 2>&1; }
+live() { env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" D1_WORKSPACE=exp008d HX_D1="$SC/lv3" CTX=c KUBECTL_BIN=/bin/true OPENSHELL_BIN=/bin/true "$@" "$D/d1/staged1.sh" --live 1128-1200 pre 2>&1; }
 o=$(live); chk "live: unset site parameters refused (exit 2)" 2 "$?"; has "...names the missing parameter" "must be set explicitly" "$o"
 full="GATEWAY_SVC_DNS=openshell.gateway-ns.svc.cluster.local GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=c1 PROBE_HOST=probe.invalid LIVE_HERDR_NS=livens STORAGE_CLASS=sc1"
-o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" HX_D1="$SC/lv3" CTX=c KUBECTL_BIN=/bin/true OPENSHELL_BIN=/bin/true $full "$D/d1/staged1.sh" --live 1128-1200 pre 2>&1); rc=$?; chk "live: the placeholder gateway DNS is refused (exit 2)" 2 "$rc"; has "...placeholder text" "placeholder value" "$o"
-o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" HX_D1="$SC/lv3" CTX=c KUBECTL_BIN=/bin/true OPENSHELL_BIN=/bin/true GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gateway-ns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=c1 PROBE_HOST=probe.invalid LIVE_HERDR_NS=livens STORAGE_CLASS=sc1 "$D/d1/staged1.sh" --live 1128-1200 pre 2>&1); chk "live: the placeholder GATEWAY_NS is refused" 2 "$?"
+o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" D1_WORKSPACE=exp008d HX_D1="$SC/lv3" CTX=c KUBECTL_BIN=/bin/true OPENSHELL_BIN=/bin/true $full "$D/d1/staged1.sh" --live 1128-1200 pre 2>&1); rc=$?; chk "live: the placeholder gateway DNS is refused (exit 2)" 2 "$rc"; has "...placeholder text" "placeholder value" "$o"
+o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" D1_WORKSPACE=exp008d HX_D1="$SC/lv3" CTX=c KUBECTL_BIN=/bin/true OPENSHELL_BIN=/bin/true GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gateway-ns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=c1 PROBE_HOST=probe.invalid LIVE_HERDR_NS=livens STORAGE_CLASS=sc1 "$D/d1/staged1.sh" --live 1128-1200 pre 2>&1); chk "live: the placeholder GATEWAY_NS is refused" 2 "$?"
 rr() { env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" RUN=1128-1200 HERDR_IMAGE=ghcr.io/x/h@sha256:$(printf 'a%.0s' {1..64}) GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=cred "$@" "$D/k8s/render.sh" "$SC/rl" 2>&1; }
 rr >/dev/null; chk "render (non-placeholder mode) requires LIVE_HERDR_NS and STORAGE_CLASS explicitly" 2 "$?"
 rr LIVE_HERDR_NS=livens >/dev/null; chk "render: STORAGE_CLASS alone is not enough" 2 "$?"
@@ -566,6 +626,13 @@ hasnt "output: no workspace name" "scratch-ws" "$o"; hasnt "output: no sandbox n
 has "whoami subject redacted" '"subject": "<sa-subject>"' "$o"
 has "claims: audience match reported as a boolean" '"aud_contains_gateway_audience": true' "$o"; has "claims: lifetime" '"lifetime_s": 300' "$o"; has "claims: roles at the claim path" '"roles_at_claim_path": ["openshell-user"]' "$o"
 has "token cache mode reported" "token cache: present, mode 600" "$o"
+O11=$SC/oc11; mkdir -p "$O11"; echo '["OpenShell Users"]' >"$O11/groups"; o=$(oc "$O11" OC_ROLES_CLAIM=groups OC_CLIENT_ID=aud-x)
+has "groups claim: user role present" '"has_user_role": true' "$o"; has "groups claim: admin role absent" '"has_admin_role": false' "$o"; has "groups claim: exactly the user role" '"roles_exactly_user_role": true' "$o"
+has "groups claim: string aud equal to the audience is a match" '"aud_contains_gateway_audience": true' "$o"; has "hashed sub reported as hex64 (not a UUID)" '"sub_shape": "hex64"' "$o"; hasnt "...and the 64-hex subject is never printed" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "$o"
+O12=$SC/oc12; mkdir -p "$O12"; echo '["OpenShell Users", "OpenShell Admins"]' >"$O12/groups"; o=$(oc "$O12" OC_ROLES_CLAIM=groups OC_CLIENT_ID=aud-x)
+has "groups claim: an admin group is flagged" '"has_admin_role": true' "$o"; has "...and the role set is not exactly user" '"roles_exactly_user_role": false' "$o"
+has "owner script defaults: roles claim groups (recorded B1)" 'roles_claim; recorded B1 value: groups)" groups' "$(cat "$OCS")"
+has "owner script defaults: scopes include groups (Authentik emits the claim only for that scope)" '"openid groups sandbox:read sandbox:write config:read"' "$(cat "$OCS")"
 has "R1 scratch list as expected" "R1   required" "$o"; has "R3: PermissionDenied not-a-member is the expected list denial" "as expected (PermissionDenied: not a member" "$o"; has "R4: masked NotFound for an existing <X>" "as expected (masked NotFound" "$o"
 has "owner is shown what receives the secret (terminal only), then asked to confirm" "About to send the principal's secret" "$(cat "$O1/tty.out")"
 hasnt "...and that confirmation is not in the postable output" "About to send" "$o"

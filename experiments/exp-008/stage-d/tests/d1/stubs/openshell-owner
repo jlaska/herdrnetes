@@ -16,6 +16,10 @@ case $a in
   [ -n "${OPENSHELL_OIDC_CLIENT_SECRET:-}" ] || { echo "no secret" >&2; exit 1; }
   [ -e "$OC_SIM/authfail" ] && { echo "! Authentication failed: invalid_client: Invalid client credentials" >&2; exit 0; }
   d=$XDG_CONFIG_HOME/openshell/gateways/d4check; mkdir -p "$d"; chmod 700 "$d"
+  if [ -e "$OC_SIM/groups" ]; then # Authentik-shaped: aud = client id (string), groups claim, hashed (64-hex) sub
+    h=$(printf '{"alg":"none"}' | b64); p=$(printf '{"aud":"aud-x","azp":"aud-x","iss":"https://idp.test/realms/r","iat":1000,"exp":87400,"groups":%s,"scope":"openid groups","sub":"%s"}' "$(cat "$OC_SIM/groups")" "$(printf 'a%.0s' $(seq 64))" | b64)
+    printf '{"access_token":"%s.%s.sig","issuer":"x","client_id":"aud-x","expires_at":87400,"client_credentials":true}\n' "$h" "$p" >"$d/oidc_token.json"; chmod 600 "$d/oidc_token.json"; exit 0
+  fi
   h=$(printf '{"alg":"none"}' | b64); p=$(printf '{"aud":["aud-x"],"azp":"cid-x","iss":"https://idp.test/realms/r","iat":1000,"exp":1300,"realm_access":{"roles":["openshell-user"]},"scope":"sandbox:read sandbox:write config:read","sub":"svc-principal-abc"}' | b64)
   printf '{"access_token":"%s.%s.sig","issuer":"x","client_id":"cid-x","expires_at":1300,"client_credentials":true}\n' "$h" "$p" >"$d/oidc_token.json"; chmod 600 "$d/oidc_token.json"; exit 0 ;;
 *" whoami --output json") echo '{"subject":"svc-principal-abc","display_name":null,"roles":["openshell-user"],"scopes":[],"identity_provider":"oidc"}' ;;

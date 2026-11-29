@@ -39,6 +39,17 @@ All of these are owner steps. The harness never creates, reads or deletes a cred
    `OPENSHELL_BIN` (pinned CLI, sha256 checked by the owner), `PIN_KUBE_SYSTEM_UID`, `PROBE_HOST`. No internal names go in the repository.
 7. An isolated OpenShell CLI registration `exp008d` (owner login) reaching the gateway by a route that is **not** loopback or a tunnel.
 8. GitOps freeze as in Stage C if the owner requires it.
+9. **OpenShell workspace `exp008d` (pre-D1 correction, `reports/pre-d1-readiness.md` §5).** The v0.1.9 CLI falls back to `default` silently
+   when neither `--workspace` nor `OPENSHELL_WORKSPACE` is set (`OS/crates/openshell-cli/src/main.rs:466-477`). Therefore:
+   - the owner has created the logical workspace `exp008d` and added the Herdr service principal to it with role `user` (and to no other workspace);
+   - the harness is started with `D1_WORKSPACE=exp008d` exported (required in every mode; anything else, or a `site-d1.env` that changes it, exits 2).
+     The approved name is the constant `D1_APPROVED_WORKSPACE` in `lib.sh`; a different name is a reviewed code change;
+   - the credential Secret's `env` file contains exactly one line `OPENSHELL_WORKSPACE=exp008d`. `hn-attach` refuses (exit 2, no gateway call)
+     a missing, duplicated or conflicting value and any name other than its pinned `exp008d`, and passes `--workspace` explicitly on `sandbox get` and `sandbox connect`.
+     The `herdr` step checks this independently in the pod (`credws`: booleans only, never file content), the `create` step checks it again
+     immediately before the mutation, and either STOPs on a mismatch;
+   - the read-only gateway metadata (`OPENSHELL_SYSTEM_GATEWAY_DIR`) requests scopes that include `groups` (Authentik emits the `groups` claim,
+     the gateway's `roles_claim`, only for that scope). `hn-attach` and the D0 images must be rebuilt with this `hn-attach` before D1.
 
 ## 3. Run sequence
 
@@ -189,6 +200,10 @@ Owner steps after cleanup: revoke the run credential and delete its Secret if it
   never `server stop`, `pane run`, Ctrl-D or Ctrl-P.
 - `openshell`: `sandbox get|list`, `gateway list`, one exact `sandbox create`, and `sandbox delete` of the sandbox this run created.
   Never exec, forward, connect, provider, policy, upload or download from the harness.
+  Every `sandbox` call carries `--workspace exp008d` as arguments 3-4, exactly; a missing, different, `=`-form or second workspace selector and
+  `--all-workspaces` are refused; `OPENSHELL_WORKSPACE` is never in the operator CLI's environment. The `get` JSON's `workspace`
+  (`OS/crates/openshell-cli/src/run.rs:3121`) must equal `exp008d` for the create check, the delete identity guard and cleanup discovery
+  (`mismatch:workspace` otherwise; a sandbox found only elsewhere is `ambiguous`, never `absent`, and is never deleted).
 
 ---
 
