@@ -1,0 +1,44 @@
+# PROPOSED, INACTIVE. Lives outside .github/ on purpose: the agent token has no
+# `workflow` scope, so the owner reviews and installs it as
+# .github/workflows/exp008d-herdr-image.yml if wanted. Agent-generated; not approved.
+#
+# BUILD ONLY. No registry login, no push, no secrets, read-only token. It builds
+# the three D0 variants (hA = Herdr 0.9.4, hB = 0.9.5, hB2 = digest-only control),
+# builds each twice, fails if a rebuild is not bit-identical, and runs the offline
+# image tests. Publication (D-5 says no image rollout is authorized) would be a
+# separate, owner-approved change.
+#
+# It uses no third-party actions (no pinning needed): the repo is fetched with git
+# over HTTPS at the triggering commit.
+name: exp008d-herdr-image-build
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Fetch sources at the triggering commit
+        run: |
+          set -euo pipefail
+          git init src && cd src
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+      - name: Build, rebuild and test (podman, no push)
+        working-directory: src
+        env:
+          OUT_DIR: ${{ runner.temp }}/exp008d-image-build
+        run: |
+          set -euo pipefail
+          podman --version
+          REBUILD_CHECK=1 experiments/exp-008/stage-d/tests/image/run.sh | tee "$RUNNER_TEMP/image-tests.txt"
+      - name: Summarize digests
+        if: always()
+        working-directory: src
+        env:
+          OUT_DIR: ${{ runner.temp }}/exp008d-image-build
+        run: |
+          for d in "$OUT_DIR"/h*-r?; do echo "$(basename "$d") $(cat "$d/manifest-digest") $(cat "$d/image-id")"; done | tee -a "$GITHUB_STEP_SUMMARY"

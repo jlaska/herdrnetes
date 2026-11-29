@@ -1,0 +1,25 @@
+# OPTIONAL (credential option (a), D-4): egress to the IdP token endpoint, as an ipBlock parameter.
+# Rendered by render.sh only when IDP_CIDR is set. Placeholder-only; no hostnames in this repository.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: herdr-egress-idp
+  namespace: herdrnetes-exp008d-${RUN}
+  labels:
+    herdrnetes.io/experiment: exp-008
+    herdrnetes.io/run-id: "${RUN}"
+    herdrnetes.io/component: networkpolicy
+    herdrnetes.io/disposable: "true"
+spec:
+  podSelector:
+    matchLabels:
+      herdrnetes.io/egress-profile: herdr
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: ${IDP_CIDR}
+      ports:
+        - protocol: TCP
+          port: 443

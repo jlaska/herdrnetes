@@ -1,0 +1,177 @@
+# EXP-008 Stage D Herdr: ONE replica StatefulSet so that pod replacement keeps the home PVC (D-7).
+# Based on experiments/exp-006/k8s/stage3/herdr-pod.yaml, whose emptyDir HOME is why FIND-074's replacement
+# had no workspaces. Differences: persistent Longhorn home PVC (volumeClaimTemplate), tmpfs emptyDir for
+# /run/hn-attach, a Secret FILE mount (the Secret itself is created by the owner and is NOT in this repo),
+# no ssh client Secret. The Herdr image is a digest-pinned parameter (H_A / H_B / H_B2), never a tag.
+# Herdr state (config, session.json, session-backups) lives on the PVC; the server socket does not.
+apiVersion: v1
+kind: Service
+metadata:
+  name: herdr
+  namespace: herdrnetes-exp008d-${RUN}
+  labels:
+    herdrnetes.io/experiment: exp-008
+    herdrnetes.io/run-id: "${RUN}"
+    herdrnetes.io/component: herdr
+    herdrnetes.io/disposable: "true"
+spec:
+  clusterIP: None
+  selector:
+    herdrnetes.io/component: herdr
+  ports:
+    - name: none
+      port: 9
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: herdr
+  namespace: herdrnetes-exp008d-${RUN}
+  labels:
+    herdrnetes.io/experiment: exp-008
+    herdrnetes.io/run-id: "${RUN}"
+    herdrnetes.io/component: herdr
+    herdrnetes.io/disposable: "true"
+spec:
+  replicas: 1
+  serviceName: herdr
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Delete
+    whenScaled: Retain
+  selector:
+    matchLabels:
+      herdrnetes.io/component: herdr
+      herdrnetes.io/run-id: "${RUN}"
+  template:
+    metadata:
+      labels:
+        herdrnetes.io/experiment: exp-008
+        herdrnetes.io/run-id: "${RUN}"
+        herdrnetes.io/component: herdr
+        herdrnetes.io/egress-profile: herdr
+        herdrnetes.io/disposable: "true"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      terminationGracePeriodSeconds: 30
+      # Keep the scratch Herdr off the node that runs the LIVE Herdr (parameter LIVE_HERDR_NS), so that a scratch pod's CPU/memory pressure or a
+      # node-level fault during replacement experiments cannot touch the live terminal host. PREFERRED, not required: a required rule can make
+      # the pod unschedulable on a small cluster, and the scratch pod's limits are small (500m CPU, 512Mi). The harness records the node of both pods.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: ${LIVE_HERDR_NS}
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: herdr
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: herdr
+          image: ${HERDR_IMAGE}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: HOME
+              value: /home/herdr
+            - name: XDG_CONFIG_HOME
+              value: /home/herdr/.config
+            - name: XDG_STATE_HOME
+              value: /home/herdr/.local/state
+            - name: XDG_CACHE_HOME
+              value: /home/herdr/.cache
+            - name: TMPDIR
+              value: /tmp
+            # Non-secret: the PATH of the read-only credential file (never its content) and the gateway's
+            # in-cluster Service endpoint, which the harness reads back and refuses unless it matches.
+            - name: HN_ATTACH_CRED_FILE
+              value: /var/run/hn-attach/credential/env
+            - name: HN_ATTACH_STATE_DIR
+              value: /run/hn-attach
+            - name: HN_GATEWAY_ENDPOINT
+              value: ${GATEWAY_ENDPOINT}
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+          # Readiness = the Herdr server answers on its socket. Not evidence about any session.
+          startupProbe:
+            exec:
+              command: ["herdr", "status", "server"]
+            periodSeconds: 1
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: ["herdr", "status", "server"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+              ephemeral-storage: 64Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+              ephemeral-storage: 512Mi
+          volumeMounts:
+            - name: home
+              mountPath: /home/herdr
+            - name: run
+              mountPath: /run/herdr
+            - name: hn-attach-run
+              mountPath: /run/hn-attach
+            - name: tmp
+              mountPath: /tmp
+            - name: gateway-credential
+              mountPath: /var/run/hn-attach/credential
+              readOnly: true
+      volumes:
+        - name: run
+          emptyDir:
+            sizeLimit: 32Mi
+        - name: hn-attach-run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+        # The owner creates this Secret (run-scoped, scratch workspace) before apply. Referenced by NAME only.
+        - name: gateway-credential
+          secret:
+            secretName: ${CRED_SECRET}
+            defaultMode: 0400
+  volumeClaimTemplates:
+    - metadata:
+        name: home
+        labels:
+          herdrnetes.io/experiment: exp-008
+          herdrnetes.io/run-id: "${RUN}"
+          herdrnetes.io/component: herdr
+          herdrnetes.io/disposable: "true"
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: ${STORAGE_CLASS}
+        resources:
+          requests:
+            storage: ${HOME_PVC_SIZE}

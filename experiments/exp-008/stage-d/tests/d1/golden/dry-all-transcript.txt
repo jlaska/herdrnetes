@@ -1,0 +1,257 @@
+K version
+K get namespaces -o name
+K get sandboxes.agents.x-k8s.io -A -o jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}
+K get pv -o jsonpath={range .items[*]}{.metadata.name} {.spec.claimRef.namespace}/{.spec.claimRef.name}{"\n"}{end}
+K -n openshell get statefulset -o jsonpath={range .items[*]}{.metadata.name} gen={.metadata.generation}{"\n"}{end}
+O sandbox list
+O gateway list
+K -n openshell get statefulset openshell -o jsonpath=gen={.metadata.generation}{"\n"}
+KW apply -f <E>/rendered/namespace.yaml
+KW apply -f <E>/rendered/networkpolicy.yaml
+K -n herdrnetes-exp008d-1128-1200 get secret exp008d-gateway-credential -o name
+KW apply -f <E>/rendered/herdr-statefulset.yaml
+KW -n herdrnetes-exp008d-1128-1200 rollout status statefulset/herdr --timeout=240s
+K -n herdrnetes-exp008d-1128-1200 wait --for=condition=Ready pod/herdr-0 --timeout=240s
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c printenv HN_GATEWAY_ENDPOINT
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c f=${HN_ATTACH_CRED_FILE:-/var/run/hn-attach/credential/env}; echo "uid=$(id -u) gid=$(id -g) groups=$(id -G | tr " " ,)"; if [ -e "$f" ]; then echo "target=$(stat -L -c "%F|%a|%u|%g" -- "$f")"; else echo "target=missing"; fi; if (: <"$f") 2>/dev/null; then echo "readable=yes"; else echo "readable=no"; fi
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c cat -- /run/hn-attach/hn-attach.log 2>/dev/null
+CLIENT start geometry=100x30 target=herdrnetes-exp008d-1128-1200/herdr-0
+O sandbox create --name exp008d-1128-1200 --from ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16 --detach --tty --restart-policy never --no-auto-providers --label exp008.run=1128-1200 --label exp008.stage=d1 -- /usr/local/bin/counter.sh /sandbox/out
+K -n openshell get pods -l openshell.ai/boundary-pair=sid-dry,openshell.ai/boundary-role=workload -o jsonpath={range .items[*]}{.metadata.name}{end}
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr workspace create --label exp008d --no-focus
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-text P-p1 hn-attach exp008d-1128-1200
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-keys P-p1 Enter
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p1 --source recent-unwrapped --lines 300
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p1 --source recent-unwrapped --lines 300
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-text P-p1 mark probe1
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-keys P-p1 Enter
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane close P-p1
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr workspace create --label exp008d --no-focus
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-text P-p1 hn-attach exp008d-1128-1200
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-keys P-p1 Enter
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p1 --source recent-unwrapped --lines 300
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p1 --source recent-unwrapped --lines 300
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-text P-p1 mark probe3
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-keys P-p1 Enter
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c f=$(find /home/herdr -maxdepth 6 -name session.json 2>/dev/null | head -n 1); [ -n "$f" ] && cat -- "$f"
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in /proc/[0-9]*; do c=$(tr "\0" " " <$d/cmdline 2>/dev/null); case $c in herdr*) echo "${d#/proc/} $c";; esac; done
+K -n herdrnetes-exp008d-1128-1200 get pod herdr-0 -o jsonpath={.metadata.uid}
+KW -n herdrnetes-exp008d-1128-1200 delete pod herdr-0 --grace-period=30
+KW -n herdrnetes-exp008d-1128-1200 rollout status statefulset/herdr --timeout=240s
+K -n herdrnetes-exp008d-1128-1200 wait --for=condition=Ready pod/herdr-0 --timeout=240s
+K -n herdrnetes-exp008d-1128-1200 get pod herdr-0 -o jsonpath={.metadata.uid}
+CLIENT start geometry=100x30 target=herdrnetes-exp008d-1128-1200/herdr-0
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c date +%s%3N
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-text P-p1 hn-attach exp008d-1128-1200
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-keys P-p1 Enter
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p1 --source recent-unwrapped --lines 300
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c cat -- /run/hn-attach/hn-attach.log 2>/dev/null
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KXW -n openshell exec wpod-dry -c main -- sh -c pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); stty -F /proc/$pid/fd/0 size 2>&1
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr workspace create --label exp008d --no-focus
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-text P-p1 hn-attach exp008d-1128-1200
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-keys P-p1 Enter
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p1 --source recent-unwrapped --lines 300
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p1 --source recent-unwrapped --lines 300
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-text P-p1 mark probe1
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-keys P-p1 Enter
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane close P-p1
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr workspace create --label exp008d --no-focus
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-text P-p1 hn-attach exp008d-1128-1200
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-keys P-p1 Enter
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p1 --source recent-unwrapped --lines 300
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p1 --source recent-unwrapped --lines 300
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-text P-p1 mark probe3
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-keys P-p1 Enter
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c f=$(find /home/herdr -maxdepth 6 -name session.json 2>/dev/null | head -n 1); [ -n "$f" ] && cat -- "$f"
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in /proc/[0-9]*; do c=$(tr "\0" " " <$d/cmdline 2>/dev/null); case $c in herdr*) echo "${d#/proc/} $c";; esac; done
+K -n herdrnetes-exp008d-1128-1200 get pod herdr-0 -o jsonpath={.metadata.uid}
+KW -n herdrnetes-exp008d-1128-1200 delete pod herdr-0 --grace-period=30
+KW -n herdrnetes-exp008d-1128-1200 rollout status statefulset/herdr --timeout=240s
+K -n herdrnetes-exp008d-1128-1200 wait --for=condition=Ready pod/herdr-0 --timeout=240s
+K -n herdrnetes-exp008d-1128-1200 get pod herdr-0 -o jsonpath={.metadata.uid}
+CLIENT start geometry=100x30 target=herdrnetes-exp008d-1128-1200/herdr-0
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c date +%s%3N
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c cat -- /run/hn-attach/hn-attach.log 2>/dev/null
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p1 --source recent-unwrapped --lines 300
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c cat -- /run/hn-attach/hn-attach.log 2>/dev/null
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KXW -n openshell exec wpod-dry -c main -- sh -c pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); stty -F /proc/$pid/fd/0 size 2>&1
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c f=$(find /home/herdr -maxdepth 6 -name session.json 2>/dev/null | head -n 1); [ -n "$f" ] && cat -- "$f"
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in /proc/[0-9]*; do c=$(tr "\0" " " <$d/cmdline 2>/dev/null); case $c in herdr*) echo "${d#/proc/} $c";; esac; done
+K -n herdrnetes-exp008d-1128-1200 get pod herdr-0 -o jsonpath={.metadata.uid}
+KW -n herdrnetes-exp008d-1128-1200 set image statefulset/herdr herdr=ghcr.io/x/hb@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+KW -n herdrnetes-exp008d-1128-1200 rollout status statefulset/herdr --timeout=240s
+K -n herdrnetes-exp008d-1128-1200 wait --for=condition=Ready pod/herdr-0 --timeout=240s
+K -n herdrnetes-exp008d-1128-1200 get pod herdr-0 -o jsonpath={.metadata.uid}
+CLIENT start geometry=100x30 target=herdrnetes-exp008d-1128-1200/herdr-0
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c date +%s%3N
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c cat -- /run/hn-attach/hn-attach.log 2>/dev/null
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p1 --source recent-unwrapped --lines 300
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c cat -- /run/hn-attach/hn-attach.log 2>/dev/null
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KXW -n openshell exec wpod-dry -c main -- sh -c pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); stty -F /proc/$pid/fd/0 size 2>&1
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c f=$(find /home/herdr -maxdepth 6 -name session.json 2>/dev/null | head -n 1); [ -n "$f" ] && cat -- "$f"
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in /proc/[0-9]*; do c=$(tr "\0" " " <$d/cmdline 2>/dev/null); case $c in herdr*) echo "${d#/proc/} $c";; esac; done
+K -n herdrnetes-exp008d-1128-1200 get pod herdr-0 -o jsonpath={.metadata.uid}
+KW -n herdrnetes-exp008d-1128-1200 set image statefulset/herdr herdr=ghcr.io/x/ha@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+KW -n herdrnetes-exp008d-1128-1200 rollout status statefulset/herdr --timeout=240s
+K -n herdrnetes-exp008d-1128-1200 wait --for=condition=Ready pod/herdr-0 --timeout=240s
+K -n herdrnetes-exp008d-1128-1200 get pod herdr-0 -o jsonpath={.metadata.uid}
+CLIENT start geometry=100x30 target=herdrnetes-exp008d-1128-1200/herdr-0
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c date +%s%3N
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c cat -- /run/hn-attach/hn-attach.log 2>/dev/null
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p1 --source recent-unwrapped --lines 300
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c cat -- /run/hn-attach/hn-attach.log 2>/dev/null
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KXW -n openshell exec wpod-dry -c main -- sh -c pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); stty -F /proc/$pid/fd/0 size 2>&1
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c f=$(find /home/herdr -maxdepth 6 -name session.json 2>/dev/null | head -n 1); [ -n "$f" ] && cat -- "$f"
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in /proc/[0-9]*; do c=$(tr "\0" " " <$d/cmdline 2>/dev/null); case $c in herdr*) echo "${d#/proc/} $c";; esac; done
+K -n herdrnetes-exp008d-1128-1200 get pod herdr-0 -o jsonpath={.metadata.uid}
+KW -n herdrnetes-exp008d-1128-1200 set image statefulset/herdr herdr=ghcr.io/x/hb@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+KW -n herdrnetes-exp008d-1128-1200 rollout status statefulset/herdr --timeout=240s
+K -n herdrnetes-exp008d-1128-1200 wait --for=condition=Ready pod/herdr-0 --timeout=240s
+K -n herdrnetes-exp008d-1128-1200 get pod herdr-0 -o jsonpath={.metadata.uid}
+CLIENT start geometry=100x30 target=herdrnetes-exp008d-1128-1200/herdr-0
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c date +%s%3N
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c cat -- /run/hn-attach/hn-attach.log 2>/dev/null
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p1 --source recent-unwrapped --lines 300
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c cat -- /run/hn-attach/hn-attach.log 2>/dev/null
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KXW -n openshell exec wpod-dry -c main -- sh -c pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); stty -F /proc/$pid/fd/0 size 2>&1
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done
+KXW -n openshell exec wpod-dry -c main -- sh -c pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); stty -F /proc/$pid/fd/0 size 2>&1
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p1 --source recent-unwrapped --lines 300
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-text P-p1 mark p1tok
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-keys P-p1 Enter
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane split P-p1 --direction right --no-focus
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-text P-p2 hn-attach exp008d-1128-1200
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-keys P-p2 Enter
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p2 --source recent-unwrapped --lines 300
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-text P-p2 mark p2tok
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-keys P-p2 Enter
+KW apply -f <E>/rendered/p3-pod.yaml
+K -n herdrnetes-exp008d-1128-1200 wait --for=jsonpath={.status.phase}=Succeeded pod/p3 --timeout=180s
+K -n herdrnetes-exp008d-1128-1200 get pod p3 -o jsonpath={.metadata.uid} {.spec.containers[0].image}{"\n"}
+K -n herdrnetes-exp008d-1128-1200 logs p3
+KW -n herdrnetes-exp008d-1128-1200 delete pod p3 --wait=true --timeout=60s
+KXW -n openshell exec wpod-dry -c main -- sh -c pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); stty -F /proc/$pid/fd/0 size 2>&1
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane close P-p1
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p2 --source recent-unwrapped --lines 300
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p2 --source recent-unwrapped --lines 300
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-text P-p2 mark p2late
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-keys P-p2 Enter
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+CLIENT start geometry=100x30 target=herdrnetes-exp008d-1128-1200/herdr-0
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p2 --source recent-unwrapped --lines 300
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-text P-p2 mark t7bshared
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane send-keys P-p2 Enter
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c f=$(find /home/herdr -maxdepth 6 -name session.json 2>/dev/null | head -n 1); [ -n "$f" ] && cat -- "$f"
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in /proc/[0-9]*; do c=$(tr "\0" " " <$d/cmdline 2>/dev/null); case $c in herdr*) echo "${d#/proc/} $c";; esac; done
+K -n herdrnetes-exp008d-1128-1200 get pod herdr-0 -o jsonpath={.metadata.uid}
+KW -n herdrnetes-exp008d-1128-1200 delete pod herdr-0 --grace-period=0 --force
+KW -n herdrnetes-exp008d-1128-1200 rollout status statefulset/herdr --timeout=240s
+K -n herdrnetes-exp008d-1128-1200 wait --for=condition=Ready pod/herdr-0 --timeout=240s
+K -n herdrnetes-exp008d-1128-1200 get pod herdr-0 -o jsonpath={.metadata.uid}
+CLIENT start geometry=100x30 target=herdrnetes-exp008d-1128-1200/herdr-0
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c date +%s%3N
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c cat -- /run/hn-attach/hn-attach.log 2>/dev/null
+KH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- herdr pane read P-p2 --source recent-unwrapped --lines 300
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c cat -- /run/hn-attach/hn-attach.log 2>/dev/null
+KXW -n openshell exec wpod-dry -c main -- sh -c cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"
+K -n openshell get pod wpod-dry -o jsonpath={.metadata.uid}
+O sandbox get exp008d-1128-1200 -o json
+KXW -n openshell exec wpod-dry -c main -- sh -c pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); stty -F /proc/$pid/fd/0 size 2>&1
+KXW -n openshell exec wpod-dry -c main -- sh -c tail -n 20000 /sandbox/out/counter.log
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c n=0; for p in /home/herdr /run/herdr /tmp; do c=$(grep -rIlE "sk-ant-|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+" -- $p 2>/dev/null | wc -l); echo "files_with_key_or_jwt $p $c"; done; echo "oidc_token_json $(find /home/herdr /run/herdr /tmp -name oidc_token.json 2>/dev/null | wc -l)"; e=0; for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline; do tr "\0" "\n" <$f 2>/dev/null | grep -qE "sk-ant-|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+" && e=$((e+1)); done; echo "proc_hits $e"
+KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c printenv HN_GATEWAY_ENDPOINT
+KXP -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c timeout 5 bash -c 'exec 3<>/dev/tcp/example.com/443' && echo reachable || echo blocked
+O sandbox get exp008d-1128-1200 -o json
+O sandbox delete exp008d-1128-1200
+K -n herdrnetes-exp008d-1128-1200 get pod p3 -o name
+KW -n herdrnetes-exp008d-1128-1200 delete pod p3 --wait=true --timeout=60s
+KW -n herdrnetes-exp008d-1128-1200 delete pvc -l herdrnetes.io/run-id=1128-1200
+K get namespace herdrnetes-exp008d-1128-1200 -o jsonpath={.metadata.labels.herdrnetes\.io/run-id}
+KW delete namespace herdrnetes-exp008d-1128-1200 --wait=false
+K get namespaces -o name
+K get sandboxes.agents.x-k8s.io -A -o jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}
+K get pv -o jsonpath={range .items[*]}{.metadata.name} {.spec.claimRef.namespace}/{.spec.claimRef.name}{"\n"}{end}
+K -n openshell get statefulset -o jsonpath={range .items[*]}{.metadata.name} gen={.metadata.generation}{"\n"}{end}
+O sandbox list
+O gateway list
+K -n openshell get statefulset openshell -o jsonpath=gen={.metadata.generation}{"\n"}

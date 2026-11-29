@@ -1,0 +1,16 @@
+RECORD [0.9.5/restart-clean] restart-clean: with NO client attached, hn-attach typed by restore: YES after ~0s (headless server restore; contradicts proposal 1.2 'restore needs a client')
+RECORD [0.9.5/restart-clean] restart-clean: session.json version 3, session-backups: 0 entries
+RECORD [0.9.5/sigkill-aged] sigkill-aged: SIGKILL 8s after registration; session.json at kill: [{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","exp008d-p2","1000"]}]
+RECORD [0.9.5/sigkill-young] sigkill-young: SIGKILL 1s after registration; session.json at kill: 
+RECORD [0.9.5/sigkill-young] sigkill-young: after restart+client: reattach=NO starts=1 connects=1 (recorded, not asserted; expected loss of an un-debounced registration)
+RECORD [0.9.5/seq-real] release w/o --seq rc=0
+RECORD [0.9.5/identity] identity: session.json agent_resume after the refusal: []
+RECORD [0.9.4/restart-clean] restart-clean: with NO client attached, hn-attach typed by restore: YES after ~1s (headless server restore; contradicts proposal 1.2 'restore needs a client')
+RECORD [0.9.4/restart-clean] restart-clean: session.json version 3, session-backups: 0 entries
+RECORD [0.9.4/sigkill-aged] sigkill-aged: SIGKILL 8s after registration; session.json at kill: [{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","exp008d-p2","1000"]}]
+RECORD [0.9.4/sigkill-young] sigkill-young: SIGKILL 1s after registration; session.json at kill: 
+RECORD [0.9.4/sigkill-young] sigkill-young: after restart+client: reattach=NO starts=1 connects=1 (recorded, not asserted; expected loss of an un-debounced registration)
+RECORD [0.9.4/seq-real] release w/o --seq rc=0
+RECORD [0.9.4/identity] identity: session.json agent_resume after the refusal: []
+RECORD [0.9.4-then-0.9.5/cross] cross 0.9.4->0.9.5: session schema version written=3 after-load=3; resume typed+reattached=yes; session-backups entries before=0 after=0; server log tail: logs: <WORK>/0.9.4-cross-0.9.4-to-0.9.5/config/herdr/herdr-server.log did you mean to open the Herdr TUI? run `herdr`; you do not need `herdr server`. 
+RECORD [0.9.5-then-0.9.4/cross] cross 0.9.5->0.9.4: session schema version written=3 after-load=3; resume typed+reattached=yes; session-backups entries before=0 after=0; server log tail: logs: <WORK>/0.9.5-cross-0.9.5-to-0.9.4/config/herdr/herdr-server.log did you mean to open the Herdr TUI? run `herdr`; you do not need `herdr server`. 

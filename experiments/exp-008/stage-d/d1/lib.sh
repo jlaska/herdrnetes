@@ -1,0 +1,677 @@
+# shellcheck shell=bash
+# EXP-008 Stage D1 harness library (sourced by staged1.sh and by the offline tests). Defines NO side effects on source.
+#
+# MODES (D1_MODE, default dry-run; staged1.sh sets it from its first option):
+#   dry-run    DEFAULT. Every wrapper validates its argv against the allowlist, appends it to $E/transcript.txt and
+#              returns success with EMPTY output. No binary is run. Observation steps are skipped and logged.
+#   stub-exec  TESTS ONLY (requires D1_TESTING=1). The wrappers run KUBECTL_BIN / OPENSHELL_BIN, which must be stubs.
+#   live       Not authorized by D0. Requires --live AND an owner-approval file. Never exercised in D0.
+# In dry-run and stub-exec the environment must carry KUBECONFIG=/dev/null (refused otherwise).
+#
+# REUSE (nothing below is copied from Stage A/C/C4):
+#   - ack_rows_match (wrap-aware ACK matching): extracted at load time from experiments/exp-008/local/demo.sh
+#   - restore-check.sh (generation / verdict): run as an external program from experiments/exp-008/stage-c
+#   - argv limits and nbytes: sourced from experiments/exp-008/stage-c4/launcher4.sh (ARG_ELEM_MAX, nbytes)
+#   - the discovery-gated cleanup *design* of stagec4.sh sbx_discover (present/absent/ambiguous/mismatch) is
+#     re-implemented here in sbx_discover for D1's labels; the semantics and result words are the same.
+#   - lease classification: sources ../local/lease.sh (hn-attach agent) if present; else the fallback below.
+
+D1_HERE=${D1_HERE:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
+D_ROOT=$(cd "$D1_HERE/.." && pwd)               # stage-d
+X008=$(cd "$D_ROOT/.." && pwd)                  # experiments/exp-008
+LIVE_NS=herdrnetes-exp                          # the LIVE Herdr namespace: never touched
+HPOD=herdr-0 HCTR=herdr HSTS=herdr
+
+# ---- reuse: Stage A wrap-aware matcher, extracted from its source file (so there is one definition)
+_demo=$X008/local/demo.sh
+eval "$(sed -n '/^ack_rows_match() {/,/^}/p' "$_demo")"
+declare -F ack_rows_match >/dev/null || { echo "lib.sh: cannot load ack_rows_match from $_demo" >&2; return 2 2>/dev/null || exit 2; }
+# ---- reuse: Stage C4 argv constants and helper
+ARG_ELEM_MAX=32768 # OpenShell v0.1.9 per-element limit (stage-c4/launcher4.sh); asserted equal below
+_l4=$(sed -n 's/^ARG_ELEM_MAX=\([0-9]*\).*/\1/p' "$X008/stage-c4/launcher4.sh")
+[ "$_l4" = "$ARG_ELEM_MAX" ] || { echo "lib.sh: ARG_ELEM_MAX drifted from stage-c4/launcher4.sh ($_l4)" >&2; return 2 2>/dev/null || exit 2; }
+eval "$(sed -n '/^nbytes() {/p' "$X008/stage-c4/launcher4.sh")"
+declare -F nbytes >/dev/null || { echo "lib.sh: cannot load nbytes" >&2; return 2 2>/dev/null || exit 2; }
+
+# ---- lease classification: the hn-attach agent's shared library (local/lease.sh). NO silent fallback: a hard failure if it cannot be sourced.
+# lease_classify prints read-only | input-ready | uncertain; lease_note_key records each keystroke with its disposition.
+LEASE_LIB=${LEASE_LIB:-$D_ROOT/local/lease.sh}
+[ -r "$LEASE_LIB" ] || { echo "lib.sh: cannot read the lease library $LEASE_LIB" >&2; return 2 2>/dev/null || exit 2; }
+# shellcheck source=/dev/null
+. "$LEASE_LIB" || { echo "lib.sh: cannot source $LEASE_LIB" >&2; return 2 2>/dev/null || exit 2; }
+declare -F lease_classify >/dev/null && declare -F lease_note_key >/dev/null || { echo "lib.sh: $LEASE_LIB lacks lease_classify/lease_note_key" >&2; return 2 2>/dev/null || exit 2; }
+LEASE_SRC=$LEASE_LIB
+# lease_state <capture>... -> readonly | ready | uncertain (the harness vocabulary; a pure mapping of lease_classify)
+lease_state() { case $(lease_classify "$@") in read-only) echo readonly ;; input-ready) echo ready ;; *) echo uncertain ;; esac; }
+
+# ---------------------------------------------------------------- basics
+now() { date -u +%FT%T.%3NZ; }
+ems() { date +%s%3N; }
+dry() { [ "$D1_MODE" = dry-run ]; }
+log() { printf '%s [%s] %s\n' "$(now)" "${STEP:-?}" "$*" | tee -a "$E/timeline.log" >&2; }
+tx() { local m="$*"; printf '%s\n' "${m//$E/<E>}" >>"$E/transcript.txt"; }
+stop() { log "STOP: $*"; echo "$(now) ${STEP:-?}: $*" >>"$E/STOPPED"; exit 3; }
+fail() { log "FAIL: $*"; exit 4; }
+nz() { [ -n "${1:-}" ]; }
+once() { [ ! -e "$E/STOPPED" ] || fail "a previous step stopped: $(cat "$E/STOPPED")"; [ ! -e "$E/done-$1" ] || fail "$1 already ran (single attempt)"; echo "$(now)" >"$E/done-$1"; }
+refuse() { # refuse <why>: record a refused wrapper call. ANY refusal is later a stop rule ("action outside the allowlist").
+  log "REFUSED $*"; echo "$(now) $*" >>"$E/refused.log"; return 97
+}
+
+d1_init() { # d1_init <RUN>: derive names; create the evidence tree. HX_D1 overrides the base (tests).
+  RUN=$1
+  [[ $RUN =~ ^[0-9]{4}-[0-9]{4}$ ]] || { echo "bad RUN (MMDD-HHMM)" >&2; return 2; }
+  NS=herdrnetes-exp008d-$RUN
+  case $NS in "$LIVE_NS" | "$LIVE_NS"-*) [ "$NS" != "herdrnetes-exp008d-$RUN" ] && { echo "live namespace refused" >&2; return 2; } ;; esac
+  SBX=exp008d-$RUN
+  [[ $SBX =~ ^exp008d-[a-z0-9-]{1,40}$ ]] || { echo "bad sandbox name" >&2; return 2; }
+  GW_NS=${GW_NS:-openshell}   # where the Agent Sandbox controller places the workload pod (Stage C: openshell)
+  GWNAME=${GWNAME:-exp008d}   # isolated CLI registration name (owner-run login)
+  HX=${HX_D1:-$HOME/.cache/hxd}
+  R=$HX/run/$RUN; E=$R/e; L=$R/raw
+  umask 077
+  mkdir -p -m 700 "$HX" "$R" "$E" "$E/obs" "$E/inv" "$E/rendered" "$L" "$L/cap"
+  D1_MODE=${D1_MODE:-dry-run}
+  case $D1_MODE in
+  dry-run) [ "${KUBECONFIG:-}" = /dev/null ] || { echo "refusing: KUBECONFIG must be /dev/null in dry-run" >&2; return 2; } ;;
+  stub-exec) [ "${D1_TESTING:-}" = 1 ] && [ "${KUBECONFIG:-}" = /dev/null ] || { echo "stub-exec is tests only (D1_TESTING=1, KUBECONFIG=/dev/null)" >&2; return 2; } ;;
+  live) { [ -s "$HX/owner-approval-d1" ] && grep -q -x 'D1-approved-by-owner' "$HX/owner-approval-d1" && grep -q -F -e "$RUN" "$HX/owner-approval-d1"; } || { echo "live mode requires $HX/owner-approval-d1 containing the line D1-approved-by-owner and this RUN id ($RUN)" >&2; return 2; }
+    [ -n "${CTX:-}" ] && [ -n "${KUBECTL_BIN:-}" ] && [ -n "${OPENSHELL_BIN:-}" ] || { echo "live needs CTX, KUBECTL_BIN, OPENSHELL_BIN" >&2; return 2; } ;;
+  *) echo "bad mode $D1_MODE" >&2; return 2 ;;
+  esac
+  # the harness environment must carry nothing the CLI could upload
+  if env | grep -q -E '^(ANTHROPIC_|OPENAI_|CLAUDE_|GH_|GITHUB_TOKEN|SSH_AUTH_SOCK)'; then echo "refusing: credential-like variable in the harness environment" >&2; return 2; fi
+  # shellcheck source=/dev/null
+  . "$D_ROOT/k8s/sandbox-counter.env"
+  [[ $COUNTER_IMG =~ ^ghcr\.io/jlaska/herdrnetes-exec@sha256:[0-9a-f]{64}$ ]] || { echo "counter image not digest-pinned" >&2; return 2; }
+  : "${IMG_HA:=ghcr.io/jlaska/herdrnetes-herdr@sha256:$(printf '0%.0s' {1..64})}"
+  : "${IMG_HB:=$IMG_HA}" "${IMG_HB2:=$IMG_HA}"
+  CAPN=0
+  : >>"$E/transcript.txt"; : >>"$E/timeline.log"; : >>"$E/refused.log"
+  T_START=$(cat "$E/t_start" 2>/dev/null || { ems | tee "$E/t_start"; })
+}
+
+# ---------------------------------------------------------------- endpoint refusal (in-cluster Service only)
+# endpoint_ok <endpoint> <expected-service-dns>: https://<svc-dns>:8080 exactly. Refuses loopback, localhost,
+# any IP literal, a port other than 8080, and anything that is not the recorded Service DNS name.
+endpoint_ok() {
+  local u=$1 want=$2 h p
+  [[ $u =~ ^https://([A-Za-z0-9.-]+)(:([0-9]+))?(/.*)?$ ]] || return 1
+  h=${BASH_REMATCH[1]} p=${BASH_REMATCH[3]:-443}
+  case $h in localhost | localhost.* | *.localhost | 127.* | 0.0.0.0 | ::1) return 1 ;; esac
+  [[ $h =~ ^[0-9.]+$ ]] && return 1
+  [ "$p" = 8080 ] || return 1
+  [ "$h" = "$want" ]
+}
+loopback_ref() { # a free-form endpoint or host string that looks like a loopback or a tunnel
+  case $1 in *localhost* | *127.0.0.* | *\[::1\]* | *::1* | *0.0.0.0*) return 0 ;; esac; return 1
+}
+
+# ---------------------------------------------------------------- the single execution path
+# _kargv: the ONE place that names the kubectl binary. Sets KARGV (live: pinned binary, explicit --context and a request timeout).
+# Every kubectl invocation in this harness, including the background client and P3, is built from KARGV (tests/d1/run.sh lints this).
+# _kargv [short|stream]: short (default) adds --request-timeout=20s; stream (the scripted Herdr client and the KP3 exec) passes --context but NO
+# --request-timeout, because that option is the client's HTTP timeout and can end an exec/attach stream. Streams are bounded by the harness
+# instead: STREAM_MAX_S (default 7200 s for the client, 40 s for KP3) via timeout(1), plus a kill of the recorded PID at cleanup.
+_kargv() {
+  if [ "$D1_MODE" = live ]; then
+    KARGV=("${KUBECTL_BIN:?}" --context "${CTX:?}"); [ "${1:-short}" = stream ] || KARGV+=(--request-timeout=20s)
+  else KARGV=("${KUBECTL_BIN:-kubectl}"); fi
+}
+_exec() { # _exec <kind> <bin-key> args...: record, then run only outside dry-run
+  local kind=$1 key=$2; shift 2
+  tx "$kind $*"
+  [ "$D1_MODE" = dry-run ] && return 0
+  case $key in
+  k) _kargv; "${KARGV[@]}" "$@" ;;
+  o) if [ "$D1_MODE" = live ]; then env -i HOME="$HX/home" XDG_CONFIG_HOME="$HX/home/.config" PATH=/usr/bin:/bin "$OPENSHELL_BIN" -g "$GWNAME" "$@"; else "${OPENSHELL_BIN:?}" -g "$GWNAME" "$@"; fi ;;
+  esac
+}
+_flagbad() { # arguments that could redirect the client are never accepted from anywhere
+  local a; for a in "$@"; do case $a in --kubeconfig* | --server* | -s | --context* | --cluster* | --token* | --as* | --proxy-url* | --certificate-authority* | --insecure*) return 0 ;; esac; done; return 1
+}
+
+# K: read-only kubectl. Cluster-wide reads (-A) exist and are READ-ONLY: Sandbox CR names (jsonpath, names only) for discovery and residue,
+# namespaces and PV names for the inventory. No secret is ever read (see below).
+# K: read-only kubectl. Options before the verb: -n <ns> | -A. Verb: get|logs|version|wait.
+K() {
+  _flagbad "$@" && { refuse "K $* (client option)"; return 97; }
+  local a=("$@") i=0
+  while [ "$i" -lt "${#a[@]}" ]; do case ${a[$i]} in -n) i=$((i + 2)) ;; -A) i=$((i + 1)) ;; *) break ;; esac; done
+  case ${a[$i]:-} in get | logs | version | wait) ;; *) refuse "K $*"; return 97 ;; esac
+  # Secrets are never read. The ONLY secret access is a name-only existence check of the run's credential Secret in the run namespace.
+  if printf '%s\n' "$*" | grep -q -E '(^|[ ,/])secrets?([ ,/]|$)'; then
+    [ -n "${CRED_SECRET:-}" ] && [ "$*" = "-n $NS get secret $CRED_SECRET -o name" ] || { refuse "K $* (secrets are not readable)"; return 97; }
+  fi
+  _exec K k "$@"
+}
+
+# KW: mutating kubectl. EXACT forms only; the namespace must be the run namespace; nothing else.
+KW() {
+  _flagbad "$@" && { refuse "KW $* (client option)"; return 97; }
+  local f="$*" nsx="-n $NS" lab f1
+  case $NS in "$LIVE_NS" | "") refuse "KW $f (live or empty namespace)"; return 97 ;; esac
+  case $f in
+  "apply -f $E/rendered/"*.yaml)
+    f1=${f#apply -f }
+    [[ $f1 =~ ^[A-Za-z0-9_./-]+\.yaml$ ]] && [ -r "$f1" ] || { refuse "KW $f (file)"; return 97; }
+    # every object must live in the run namespace; a Namespace object must BE the run namespace; nothing else
+    _apply_scope_ok "$f1" || { refuse "KW $f (object outside the run namespace or a forbidden kind)"; return 97; } ;;
+  "$nsx set image statefulset/$HSTS $HCTR="*)
+    [[ ${f##*=} =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || { refuse "KW $f (image must be a digest)"; return 97; } ;;
+  "$nsx delete pod $HPOD --grace-period=30" | "$nsx delete pod $HPOD --grace-period=0 --force") ;;
+  "$nsx rollout status statefulset/$HSTS --timeout="[0-9]*s) ;;
+  "$nsx delete pvc -l herdrnetes.io/run-id=$RUN") ;;
+  "$nsx delete pod p3 --wait=true --timeout=60s") ;;
+  "delete namespace $NS --wait=false")
+    lab=$(K get namespace "$NS" -o jsonpath='{.metadata.labels.herdrnetes\.io/run-id}' 2>/dev/null)
+    dry || [ "$lab" = "$RUN" ] || { refuse "KW $f (namespace run label '$lab' != $RUN)"; return 97; } ;;
+  *) refuse "KW $f"; return 97 ;;
+  esac
+  log "MUTATE kubectl $f"
+  _exec KW k "$@"
+}
+_apply_scope_ok() { # rendered manifest: kinds allowlisted, namespaces, and no escape hatches anywhere in the objects
+  local out; out=$(uv run --no-project --offline --with pyyaml python -I - "$1" "$NS" "${CRED_SECRET:-}" <<'PY'
+import sys, yaml
+path, ns, cred = sys.argv[1], sys.argv[2], sys.argv[3]
+ok = {"Namespace", "Service", "StatefulSet", "NetworkPolicy", "Pod"}
+def walk(o, why):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if k == "hostPath": why.append("hostPath")
+            if k == "privileged" and v is True: why.append("privileged")
+            if k in ("hostNetwork", "hostPID", "hostIPC") and v is True: why.append(k)
+            if k == "hostPort": why.append("hostPort")
+            if k == "secretName" and v != cred: why.append("secret-volume:" + str(v))
+            if k in ("secretKeyRef", "secretRef") and (not isinstance(v, dict) or v.get("name") != cred): why.append(k)
+            if k == "secret" and isinstance(v, dict) and "secretName" not in v and v.get("name") != cred: why.append("projected-secret")
+            walk(v, why)
+    elif isinstance(o, list):
+        for v in o: walk(v, why)
+for d in yaml.safe_load_all(open(path)):
+    if not d: continue
+    k, m = d.get("kind"), d.get("metadata", {})
+    if k not in ok: print("kind", k); sys.exit(1)
+    if k == "Namespace":
+        if m.get("name") != ns: print("ns-name"); sys.exit(1)
+    elif m.get("namespace") != ns: print("object-ns", m.get("name")); sys.exit(1)
+    why = []; walk(d, why)
+    if why: print("forbidden", ",".join(why)); sys.exit(1)
+print("ok")
+PY
+  ) 2>/dev/null; [ "$out" = ok ]
+}
+
+# KX: kubectl exec with FIXED scripts only. Herdr pod (run ns) or this run's recorded workload pod (GW_NS).
+declare -A HXS=(
+  [endpoint]='printenv HN_GATEWAY_ENDPOINT'
+  [hpids]='for d in /proc/[0-9]*; do c=$(tr "\0" " " <$d/cmdline 2>/dev/null); case $c in herdr*) echo "${d#/proc/} $c";; esac; done'
+  [session]='f=$(find /home/herdr -maxdepth 6 -name session.json 2>/dev/null | head -n 1); [ -n "$f" ] && cat -- "$f"'
+  [backups]='for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done'
+  [hclock]='date +%s%3N'
+  [hnlog]='cat -- /run/hn-attach/hn-attach.log 2>/dev/null'
+  # D1 credential-file preflight: who the container runs as, and the mounted Secret file's type, mode and owner, plus
+  # whether this UID can OPEN it. `(: <f)` opens and closes without reading; the content is never read or printed.
+  [credperm]='f=${HN_ATTACH_CRED_FILE:-/var/run/hn-attach/credential/env}; echo "uid=$(id -u) gid=$(id -g) groups=$(id -G | tr " " ,)"; if [ -e "$f" ]; then echo "target=$(stat -L -c "%F|%a|%u|%g" -- "$f")"; else echo "target=missing"; fi; if (: <"$f") 2>/dev/null; then echo "readable=yes"; else echo "readable=no"; fi'
+  [scan]='n=0; for p in /home/herdr /run/herdr /tmp; do c=$(grep -rIlE "sk-ant-|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+" -- $p 2>/dev/null | wc -l); echo "files_with_key_or_jwt $p $c"; done; echo "oidc_token_json $(find /home/herdr /run/herdr /tmp -name oidc_token.json 2>/dev/null | wc -l)"; e=0; for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline; do tr "\0" "\n" <$f 2>/dev/null | grep -qE "sk-ant-|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+" && e=$((e+1)); done; echo "proc_hits $e"'
+)
+declare -A WXS=(
+  [ident]='cat /sandbox/out/identity; pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); echo "procstart=$(sed "s/.*) //" /proc/$pid/stat | awk "{print \$20}")"; echo "last=$(tail -n 1 /sandbox/out/counter.log)"'
+  [log]='tail -n 20000 /sandbox/out/counter.log'
+  [clock]='date +%s%3N'
+  [ptysize]='pid=$(sed -n "s/^pid=//p" /sandbox/out/identity); stty -F /proc/$pid/fd/0 size 2>&1'
+)
+# cred_preflight_ok <credperm output> [uid] [fsgroup]: the projected Secret file is a regular file that the container
+# UID can open, with no write bit and no world bits, owned by that UID or group-owned by fsGroup. Prints the reason.
+cred_preflight_ok() {
+  local f=$1 uid=${2:-1000} fsg=${3:-1000} t typ mode ou og
+  grep -qx "uid=$uid gid=[0-9]* groups=.*" "$f" || { echo "container is not running as uid $uid"; return 1; }
+  grep -q -E "^uid=.* groups=(.*,)?$fsg(,.*)?$" "$f" || { echo "fsGroup $fsg is not among the container's groups"; return 1; }
+  t=$(sed -n 's/^target=//p' "$f"); [ -n "$t" ] && [ "$t" != missing ] || { echo "credential file missing"; return 1; }
+  IFS='|' read -r typ mode ou og <<<"$t"
+  [ "$typ" = "regular file" ] || { echo "credential target is not a regular file ($typ)"; return 1; }
+  [[ $mode =~ ^[0-7]{3,4}$ ]] || { echo "unparsable mode ($mode)"; return 1; }
+  (( (8#$mode & 8#0222) == 0 )) || { echo "credential file is writable (mode $mode)"; return 1; }
+  (( (8#$mode & 8#0007) == 0 )) || { echo "credential file has world permission bits (mode $mode)"; return 1; }
+  [ "$ou" = "$uid" ] || [ "$og" = "$fsg" ] || { echo "credential file is owned by $ou:$og, neither uid $uid nor group $fsg"; return 1; }
+  grep -qx 'readable=yes' "$f" || { echo "uid $uid cannot open the credential file (mode $mode owner $ou:$og; check fsGroup and the Secret defaultMode)"; return 1; }
+  echo "ok mode=$mode owner=$ou:$og"
+}
+KXH() { # KXH <script-id> [arg]: exec a fixed script in the Herdr pod
+  local id=$1 s
+  s=${HXS[$id]:-}
+  [ -n "$s" ] || { refuse "KXH $id (unknown script)"; return 97; }
+  _exec KXH k -n "$NS" exec "$HPOD" -c "$HCTR" -- sh -c "$s"
+}
+KXP() { # KXP <host>: external egress probe from the Herdr pod (D-T8 vi); host is a parameter, never an internal name
+  [[ ${1:-} =~ ^[A-Za-z0-9.-]{1,100}$ ]] && ! loopback_ref "$1" && ! [[ $1 =~ ^[0-9.]+$ ]] || { refuse "KXP ${1:-} (host: a DNS name is required; IP literals and loopback are refused, as in endpoint_ok)"; return 97; }
+  _exec KXP k -n "$NS" exec "$HPOD" -c "$HCTR" -- sh -c "timeout 5 bash -c 'exec 3<>/dev/tcp/$1/443' && echo reachable || echo blocked"
+}
+WPOD() { cat "$E/wpod" 2>/dev/null; }
+wpod_ok() { # the recorded workload pod still carries THIS sandbox's labels and the recorded UID
+  dry && return 0
+  local w r; w=$(WPOD); nz "$w" || return 1
+  r=$(K -n "$GW_NS" get pod "$w" -o jsonpath='{.metadata.labels.openshell\.ai/boundary-pair} {.metadata.labels.openshell\.ai/boundary-role} {.metadata.uid}' 2>/dev/null) || return 1
+  [ "$r" = "$(cat "$E/sbx_id") workload $(cat "$E/wuid" 2>/dev/null)" ]
+}
+KXW() { # KXW <script-id>: read-only fixed script in THIS run's workload pod (outside the run namespace; no mutation)
+  local s=${WXS[${1:-}]:-} w c
+  [ -n "$s" ] || { refuse "KXW ${1:-} (unknown script)"; return 97; }
+  wpod_ok || { refuse "KXW $1 (workload pod identity guard)"; return 97; }
+  w=$(WPOD); c=$(cat "$E/wctr" 2>/dev/null)
+  if dry; then w=${w:-<workload-pod>}; c=${c:-<container>}; fi
+  _exec KXW k -n "$GW_NS" exec "$w" -c "$c" -- sh -c "$s"
+}
+
+# KH: the Herdr CLI inside the Herdr pod. Allowlisted subcommands, validated operands, every send is ledgered.
+KH() {
+  local a=("$@") id
+  id=${a[2]:-}
+  case "${a[0]:-} ${a[1]:-}" in
+  "status server" | "pane list") [ "$#" -le 2 ] || { refuse "KH $*"; return 97; } ;;
+  "server status") [ "$#" -eq 2 ] || { refuse "KH $*"; return 97; } ;;
+  "pane read")
+    [[ $id =~ ^[A-Za-z0-9_:.-]{1,64}$ ]] && [ "${a[3]:-}" = --source ] && [[ ${a[4]:-} =~ ^(visible|recent|recent-unwrapped)$ ]] && [ "${a[5]:-}" = --lines ] && [[ ${a[6]:-} =~ ^[0-9]{1,4}$ ]] && [ "$#" -eq 7 ] || { refuse "KH $*"; return 97; } ;;
+  "pane send-text")
+    [[ $id =~ ^[A-Za-z0-9_:.-]{1,64}$ ]] && [ "$#" -eq 4 ] && [[ ${a[3]} =~ ^[A-Za-z0-9\ _.:=/-]{1,200}$ ]] || { refuse "KH pane send-text (operand: printable allowlist only; no control bytes)"; return 97; }
+    ledger_send "$id" text "${a[3]}" ;;
+  "pane send-keys")
+    [[ $id =~ ^[A-Za-z0-9_:.-]{1,64}$ ]] && [ "$#" -eq 4 ] && [[ ${a[3]} =~ ^(Enter|Escape|Up|Down)$ ]] || { refuse "KH pane send-keys (key allowlist: Enter, Escape, Up, Down; never Ctrl-D/Ctrl-P)"; return 97; }
+    ledger_send "$id" key "${a[3]}" ;;
+  "pane close")
+    [[ $id =~ ^[A-Za-z0-9_:.-]{1,64}$ ]] && [ "$#" -eq 3 ] || { refuse "KH $*"; return 97; } ;;
+  "workspace create") [ "${a[2]:-}" = --label ] && [[ ${a[3]:-} =~ ^[a-z0-9-]{1,32}$ ]] && [ "${a[4]:-}" = --no-focus ] && [ "$#" -eq 5 ] || { refuse "KH $*"; return 97; } ;;
+  "pane split") [[ $id =~ ^[A-Za-z0-9_:.-]{1,64}$ ]] && [ "${a[3]:-}" = --direction ] && [[ ${a[4]:-} =~ ^(right|down)$ ]] && [ "${a[5]:-}" = --no-focus ] && [ "$#" -eq 6 ] || { refuse "KH $*"; return 97; } ;;
+  *) refuse "KH $* (herdr subcommand not allowlisted; never server stop, never pane run)"; return 97 ;;
+  esac
+  _exec KH k -n "$NS" exec "$HPOD" -c "$HCTR" -- herdr "$@"
+}
+ledger_send() { # <pane> <text|key> <value>: every send-text/send-keys the harness issues, for the zero-send check
+  printf '%s %s %s %s\n' "$(ems)" "$1" "$2" "$3" >>"$E/sends.log"
+}
+sends_since() { # <pane> <t0_ms>: number of harness sends to <pane> at or after t0 (the zero-send assertion for auto reattach)
+  awk -v p="$1" -v t="$2" '$2 == p && $1 >= t {n++} END {print n + 0}' "$E/sends.log" 2>/dev/null || echo 0
+}
+
+# O: OpenShell CLI on the operator side, isolated config, explicit -g. Mutations: the recorded create/delete only.
+O() {
+  local sub="${1:-} ${2:-}" x
+  case $sub in
+  "sandbox get") [ "$3" = "$SBX" ] && [ "$*" = "sandbox get $SBX -o json" ] || { refuse "O $*"; return 97; } ;;
+  "sandbox list" | "gateway list") [ "$#" -eq 2 ] || { refuse "O $*"; return 97; } ;;
+  "sandbox create")
+    [ "${3:-}" = --name ] && [ "${4:-}" = "$SBX" ] && [ "${*:5}" = "${CREATE_OPTS[*]} -- ${LAUNCH_ARGV[*]}" ] || { refuse "O sandbox create (not the exact recorded argv)"; return 97; }
+    for x in "$@"; do [ "$(nbytes "$x")" -le "$ARG_ELEM_MAX" ] || { refuse "O sandbox create (argument over $ARG_ELEM_MAX bytes)"; return 97; }
+      case $x in --no-keep | --keep | --driver-config* | --upload* | --workspace* | --editor* | --forward* | --expose* | --provider* | --policy*) refuse "O sandbox create ($x)"; return 97 ;; esac
+    done
+    [ ! -e "$E/created-sandbox-id" ] || { refuse "O sandbox create (already created by this run)"; return 97; } ;;
+  "sandbox delete")
+    [ "$#" -eq 3 ] && [ "$3" = "$SBX" ] || { refuse "O $* (only this run's sandbox name)"; return 97; }
+    sbx_identity_guard || { refuse "O sandbox delete (identity guard: not the sandbox this run created)"; return 97; } ;;
+  *) refuse "O $* (never exec, forward, connect, provider, policy, upload, download, stop, start from the harness)"; return 97 ;;
+  esac
+  case $sub in "sandbox create" | "sandbox delete") log "MUTATE openshell $sub $SBX" ;; esac
+  _exec O o "$@"
+}
+sbx_json() { O sandbox get "$SBX" -o json >"$1" 2>"$1.err"; }
+sbx_field() { jq -r "$2" "$1" 2>/dev/null; }
+# identity guard: the sandbox now bearing $SBX has the id recorded at create AND this run's label AND this name
+sbx_identity_guard() {
+  dry && return 0
+  local f=$E/obs/guard-sbx.json want n id lr
+  want=$(cat "$E/created-sandbox-id" 2>/dev/null); nz "$want" || return 1
+  sbx_json "$f" || return 1
+  n=$(sbx_field "$f" '.name // empty'); id=$(sbx_field "$f" '.id // empty'); lr=$(sbx_field "$f" '.labels["exp008.run"] // empty')
+  # want=none: the create request failed after it may have been admitted, so no id was ever read back. The run-unique
+  # name AND label must then match (the name embeds this RUN; no other run can produce both).
+  [ -n "$id" ] && [ "$n" = "$SBX" ] && [ "$lr" = "$RUN" ] && { [ "$want" = none ] || [ "$id" = "$want" ]; }
+}
+# sbx_discover: read-only (as Stage C4). present | absent | ambiguous:<why> | mismatch:<why>. Never assumes absence.
+sbx_discover() {
+  local f=$E/obs/cleanup-sbx.json rc crs mine=0 want r n id lr
+  if dry; then echo present; return 0; fi
+  O sandbox get "$SBX" -o json >"$f" 2>"$f.err"; rc=$?
+  want=$(cat "$E/created-sandbox-id" 2>/dev/null)
+  if ! crs=$(K get sandboxes.agents.x-k8s.io -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' 2>/dev/null); then r=ambiguous:sandbox-cr-list-unreadable
+  else
+    mine=$(grep -c -F -e "$SBX" <<<"$crs" || true)
+    if [ "$rc" = 0 ]; then
+      n=$(sbx_field "$f" '.name // empty'); id=$(sbx_field "$f" '.id // empty'); lr=$(sbx_field "$f" '.labels["exp008.run"] // empty')
+      if ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then r=ambiguous:get-output-not-json
+      elif [ "$n" != "$SBX" ]; then r=mismatch:name
+      elif [ "$lr" != "$RUN" ]; then r=mismatch:labels
+      elif [ -z "$id" ]; then r=mismatch:no-id
+      elif [ -n "$want" ] && [ "$want" != none ] && [ "$want" != "$id" ]; then r=mismatch:id-differs-from-recorded
+      elif [ -z "$want" ]; then r=ambiguous:no-recorded-id-at-create
+      else r=present; fi
+    elif grep -q 'sandbox not found' "$f.err" 2>/dev/null; then
+      [ "$mine" = 0 ] && r=absent || r=ambiguous:cli-not-found-but-sandbox-cr-present
+    else r=ambiguous:sandbox-get-failed-rc=$rc; fi
+  fi
+  echo "discovery=${r%%:*} reason=$([ "${r#*:}" != "$r" ] && echo "${r#*:}" || echo none) cli_rc=$rc cr_matching=$mine" >"$E/obs/cleanup-discovery.txt"
+  echo "$r"
+}
+
+# ---------------------------------------------------------------- creation argv (Stage B b1 shape, no provider, no model)
+build_create() {
+  CREATE_OPTS=(--from "$COUNTER_IMG" --detach --tty --restart-policy never --no-auto-providers --label "exp008.run=$RUN" --label "exp008.stage=d1")
+  LAUNCH_ARGV=("$COUNTER_CMD1" "$COUNTER_CMD2")
+  local x; for x in "${CREATE_OPTS[@]}" "${LAUNCH_ARGV[@]}"; do [ "$(nbytes "$x")" -le "$ARG_ELEM_MAX" ] || return 1; done
+}
+
+# ---------------------------------------------------------------- identity and progress
+# ident_capture <label>: counter pid / start / nonce, /proc start time, workload pod UID, GetSandbox started time.
+ident_capture() {
+  local l=$1 f uid st; f=$E/obs/$l-ident.txt
+  : >"$f"
+  if dry; then KXW ident >/dev/null; K -n "$GW_NS" get pod "$(WPOD)" -o jsonpath='{.metadata.uid}' >/dev/null; sbx_json "$E/obs/$l-sbx.json"; echo "ident=dry-run-not-captured" >"$f"; return 0; fi
+  KXW ident >"$f.raw" 2>"$f.err" || return 1
+  uid=$(K -n "$GW_NS" get pod "$(WPOD)" -o jsonpath='{.metadata.uid}') || return 1
+  sbx_json "$E/obs/$l-sbx.json" || return 1
+  st=$(jq -r '.main_process_started_at_ms // empty' "$E/obs/$l-sbx.json")
+  { grep -E '^(pid|start|nonce|procstart)=' "$f.raw"; echo "pod_uid=$uid"; echo "main_process_started_at_ms=$st"; } >"$f"
+  [ "$st" != 0 ] && [ "$(grep -c -E '^(pid|start|nonce|procstart|pod_uid|main_process_started_at_ms)=.+$' "$f")" = 6 ]
+}
+# ident_cmp <a> <b> -> same | changed (any primary-identity element differs or is missing)
+ident_cmp() {
+  [ -s "$1" ] && [ -s "$2" ] && [ "$(grep -c '=.' "$1")" = 6 ] && cmp -s <(sort "$1") <(sort "$2") && echo same || echo changed
+}
+# resume_argv_check <session.json> <sandbox> <baseline-ms>: the registered resume is, at EXACTLY
+#   .workspaces[0].tabs[0].panes["<n>"].agent_resume  (panes is an object keyed by pane number; schema 3, Herdr 0.9.4 and 0.9.5)
+#   = {"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","<S>","<main_process_started_at_ms>"]}
+# (3-element argv: the baseline is carried so a restored wrapper detects a replaced main process statelessly).
+# prints: ok | absent | malformed | other-argv | bad-source | bad-agent | baseline-differs:<seen> (an IDENTITY signal, not a harness error)
+#         | path-differs (found only by the generic diagnostic search, not at the exact path: recorded, never ok)
+resume_argv_check() {
+  local f=$1 sb=$2 ms=$3 n r
+  jq -e . "$f" >/dev/null 2>&1 || { echo malformed; return 0; }
+  r=$(jq -c --arg s "$sb" '[(.workspaces[0].tabs[0].panes // {}) | objects | to_entries[] | .value.agent_resume? | select(. != null) | select((.argv // [])[1] == $s)] | .[0] // empty' "$f" 2>/dev/null)
+  if [ -z "$r" ]; then
+    n=$(jq '[(.workspaces[0].tabs[0].panes // {}) | objects | to_entries[] | .value | select(has("agent_resume"))] | length' "$f" 2>/dev/null)
+    [ "${n:-0}" -ge 1 ] && { echo other-argv; return 0; }
+    n=$(jq '[.. | objects | select(has("agent_resume"))] | length' "$f" 2>/dev/null)   # diagnostic only
+    [ "${n:-0}" -ge 1 ] && echo path-differs || echo absent; return 0
+  fi
+  [ "$(jq -r '.source // empty' <<<"$r")" = herdrnetes-openshell ] || { echo bad-source; return 0; }
+  [ "$(jq -r '.agent // empty' <<<"$r")" = openshell ] || { echo bad-agent; return 0; }
+  [ "$(jq -c '.argv | length' <<<"$r")" = 3 ] && [ "$(jq -r '.argv[0]' <<<"$r")" = hn-attach ] || { echo malformed; return 0; }
+  [ "$(jq -r '.argv[2]' <<<"$r")" = "$ms" ] && echo ok || echo "baseline-differs:$(jq -r '.argv[2]' <<<"$r")"
+}
+# hn-attach exit codes (final): 0 detach (released), 10 terminal sandbox (released), 11 identity changed (released, NEW MAIN PROCESS, no
+# reconnect), 12 transport retries exhausted (released), 13 gateway auth failure (released if registered), 2 usage/validation, 3 baseline
+# unavailable, 130 SIGINT (RELEASES), 129/143 SIGHUP/SIGTERM (NOT released: the saved Herdr resume survives).
+# hn_exit_class <rc> -> detach|terminal|identity_changed|transport|auth_failed|usage|baseline|signal:<N>|running|unknown
+hn_exit_class() {
+  case $1 in
+  0) echo detach ;; 10) echo terminal ;; 11) echo identity_changed ;; 12) echo transport ;; 13) echo auth_failed ;; 2) echo usage ;; 3) echo baseline ;;
+  running) echo running ;;
+  *) if [[ $1 =~ ^[0-9]+$ ]] && [ "$1" -gt 128 ] && [ "$1" -le 159 ]; then echo "signal:$(($1 - 128))"; else echo unknown; fi ;;
+  esac
+}
+# hn_log_facts <hn-attach.log> <sandbox> [<since-ms>]: facts about the RESTORED INSTANCE = the first `event=start` whose ts >= since.
+# Every line ends `pid=<n> ts=<epoch-ms>`; pid separates instances that share the log. Fields as emitted:
+#   `hn-attach: event=<ev> sandbox=<S> k=v ... pid=<n> ts=<ms>`; events start baseline baseline_retry guard register connect exit classify retry release signal done
+# prints: starts=N (all starts since) pid=<restored pid|none> connects=N last_rc=<rc|running> expected=<ms|none> start_ts=<ms|none>
+#         first_connect_ts=<ms|none> baseline_retries=N guard_uncertain=N last_dur_s=<n|none> sigign=<hex|none> warn_signals_ignored=N
+#         (`start ... sigign=<hex>` and `event=warn reason=signals_ignored` are RECORDED observations, never a stop)
+hn_log_facts() {
+  awk -v sb="$2" -v since="${3:-0}" '
+    function kv(k,   m) { if (match($0, " " k "=[^ ]*")) { m = substr($0, RSTART + length(k) + 2, RLENGTH - length(k) - 2); gsub(/"/, "", m); return m } return "" }
+    index($0, "sandbox=" sb " ") == 0 { next }
+    { ev = kv("event"); if (ev == "") { match($0, /event=[a-z_]*/); ev = substr($0, RSTART + 6, RLENGTH - 6) }
+      pid = kv("pid"); ts = kv("ts") + 0 }
+    ev == "start" && ts >= since { starts++; if (rp == "") { rp = pid; st = ts } }
+    pid == rp && rp != "" {
+      if (ev == "connect") { co++; if (fc == "") fc = ts }
+      if (ev == "done") rc = kv("rc")
+      if (ev == "baseline") ex = kv("expected")
+      if (ev == "baseline_retry") br++
+      if (ev == "guard" && kv("result") == "uncertain") gu++
+      if (ev == "exit") dur = kv("dur_s")
+      if (ev == "warn" && kv("reason") == "signals_ignored") wi++
+    }
+    ev == "start" && pid == rp && rp != "" && sg == "" { sg = kv("sigign") }
+    END { printf "starts=%d pid=%s connects=%d last_rc=%s expected=%s start_ts=%s first_connect_ts=%s baseline_retries=%d guard_uncertain=%d last_dur_s=%s sigign=%s warn_signals_ignored=%d\n", starts, (rp == "" ? "none" : rp), co, (rc == "" ? "running" : rc), (ex == "" ? "none" : ex), (st == "" ? "none" : st), (fc == "" ? "none" : fc), br, gu, (dur == "" ? "none" : dur), (sg == "" ? "none" : sg), wi + 0 }' "$1" 2>/dev/null
+}
+# hn_connected <hn-attach.log> <sandbox> <pane>: yes if the LATEST hn-attach instance started in <pane> (start ... pane=<pane>) has logged
+# `event=connect` with its own pid and has not since logged `exit`/`done` (separates instances; fixes the shared-log caveat)
+hn_connected() {
+  awk -v sb="$2" -v pane="$3" '
+    index($0, "sandbox=" sb " ") == 0 { next }
+    / event=start / && index($0, " pane=" pane " ") { match($0, / pid=[0-9]+/); pid = substr($0, RSTART + 5, RLENGTH - 5); c = 0; next }
+    pid == "" { next }
+    index($0, " pid=" pid " ts=") == 0 { next }
+    / event=connect / { c = 1 }
+    / event=exit / || / event=done / { c = 0 }
+    END { print (c == 1 ? "yes" : "no") }' "$1" 2>/dev/null
+}
+# ticks_in_window <counter.log> <t0_ms> <t1_ms> <skew_ms>: counts COUNT rows strictly inside the window and checks that
+# n is strictly consecutive. Prints "ticks=N consecutive=yes|no". skew = workload clock - harness clock.
+ticks_in_window() {
+  awk -v t0="$2" -v t1="$3" -v sk="$4" '
+    $3 == "COUNT" || $2 ~ /^[0-9]{4}-/ {
+      for (i = 1; i <= NF; i++) if ($i ~ /^COUNT$/) { split($(i + 1), kv, "="); n = kv[2] }
+      t = $1 * 1000 - sk
+      if (t > t0 && t < t1) { c++; if (prev != "" && n != prev + 1) gap = 1; prev = n }
+    }
+    END { printf "ticks=%d consecutive=%s\n", c + 0, (gap ? "no" : "yes") }' "$1"
+}
+
+# ---------------------------------------------------------------- classification (never relabel manual success)
+# classify <identity: same|changed|terminal> <reattach: auto|manual|none> -> label
+classify() {
+  dry && { echo "DRY-RUN (not measured)"; return 0; }
+  case $1 in changed | terminal) echo "Lost"; return ;; same) ;; *) echo "UNCLASSIFIED"; return 1 ;; esac
+  case $2 in auto) echo "Fully restored" ;; manual | none) echo "Recoverable with manual action" ;; na) echo "Not a restore event (identity unchanged)" ;; *) echo "UNCLASSIFIED"; return 1 ;; esac
+}
+# record_event <event> <identity> <reattach> <schema> <note>: schema and reattach are recorded separately
+record_event() {
+  local lab; lab=$(classify "$2" "$3") || fail "cannot classify $1 ($2/$3)"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-not-recorded}" "$lab" "${5:-}" >>"$E/events.tsv"
+  log "EVENT $1 identity=$2 reattach=$3 schema=${4:-not-recorded} class=$lab"
+}
+# gate <event> <identity> <reattach> <lease: acquired|not-acquired|na> [ticks: ok|no|na]: PASS/FAIL/RECORDED per the owner's definition
+gate() {
+  dry && { echo "DRY-RUN"; return 0; }
+  case $1 in
+  D-T4b) [ "$2" = same ] && echo PASS || echo FAIL ;;                   # identity only; reattach, schema recorded
+  D-T6 | D-T5b) [ "$2" = same ] && [ "${5:-na}" = ok ] && echo PASS || echo FAIL ;;   # identity + counter progress; reattach and schema recorded only
+  D-T5a) [ "$2" = same ] && [ "${5:-na}" = ok ] && [ "$3" = auto ] && echo PASS || echo FAIL ;;   # clean control: identity + >=2 ticks + automatic reattach
+  D-T4a) [ "$2" = same ] && [ "$3" = auto ] && [ "${4:-}" = acquired ] && echo PASS || echo FAIL ;;
+  A-prime-*) echo CONTROL ;;
+  *) [ "$2" = same ] && echo PASS || echo FAIL ;;
+  esac
+}
+universal_claim() {
+  dry && { echo "not-claimed (dry-run: nothing was measured)"; return; } # "not-claimed" if any recorded event needed a manual action or had no reattach; else claimable only with >=1 event
+  [ -s "$E/events.tsv" ] || { echo "no-events"; return; }
+  if awk -F'\t' '$3 != "na" && ($3 != "auto" || $2 != "same") {bad = 1} END {exit !bad}' "$E/events.tsv"; then
+    echo "not-claimed (manual, absent or failed restores: $(awk -F'\t' '$3 != "na" && ($3 != "auto" || $2 != "same") {printf "%s; ", $1}' "$E/events.tsv"))"
+  else echo "claimed-for-recorded-events-only (this is not a universal result)"; fi
+}
+
+# not_run <event> <reason>: an event that was deliberately not executed is recorded as NOT RUN with its reason (never PASS)
+not_run() {
+  printf '%s\tnot-run\tna\tnot-recorded\tNOT RUN\t%s\n' "$1" "$2" >>"$E/events.tsv"; echo "$1 NOT-RUN" >>"$E/obs/gates.txt"; log "EVENT $1 NOT RUN: $2"
+}
+
+# ---------------------------------------------------------------- panes, input readiness, input accounting
+H() { KH "$@"; }
+cap_pane() { # cap_pane <pane> <tag> -> $L/cap/<tag>.txt (recent-unwrapped: soft wraps joined)
+  KH pane read "$1" --source recent-unwrapped --lines 300 >"$L/cap/$2.txt" 2>&1 || true
+}
+# pane_lease: lease_classify says input-ready also when NO marker was printed (an uncontested attach prints none). A pane that has
+# not connected yet shows no marker either, so ready additionally requires an `event=connect` logged by THIS pane's hn-attach instance
+# (matched through `start ... pane=<pane>` and its pid; every line ends pid=<n> ts=<ms>), with no later exit/done by that pid.
+pane_lease() {
+  local st; cap_pane "$1" "$2"; st=$(lease_state "$L/cap/$2.txt")
+  if [ "$st" = ready ] && ! dry; then
+    [ "$(KXH hnlog 2>/dev/null | hn_connected /dev/stdin "$SBX" "$1")" = yes ] || st=uncertain
+  fi
+  echo "$st"
+}
+# type_when_ready <pane> <word>: the line `mark <word>` is typed ONLY when the pane is input-ready. Otherwise it is
+# recorded as withheld (never sent). Delivery is judged separately, from the agent side (delivered).
+type_when_ready() {
+  local st; st=$(pane_lease "$1" "tw-$2"); dry && st=ready
+  if [ "$st" = ready ]; then
+    lease_note_key "$E/keys.log" input-ready "mark $2+Enter"
+    KH pane send-text "$1" "mark $2" && KH pane send-keys "$1" Enter && echo "$(ems) $1 $2 sent" >>"$E/inputs.tsv"
+  else echo "$(ems) $1 $2 withheld lease=$st" >>"$E/inputs.tsv"; fi
+}
+# type_readonly_probe <pane> <word>: T7a ONLY. Types a token into a pane that is expected to be read-only. Recorded as a
+# probe; it must never be delivered (a delivered probe is an input-ownership FAIL), and is never counted as delivered input.
+type_readonly_probe() {
+  lease_note_key "$E/keys.log" read-only "mark $2+Enter"
+  KH pane send-text "$1" "mark $2" && KH pane send-keys "$1" Enter && echo "$(ems) $1 $2 probe-readonly" >>"$E/inputs.tsv"
+}
+# probe_noop <pane>: one recorded no-op key while NOT ready. Counted as discarded input, never as delivered.
+probe_noop() { lease_note_key "$E/keys.log" read-only Escape; KH pane send-keys "$1" Escape && echo "$(ems) $1 noop discarded" >>"$E/inputs.tsv"; }
+# wait_ready <pane> <tag> <t_attach_ms> [timeout-s]: elapsed attach->ready recorded; no-op probe on each read-only poll
+wait_ready() {
+  local p=$1 tag=$2 t0=$3 to=${4:-300} st t1 end poll=0
+  end=$(( $(ems) + to * 1000 ))
+  while :; do
+    st=$(pane_lease "$p" "$tag-w$poll"); poll=$((poll + 1))
+    if dry; then echo "attach_to_ready_ms=dry-run-not-measured lease_source=$LEASE_SRC" >"$E/obs/$tag-ready.txt"; return 0; fi
+    case $st in
+    ready) t1=$(ems); echo "attach_to_ready_ms=$((t1 - t0)) polls=$poll lease_source=$LEASE_SRC" >"$E/obs/$tag-ready.txt"; return 0 ;;
+    readonly) probe_noop "$p" ;;
+    esac
+    [ "$(ems)" -lt "$end" ] || { echo "attach_to_ready_ms=timeout after=${to}s last=$st polls=$poll" >"$E/obs/$tag-ready.txt"; return 1; }
+    sleep "${POLL_S:-3}"
+  done
+}
+# input_account: sent / withheld / noop-discarded counts and DELIVERED (agent-side ACK for a sent word). Delivered only
+# when the counter log shows the ACK; a sent word without an ACK is "sent-not-delivered" (recorded, an anomaly).
+input_account() {
+  dry && { echo "dry-run: input accounting not measured"; return 0; }
+  local out=$E/obs/input-account.txt w s=0 wh=0 nd=0 dl=0 snd=0 rp=0 rpd=0
+  : >"$out"
+  [ -r "$E/inputs.tsv" ] || { echo "sent=0 withheld=0 noop_discarded=0 delivered=0 sent_not_delivered=0 readonly_probes=0 readonly_probes_delivered=0" >"$out"; cat "$out"; return; }
+  rp=$(awk '$4 == "probe-readonly"' "$E/inputs.tsv" | wc -l); rpd=0
+  if [ -r "$E/agent-acks.txt" ]; then for w in $(awk '$4 == "probe-readonly" {print $3}' "$E/inputs.tsv"); do grep -q -F -e "ACK $w " "$E/agent-acks.txt" && rpd=$((rpd + 1)); done; fi
+  s=$(awk '$4 == "sent"' "$E/inputs.tsv" | wc -l); wh=$(awk '$4 == "withheld"' "$E/inputs.tsv" | wc -l); nd=$(awk '$3 == "noop"' "$E/inputs.tsv" | wc -l)
+  if [ -r "$E/agent-acks.txt" ]; then
+    for w in $(awk '$4 == "sent" {print $3}' "$E/inputs.tsv"); do
+      if grep -q -F -e "ACK $w " "$E/agent-acks.txt"; then dl=$((dl + 1)); else snd=$((snd + 1)); fi
+    done
+  else snd=$s; fi
+  echo "sent=$s withheld=$wh noop_discarded=$nd delivered=$dl sent_not_delivered=$snd readonly_probes=$rp readonly_probes_delivered=$rpd (delivered = ACK present in the counter log)" >"$out"; cat "$out"
+}
+fetch_acks() { KXW log >"$E/agent-acks.txt" 2>"$E/agent-acks.err" || : ; }
+
+client_start() { # the scripted Herdr client (fixed geometry) so a restore has a terminal area (proposal 1.2); PID recorded for cleanup
+  tx "CLIENT start geometry=100x30 target=$NS/$HPOD"
+  dry && return 0
+  _kargv stream
+  local line; line=$(printf '%q ' "${KARGV[@]}")
+  if [ "$D1_MODE" = live ]; then
+    setsid sh -c 'sleep "$1" | timeout "$1" script -qefc "$0" /dev/null' "stty cols 100 rows 30; exec $line -n $NS exec -it $HPOD -c $HCTR -- herdr" "${STREAM_MAX_S:-7200}" </dev/null >"$L/client.out" 2>&1 &
+  else setsid sh -c 'sleep 600 | eval "$0"' "$line -n $NS exec -i $HPOD -c $HCTR -- herdr" </dev/null >"$L/client.out" 2>&1 &
+  fi
+  echo $! >"$E/client.pid"
+}
+KP3() { # KP3 <word>: P3 fallback, `hn-attach` through a kubectl exec stdin pipe into the Herdr pod (P3_SOURCE=exec)
+  [[ ${1:-} =~ ^[a-z0-9]{3,32}$ ]] || { refuse "KP3 ${1:-} (word)"; return 97; }
+  tx "KP3 -n $NS exec -i $HPOD -c $HCTR -- hn-attach $SBX <<< mark $1"
+  dry && return 0
+  _kargv stream
+  { sleep 8; printf 'mark %s\n' "$1"; sleep 8; } | timeout 40 "${KARGV[@]}" -n "$NS" exec -i "$HPOD" -c "$HCTR" -- hn-attach "$SBX" >"$L/p3.out" 2>&1 || true
+}
+
+# ---------------------------------------------------------------- stop rules (D1 adaptation of the proposal's section 6.3)
+WALL_MAX=${WALL_MAX:-5400}
+stop_rules() { # called between events; no spend rule in D1 (no model)
+  local n
+  [ ! -s "$E/refused.log" ] || stop "action outside the allowlist was attempted: $(tail -n 1 "$E/refused.log")"
+  [ $(( ($(ems) - T_START) / 1000 )) -le "$WALL_MAX" ] || stop "wall clock over ${WALL_MAX}s"
+  [ ! -e "$E/obs/identity-changed" ] || stop "identity change recorded: $(cat "$E/obs/identity-changed")"
+  [ ! -e "$E/obs/secret-hit" ] || stop "key/JWT/oidc_token found outside the excluded paths: $(cat "$E/obs/secret-hit")"
+  [ ! -e "$E/obs/policy-changed" ] || stop "sandbox policy hash changed"
+  [ ! -e "$E/obs/credential-refusal" ] || stop "credential refusal: $(cat "$E/obs/credential-refusal")"
+  n=$(wc -l <"$E/refused.log"); [ "$n" = 0 ] || stop "refusals=$n"
+}
+note_identity_change() { echo "$1" >"$E/obs/identity-changed"; }
+scan_hnlog_for_refusal() { # an authentication or permission refusal in the hn-attach log is a stop condition.
+  # NO bare numeric status codes (401/403): every line carries pid=<n> ts=<epoch-ms> and sigign=<hex>, which contain those digits by chance (root cause of a time-dependent false stop).
+  grep -q -i -E 'unauthenticated|permissiondenied|permission denied|result=auth_failed|credential (was )?(refused|rejected)' "$1" 2>/dev/null && { echo "hn-attach log shows a credential refusal" >"$E/obs/credential-refusal"; return 0; }
+  return 1
+}
+# secret_scan_ok <scan-output>: every count must be 0 (counts only; content is never captured)
+secret_scan_ok() { awk '$1 == "files_with_key_or_jwt" && $3 != 0 {b = 1} $1 == "oidc_token_json" && $2 != 0 {b = 1} $1 == "proc_hits" && $2 != 0 {b = 1} END {exit b}' "$1"; }
+policy_hash() { jq -S '.spec.policy // .policy // .sandbox.spec.policy // empty' "$1" 2>/dev/null | sha256sum | cut -d' ' -f1; }
+
+# ---------------------------------------------------------------- inventory and cleanup
+inventory() { # inventory <pre|post>: read-only listings, names only
+  local d=$E/inv/$1; mkdir -p "$d"
+  K get namespaces -o name >"$d/namespaces.txt" 2>&1 || true
+  K get sandboxes.agents.x-k8s.io -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' >"$d/sandbox-crs.txt" 2>&1 || true
+  K get pv -o jsonpath='{range .items[*]}{.metadata.name} {.spec.claimRef.namespace}/{.spec.claimRef.name}{"\n"}{end}' >"$d/pvs.txt" 2>&1 || true
+  K -n "$GW_NS" get statefulset -o jsonpath='{range .items[*]}{.metadata.name} gen={.metadata.generation}{"\n"}{end}' >"$d/gw-sts.txt" 2>&1 || true
+  O sandbox list >"$d/sandboxes.txt" 2>&1 || true
+  O gateway list >"$d/gateways.txt" 2>&1 || true
+  K -n "$GW_NS" get statefulset openshell -o jsonpath='gen={.metadata.generation}{"\n"}' >"$d/gw-generation.txt" 2>&1 || true
+}
+residue_inventory() { # residue by run label / prefix; prints one line per finding; empty output = no residue
+  local out=$E/obs/residue.txt; : >"$out"
+  dry && { echo "dry-run: residue not measured" >"$out"; return 0; }
+  K get namespaces -l "herdrnetes.io/run-id=$RUN" -o name >>"$E/obs/res-ns.txt" 2>&1; sed 's/^/namespace /' "$E/obs/res-ns.txt" >>"$out"; : >"$E/obs/res-ns.txt"
+  K get pv -o jsonpath='{range .items[*]}{.metadata.name} {.spec.claimRef.namespace}{"\n"}{end}' 2>/dev/null | awk -v ns="$NS" '$2 == ns {print "pv " $1}' >>"$out"
+  K get sandboxes.agents.x-k8s.io -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' 2>/dev/null | grep -F -e "$SBX" | sed 's/^/sandbox-cr /' >>"$out"
+  O sandbox list 2>/dev/null | grep -F -e "$SBX" | sed 's/^/openshell-sandbox /' >>"$out"
+  cat "$out"
+}
+# cleanup: guarded ordering, safe after a partial failure at ANY point.
+#  1 local harness processes (the scripted Herdr client): only the PIDs this run recorded
+#  2 sandbox: discovery-gated; delete only when discovery=present (id/name/label guards re-checked inside O)
+#  3 wait for the sandbox and its workload pod to be gone (the workload pod lives outside the run namespace)
+#  4 run namespace: only if it carries this run's label; PVCs by label first, then the namespace
+#  5 residue inventory, post inventory, restore-check verdict
+cleanup_all() {
+  local disc rc=0
+  if [ -s "$E/client.pid" ]; then
+    local p; p=$(cat "$E/client.pid")
+    if [[ $p =~ ^[0-9]+$ ]] && ! dry; then kill -0 "$p" 2>/dev/null && kill "$p" 2>/dev/null; else tx "LOCAL kill-recorded-client-pid $p"; fi
+  fi
+  disc=$(sbx_discover); log "cleanup: sandbox discovery: $disc"
+  case $disc in
+  present) O sandbox delete "$SBX" >"$E/obs/cleanup-delete.out" 2>&1 || { log "cleanup: sandbox delete failed"; rc=1; } ;;
+  absent) log "cleanup: sandbox absent (nothing to delete)" ;;
+  *) log "cleanup: sandbox NOT deleted ($disc): owner inspection required"; echo "sandbox $SBX discovery=$disc" >>"$E/obs/residue-owner.txt"; rc=1 ;;
+  esac
+  if [ "$rc" = 0 ] && ! dry; then
+    local i=0; while [ "$i" -lt 30 ]; do [ "$(sbx_discover)" = absent ] && break; i=$((i + 1)); sleep "${POLL_S:-4}"; done
+    [ "$(sbx_discover)" = absent ] || { log "cleanup: sandbox still present after wait"; rc=1; }
+  fi
+  # run namespace: only when this run applied it (done-apply is written BEFORE the apply, so a partial apply is covered)
+  if [ -e "$E/done-apply" ]; then
+    K -n "$NS" get pod p3 -o name >/dev/null 2>&1 && { KW -n "$NS" delete pod p3 --wait=true --timeout=60s >/dev/null 2>&1 || log "cleanup: p3 pod delete failed"; }
+    KW -n "$NS" delete pvc -l "herdrnetes.io/run-id=$RUN" >/dev/null 2>&1 || log "cleanup: pvc delete by label failed or refused"
+    if [ "$rc" = 0 ]; then
+      if dry || K get namespace "$NS" -o name >/dev/null 2>&1; then
+        KW delete namespace "$NS" --wait=false >/dev/null 2>&1 || { log "cleanup: namespace delete failed or refused"; rc=1; }
+      else log "cleanup: run namespace not present (apply never created it)"; fi
+    else log "cleanup: namespace kept because the sandbox is not confirmed gone (its workload pod is outside the namespace)"; fi
+  fi
+  if ! dry && [ "$rc" = 0 ]; then
+    local i=0; while [ "$i" -lt 45 ] && [ -n "$(K get namespace "$NS" -o name 2>/dev/null)" ]; do i=$((i + 1)); sleep "${POLL_S:-4}"; done
+  fi
+  residue_inventory >/dev/null
+  inventory post
+  return "$rc"
+}
+# restoration verdict: reuses Stage C restore-check.sh (generation + verdict). D1 creates no provider or profile, so
+# those two inputs are "removed" only when this run left no residue (pre/post lists are compared separately above).
+restoration_verdict() {
+  local rc=$X008/stage-c/restore-check.sh gen unexpected=$E/inv/unexpected-diffs.txt f same
+  : >"$unexpected"; : >"$E/obs/no-scale-ops.txt"
+  for f in namespaces sandbox-crs pvs sandboxes gateways gw-sts; do
+    cmp -s "$E/inv/pre/$f.txt" "$E/inv/post/$f.txt" || echo "$f" >>"$unexpected"
+  done
+  if dry; then echo "restoration=DRY-RUN-not-measured" | tee "$E/obs/restoration.txt"; return 0; fi
+  gen=$(bash "$rc" generation "$E/inv/pre/gw-generation.txt" "$E/inv/post/gw-generation.txt" "$E/obs/no-scale-ops.txt")
+  same=removed; if ! dry && [ -s "$E/obs/residue.txt" ]; then same=UNEXPECTED; fi
+  bash "$rc" verdict "$unexpected" "$gen" "$same" "$same" | tee "$E/obs/restoration.txt"
+}
