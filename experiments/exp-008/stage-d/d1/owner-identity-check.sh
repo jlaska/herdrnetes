@@ -16,7 +16,9 @@
 #
 # The postable output replaces the subject (also in server hints) with <sa-subject>, URLs/UUIDs with placeholders and
 # the names you typed with <scratch>, <other>, <S>, <X>; audience, issuer and client id appear only as match booleans.
-# Redaction is string-based: read it before posting. The binary/issuer confirmation goes to the terminal only.
+# Redaction is string-based for the values above: read it before posting. Failures never print IdP or gateway error text
+# (which can echo credentials): only a fixed category from an allowlist, the rc and the phase. Raw stderr stays in the
+# 0700 temporary root and is deleted at exit. The binary/issuer confirmation goes to the terminal only.
 # The tty requirement is a convenience, not a control against a same-UID agent: run it with no agent active.
 #
 # Non-secret parameters are prompted for (and echoed) unless already set in the environment:
@@ -76,7 +78,8 @@ ask() { # ask <VAR> <prompt> [default]: non-secret parameter, echoed
 
 echo "== EXP-008 D owner identity check (owner-only; read-only against the gateway)"
 ver=$("$OS_BIN" --version 2>/dev/null </dev/null | head -n 1)
-case $ver in *0.1.9*) echo "openshell: $ver" ;; *) echo "refusing: openshell ${ver:-<unknown>} is not the pinned 0.1.9" >&2; exit 2 ;; esac
+ver=$(printf '%s' "$ver" | tr -cd '0-9A-Za-z. -' | cut -c1-40)
+case $ver in "openshell 0.1.9") echo "openshell: 0.1.9" ;; *) echo "refusing: openshell '${ver:-<unknown>}' is not the pinned 0.1.9" >&2; exit 2 ;; esac
 sum=$(sha256sum -- "$OS_BIN" 2>/dev/null | cut -d' ' -f1)
 [ "$sum" = 2db8e54f63feebe9f994efaf6004bbd45c55bc70ea455eda42fe82a0ea7c7e69 ] && echo "openshell binary: pinned linux-musl build" || echo "openshell binary: not the pinned linux-musl build (fine on another platform; version checked above)"
 
@@ -116,15 +119,38 @@ redact() { # replace every owner-typed value in stdin with a placeholder
   [ -z "${HNOC_SUBJECT:-}" ] || s=${s//"$HNOC_SUBJECT"/<sa-subject>}
   printf '%s\n' "$s" | sed -E "s/--subject +('[^']*'|[^ ]+)/--subject <sa-subject>/g" | sed -E 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<uuid>/g; s#https?://[^ "]+#<url>#g; s/eyJ[A-Za-z0-9_.-]+/<jwt>/g'
 }
-classify() { # first meaningful error class from a probe's stderr
-  local f=$1
-  if grep -q -E "scope '[^']+' required" "$f"; then echo "MISSING_SCOPE($(grep -o -E "scope '[^']+'" "$f" | head -n 1 | tr -d "'" | sed 's/scope //'))"
+# Error output policy (owner review of #56, item 1): the functions below return ONLY fixed words from these allowlists.
+# Nothing derived from an error message is ever printed, except a scope name that exactly matches the known list.
+KNOWN_SCOPES=" openid groups sandbox:read sandbox:write config:read config:write workspace:read workspace:write provider:read provider:write "
+classify() { # probe/whoami stderr -> OK-less class: MISSING_SCOPE(<known>|unlisted) MISSING_ROLE NOT_FOUND NOT_MEMBER UNAUTHENTICATED OTHER
+  local f=$1 sc
+  if grep -q -E "scope '[^']+' required" "$f"; then
+    sc=$(grep -o -E "scope '[^']+'" "$f" | head -n 1 | tr -d "'" | sed 's/^scope //')
+    case $KNOWN_SCOPES in *" $sc "*) echo "MISSING_SCOPE($sc)" ;; *) echo "MISSING_SCOPE(unlisted)" ;; esac
   elif grep -q -E "role '[^']+' required" "$f"; then echo MISSING_ROLE
   elif grep -q -E 'NotFound' "$f" && grep -q -F 'sandbox not found' "$f"; then echo NOT_FOUND
   elif grep -q -E 'PermissionDenied' "$f" && grep -q -F 'not a member of workspace' "$f"; then echo NOT_MEMBER
   elif grep -q -i -E 'unauthenticated|credentials are missing|invalid token|expired' "$f"; then echo UNAUTHENTICATED
   else echo OTHER; fi
 }
+setup_class() { # gateway add stderr -> AUTH_REJECTED SCOPE_REJECTED NETWORK TLS OTHER
+  local f=$1
+  if grep -q -i -E 'invalid_scope' "$f"; then echo SCOPE_REJECTED
+  elif grep -q -i -E 'invalid_client|invalid_grant|unauthorized_client|access_denied|authentication failed|\b(401|403)\b' "$f"; then echo AUTH_REJECTED
+  elif grep -q -i -E 'certificate|tls|ssl' "$f"; then echo TLS
+  elif grep -q -i -E 'connect|resolve|dns|timed out|timeout|unreachable|refused' "$f"; then echo NETWORK
+  else echo OTHER; fi
+}
+withheld() { echo "     (error text withheld by design; raw outputs stay only in the private temporary root, removed at exit)"; }
+# Successful-response fields are shape-checked too (independent review): only short plain words are printed, anything else
+# becomes "<withheld>". Used by the claims and whoami summaries (python, via SAFE_PY).
+SAFE_PY='import re
+def safe(v):
+    if isinstance(v, list): return [safe(x) for x in v][:16]
+    if v is None or isinstance(v, bool): return v
+    if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9 _:.-]{1,64}", v) and not v.startswith("eyJ"): return v
+    return "<withheld>"
+'
 
 # ---- SETUP (IdP only)
 echo
@@ -136,13 +162,13 @@ os 1 gateway add "$OC_ENDPOINT" --name "$GW" --oidc-issuer "$OC_ISSUER" --oidc-c
 HNOC_SECRET=; unset HNOC_SECRET
 T_GRANT=$(date +%s)
 echo "gateway add rc=$rc"
-if [ "$rc" != 0 ]; then echo "setup failed: $(head -n 3 "$HNOC_ROOT/add.err" | redact)"; exit 1; fi
+if [ "$rc" != 0 ]; then echo "setup failed: phase=SETUP rc=$rc class=$(setup_class "$HNOC_ROOT/add.err")"; withheld; exit 1; fi
 TOK=$HNOC_X/openshell/gateways/$GW/oidc_token.json
 if [ -f "$TOK" ]; then echo "token cache: present, mode $(stat -c %a -- "$TOK"), dir mode $(stat -c %a -- "${TOK%/*}")"
-else echo "token cache: ABSENT (gateway add exits 0 even when the grant fails): $(grep -m 1 -E 'Authentication failed|error' "$HNOC_ROOT/add.err" | redact)"; exit 1; fi
+else echo "token cache: ABSENT (gateway add exits 0 even when the grant fails): phase=SETUP rc=$rc class=$(setup_class "$HNOC_ROOT/add.err")"; withheld; exit 1; fi
 
 echo "-- token claims (names, shapes and match results only; O-11)"
-uv run --no-project --quiet python -I - "$TOK" "$OC_AUDIENCE" "$OC_CLIENT_ID" "$OC_ISSUER" "$OC_ROLES_CLAIM" "${OC_USER_ROLE:-OpenShell Users}" "${OC_ADMIN_ROLE:-OpenShell Admins}" <<'PY' || echo "claims: could not decode (uv/python unavailable or not a JWT)"
+uv run --no-project --quiet python -I - "$TOK" "$OC_AUDIENCE" "$OC_CLIENT_ID" "$OC_ISSUER" "$OC_ROLES_CLAIM" "${OC_USER_ROLE:-OpenShell Users}" "${OC_ADMIN_ROLE:-OpenShell Admins}" "$SAFE_PY" 2>"$HNOC_ROOT/claims.err" <<'PY' || echo "claims: could not decode (uv/python unavailable or not a JWT)"
 import base64, json, sys
 tok, aud_want, cid, iss_want, roles_path, user_role, admin_role = sys.argv[1:8]
 at = json.load(open(tok)).get("access_token", "")
@@ -151,16 +177,17 @@ aud = c.get("aud"); auds = aud if isinstance(aud, list) else [aud]
 r = c
 for k in roles_path.split("."):
     r = r.get(k) if isinstance(r, dict) else None
+exec(sys.argv[8])
 print(json.dumps({
     "aud_contains_gateway_audience": aud_want in auds,
     "azp_equals_client_id": c.get("azp") == cid,
     "iss_equals_issuer": c.get("iss") == iss_want,
     "lifetime_s": (c["exp"] - c["iat"]) if "exp" in c and "iat" in c else None,
-    "roles_at_claim_path": r,
+    "roles_at_claim_path": safe(r),
     "has_user_role": isinstance(r, list) and user_role in r,
     "has_admin_role": isinstance(r, list) and admin_role in r,
     "roles_exactly_user_role": r == [user_role],
-    "scope": c.get("scope"),
+    "scope": safe(c.get("scope")),
     "sub_present": bool(c.get("sub")),
     "sub_is_uuid": len(str(c.get("sub", ""))) == 36,
     "sub_shape": ("uuid" if len(str(c.get("sub", ""))) == 36 else "hex64" if len(str(c.get("sub", ""))) == 64 and all(ch in "0123456789abcdef" for ch in str(c.get("sub", ""))) else "other"),
@@ -175,11 +202,11 @@ os 0 -g "$GW" whoami --output json >"$HNOC_ROOT/who.json" 2>"$HNOC_ROOT/who.err"
 echo "whoami rc=$rc"
 if [ "$rc" = 0 ]; then
   HNOC_SUBJECT=$(uv run --no-project --quiet python -I -c 'import json,sys;print(json.load(open(sys.argv[1])).get("subject") or "")' "$HNOC_ROOT/who.json" 2>/dev/null)
-  uv run --no-project --quiet python -I -c 'import json,sys;w=json.load(open(sys.argv[1]));print(json.dumps({"subject":"<sa-subject>" if w.get("subject") else "<empty>","identity_provider":w.get("identity_provider"),"roles":w.get("roles"),"scopes":w.get("scopes"),"display_name_empty":not w.get("display_name")}))' "$HNOC_ROOT/who.json"
+  uv run --no-project --quiet python -I -c 'import json,sys;exec(sys.argv[2]);w=json.load(open(sys.argv[1]));print(json.dumps({"subject":"<sa-subject>" if w.get("subject") else "<empty>","identity_provider":safe(w.get("identity_provider")),"roles":safe(w.get("roles")),"scopes":safe(w.get("scopes")),"display_name_empty":not w.get("display_name")}))' "$HNOC_ROOT/who.json" "$SAFE_PY" 2>"$HNOC_ROOT/who.py.err" | redact || echo "whoami: output not decodable (class=OTHER)"
   if [ "${OC_SHOW_SUBJECT:-0}" = 1 ]; then # for your D-T8 audit filter (SECURITY-PREREQS section 5 step 1); goes to the terminal only
     printf 'LOCAL ONLY, DO NOT POST: subject=%s\n' "$HNOC_SUBJECT" >"$TTY_OUT"
   fi
-else echo "whoami class=$(classify "$HNOC_ROOT/who.err"): $(head -n 1 "$HNOC_ROOT/who.err" | redact)"; fi
+else echo "whoami failed: phase=READ-ONLY rc=$rc class=$(classify "$HNOC_ROOT/who.err")"; withheld; fi
 
 probe() { # probe <id> <expect ok|denied> <required-or-optional> args...
   local id=$1 want=$2 kind=$3 rc cls verdict; shift 3
@@ -191,11 +218,11 @@ probe() { # probe <id> <expect ok|denied> <required-or-optional> args...
   denied-get:NOT_FOUND) if [ "$RANDOM_X" = 1 ]; then verdict="INCONCLUSIVE: <X> is a random absent name; a member would also get NotFound"; else verdict="as expected (masked NotFound; valid only if <X> exists in <other> and R2 passed)"; fi ;;
   denied-*:OK) verdict="UNEXPECTED SUCCESS: the principal reached a workspace it must not (B1/B3 fail; D1 stays BLOCKED)" ;;
   *:MISSING_SCOPE*) verdict="INCONCLUSIVE: the token lacks the scope this RPC needs; says nothing about workspace isolation" ;;
-  ok:*) verdict="UNEXPECTED FAILURE (see the first error line)" ;;
+  ok:*) verdict="UNEXPECTED FAILURE (class shown; error text withheld)" ;;
   *) verdict="INCONCLUSIVE: not the exact denial this RPC gives a non-member" ;;
   esac
   printf '%-4s %-9s %-46s rc=%-3s %-28s %s\n' "$id" "$kind" "$(printf '%s ' "$@" | redact)" "$rc" "$cls" "$verdict"
-  [ "$cls" = OK ] || [ "$cls" = NOT_FOUND ] || [ "$cls" = NOT_MEMBER ] || echo "     first error line: $(grep -m 1 . "$HNOC_ROOT/$id.err" | redact)"
+  [ "$cls" = OK ] || [ "$cls" = NOT_FOUND ] || [ "$cls" = NOT_MEMBER ] || withheld
 }
 echo
 echo "-- READ-ONLY probes (O-7). Required probes use only sandbox:read and config:read."

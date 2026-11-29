@@ -3,6 +3,9 @@
 # Behaviour knobs (files in $OC_SIM): authonly (the other workspace is readable), noscope (sandbox:read missing),
 # rolehint (scratch probes get the insufficient-role denial carrying a --subject hint),
 # authfail (the grant fails: gateway add prints the error and still exits 0, as in v0.1.9 commands/gateway.rs).
+# Secret-bearing failures (owner review of #56 item 1): leak-add (gateway add fails, rc 1, stderr echoes the secret, a
+# Basic header and a JWT), leak-add0 (same text, rc 0 and no token), leak-who (whoami fails echoing the secret and a
+# bearer JWT), leak-probe (scratch probes fail with the secret, a JWT and an attacker-chosen 'scope' word).
 # Denials mirror v0.1.9: ListSandboxes non-member = PermissionDenied "not a member" + a --subject hint; GetSandbox = masked NotFound.
 [ "${1:-}" = --version ] && { echo "openshell 0.1.9"; exit 0; }
 OC_SIM=${OC_SIM:-$(dirname -- "$(dirname -- "$HOME")")}   # the owner script strips the env; HOME is <sim>/hn-owner-check.X/home
@@ -10,10 +13,14 @@ n=$(($(cat "$OC_SIM/n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$OC_SIM/n"
 printf '%s\n' "$*" >"$OC_SIM/argv.$n"
 env | sort >"$OC_SIM/env.$n"
 a="$*"
+J="e""yJhbGciOiJub25lIn0.e""yJzdWIiOiJ4In0.sig"   # JWT-shaped, built at runtime (keeps the repo hygiene scan meaningful)
 b64() { base64 -w0 | tr '+/' '-_' | tr -d '='; }
 case $a in
 "gateway add "*)
   [ -n "${OPENSHELL_OIDC_CLIENT_SECRET:-}" ] || { echo "no secret" >&2; exit 1; }
+  for k in leak-add leak-add0; do [ -e "$OC_SIM/$k" ] && {
+    printf 'Error: token request failed: 401 {"error":"invalid_client","error_description":"bad secret %s","authorization":"Basic %s","jwt":"%s"}\n' \
+      "$OPENSHELL_OIDC_CLIENT_SECRET" "$(printf 'svc:%s' "$OPENSHELL_OIDC_CLIENT_SECRET" | base64 -w0)" "$J" >&2; [ "$k" = leak-add ] && exit 1 || exit 0; }; done
   [ -e "$OC_SIM/authfail" ] && { echo "! Authentication failed: invalid_client: Invalid client credentials" >&2; exit 0; }
   d=$XDG_CONFIG_HOME/openshell/gateways/d4check; mkdir -p "$d"; chmod 700 "$d"
   if [ -e "$OC_SIM/groups" ]; then # Authentik-shaped: aud = client id (string), groups claim, hashed (64-hex) sub
@@ -22,10 +29,15 @@ case $a in
   fi
   h=$(printf '{"alg":"none"}' | b64); p=$(printf '{"aud":["aud-x"],"azp":"cid-x","iss":"https://idp.test/realms/r","iat":1000,"exp":1300,"realm_access":{"roles":["openshell-user"]},"scope":"sandbox:read sandbox:write config:read","sub":"svc-principal-abc"}' | b64)
   printf '{"access_token":"%s.%s.sig","issuer":"x","client_id":"cid-x","expires_at":1300,"client_credentials":true}\n' "$h" "$p" >"$d/oidc_token.json"; chmod 600 "$d/oidc_token.json"; exit 0 ;;
-*" whoami --output json") echo '{"subject":"svc-principal-abc","display_name":null,"roles":["openshell-user"],"scopes":[],"identity_provider":"oidc"}' ;;
+*" whoami --output json") [ -e "$OC_SIM/hostile-who" ] && { printf '{"subject":"svc-principal-abc","display_name":null,"roles":["OpenShell Users","%s","https://idp.test/x"],"scopes":[{"k":"S3cr3t-value-xyz"}],"identity_provider":"https://idp.test/realms/r"}\n' "$J"; exit 0; }
+  [ -e "$OC_SIM/leak-who" ] && { echo "Error: status: Unauthenticated, message: \"invalid token Bearer $J (client secret S3cr3t-value-xyz)\"" >&2; exit 1; }
+  echo '{"subject":"svc-principal-abc","display_name":null,"roles":["openshell-user"],"scopes":[],"identity_provider":"oidc"}' ;;
 *"workspace list"* | *"workspace member list"*) echo "Error: status: PermissionDenied, message: \"scope 'workspace:read' required\"" >&2; exit 1 ;;
-*"sandbox "*"--workspace scratch-ws"*) [ -e "$OC_SIM/rolehint" ] && { echo "Error: status: PermissionDenied, message: \"workspace role 'user' required in workspace 'scratch-ws'; ask a platform admin to run: openshell workspace member add --workspace 'scratch-ws' --subject 'svc-principal-abc' --role user\"" >&2; exit 1; }
+*"sandbox "*"--workspace scratch-ws"*) [ -e "$OC_SIM/leak-probe" ] && { echo "Error: status: PermissionDenied, message: \"scope 'S3cr3t-value-xyz' required; token $J\"" >&2; exit 1; }
+  [ -e "$OC_SIM/rolehint" ] && { echo "Error: status: PermissionDenied, message: \"workspace role 'user' required in workspace 'scratch-ws'; ask a platform admin to run: openshell workspace member add --workspace 'scratch-ws' --subject 'svc-principal-abc' --role user\"" >&2; exit 1; }
   [ -e "$OC_SIM/noscope" ] && { echo "Error: status: PermissionDenied, message: \"scope 'sandbox:read' required\"" >&2; exit 1; }; echo "NAME PHASE"; echo "sbx-1 Ready" ;;
+*"--workspace default"*) [ -e "$OC_SIM/leak-other" ] && { echo "Error: status: Internal, message: \"upstream said: secret=S3cr3t-value-xyz bearer $J\"" >&2; exit 1; }
+  ;;&
 *"sandbox list --workspace default"*) [ -e "$OC_SIM/authonly" ] && { echo "sbx-2 Ready"; exit 0; }
   echo "Error: status: PermissionDenied, message: \"not a member of workspace 'default'; ask a platform admin to run: openshell workspace member add --workspace 'default' --subject 'svc-principal-abc' --role user\"" >&2; exit 1 ;;
 *"sandbox get "*"--workspace default"*) [ -e "$OC_SIM/authonly" ] && { echo "sbx-2 Ready"; exit 0; }; echo "Error: status: NotFound, message: \"sandbox not found\" (https://gw.test:8080)" >&2; exit 1 ;;

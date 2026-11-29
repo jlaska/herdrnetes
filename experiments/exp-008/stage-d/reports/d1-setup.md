@@ -92,3 +92,88 @@ active in the terminal for the credential steps.
 | B7, B8 | PASS (accepted) | — |
 
 D1 is **not yet ready to request**. It becomes ready once steps 1-9 PASS, PR #56 is merged, and the D-5 image push decision is made.
+
+## 5. Owner checkpoint, continued (2026-11-29, later)
+
+Agent-generated. **Not approved.** The owner reported that homelab#1301 was merged and that the app password exists. The agent
+did not create, read or use the app password, and did not touch Authentik or GitOps.
+
+### 5.1 Authentik reconciliation (LIVE, read-only, non-secret fields only): PASS
+
+| Check | Result |
+|---|---|
+| homelab#1301 | MERGED 2026-11-29T20:08Z, merge commit `0dbadf86`. |
+| Argo CD `tallon-iv-authentik` | Synced, Healthy, last operation Succeeded. The synced revision is the current homelab `main` and comes after the merge. No BlueprintInstance is in a non-successful state. No sync was forced. |
+| Provider (the only one with `client_id=openshell-cli`) | grant_types `[authorization_code, refresh_token, client_credentials]`. client_type `public`. The bound application slug is still `openshell`. The gateway ConfigMap issuer path `/application/o/openshell/` and audience `openshell-cli` are unchanged. |
+| `herdrnetes-exp008d` | 1 user. type service_account, active, path `goauthentik.io/service-accounts`, no usable password, not superuser. Direct groups are exactly `[OpenShell Users]`, and its ancestor closure is the same. Roles 0. Not in `OpenShell Admins`, `Admins` or `authentik Admins`. |
+| OpenShell groups | Both have parents `[]`, children `[]`, roles 0 and is_superuser false. Users have 1 member (the service account). Admins have 1 member. |
+| App-password credential (metadata only) | 1 token, intent app_password, expiring, expires 2026-12-04. Instance-wide app_password count is 1 (0 before). The Token model has no creation timestamp, so "≤ 7 days" is consistent but not provable from the database. |
+| Provider-secret path residue | No `ak-Provider for OpenShell-client_credentials` user exists. |
+
+**Correction to §1 #11 and pre-d1-readiness §4:** the live provider shows `access_token_validity=hours=1`, not 24 h. The source of
+the earlier 24 h figure is unresolved. The issued token's `lifetime_s` from identity-check pass 1 is the deciding evidence.
+
+### 5.2 OpenShell inventory and workspace creation (LIVE)
+
+An existing, unexpired owner OIDC session (`OpenShell Admins`) was already cached. The agent did **not** refresh it or log in.
+With it, the agent ran the approved read-only inventory. Only `default` existed. `default` had 0 explicit members, 0 providers
+and 0 sandboxes. The agent then ran `openshell workspace create --name exp008d`, as approved in Phase A. It created no provider,
+no sandbox and no membership. Verified afterwards: `exp008d` is Active with 0 members, 0 providers and 0 sandboxes.
+
+**Client-binary note:** the `openshell` on PATH is now Homebrew **0.1.10**. `owner-identity-check.sh` correctly refuses anything
+other than 0.1.9. Run it with the pinned build, which is already on the workstation: `OPENSHELL_BIN=~/.cache/hxc/bin/openshell`
+(sha256 `2db8e54f…7e69`). The inventory and the workspace create above used 0.1.10.
+
+**Credential-storage note:** the owner keeps the app password in the GNOME keyring. Any process running as the owner's UID,
+including an agent, can query the keyring. "No agent active" therefore remains a procedural control and is not isolation, which
+is consistent with AGENTS.md. The agent did not query the keyring.
+
+### 5.3 Probe prerequisites (verified; probes not created)
+
+Both workspaces exist. `exp008d-probe-pos` is not present in `exp008d`, and `exp008d-probe-neg` is not present in `default`. The
+pinned `COUNTER_IMG` digest resolves in the registry and contains `/usr/bin/sleep`. The §3 step 7 commands carry no provider, no
+repository, no model, no credential and no forwarding.
+
+### 5.4 PR #56 owner-review corrections (offline)
+
+1. **Owner-check output safety.** On every failure path, `owner-identity-check.sh` now prints only a fixed category from an
+   allowlist (`AUTH_REJECTED`, `SCOPE_REJECTED`, `TLS`, `NETWORK`, `UNAUTHENTICATED`, `MISSING_SCOPE(<known>|unlisted)`,
+   `MISSING_ROLE`, `NOT_FOUND`, `NOT_MEMBER`, `OTHER`), together with the rc and the phase. No IdP or gateway text is printed.
+   Raw outputs stay in the 0700 temporary root, which is removed at exit. Successful-response fields (whoami
+   `identity_provider`, `roles`, `scopes`, and the `roles_at_claim_path` and `scope` claims) are shape-checked: anything that
+   is not a short plain word is printed as `<withheld>`. The version line is sanitised and must equal `openshell 0.1.9`. Python
+   errors are captured privately.
+2. **No silent orphan.** `create-state=attempted` is written before `sandbox create`. When the create returns 0, the script
+   immediately writes `admitted-unverified` and `created-sandbox-id=none`, before any `get`. Post-create verification now also
+   checks the name and run label. Cleanup deletes only through the unchanged `sbx_identity_guard`/`sbx_discover` guards. The
+   following cases are reported for owner inspection, with rc ≠ 0 and a residue record:
+   - an unverified or in-flight create that is later not found;
+   - a sandbox reported in another workspace;
+   - an ambiguous `get`;
+   - a sandbox that appears late during the wait.
+
+   Absence is re-confirmed on every rc=0 path.
+3. **Target-image dash run:** see VERSIONS.md §2. In H_B under dash and `bash --posix`: `PASS 231 / FAIL 0 / SKIP 0`.
+
+Offline results:
+- `tests/d1/run.sh`: `PASS 638 / FAIL 0 / SKIP 2`.
+- With `RUN_EXISTING=1` (stage-c and stage-c4): `PASS 639 / FAIL 0 / SKIP 1`. The remaining skip is kubeconform, which needs a
+  schema download.
+- `tests/hn-attach/run.sh` on the host: `PASS 128 / FAIL 0 / SKIP 1`.
+- `tests/image/run.sh` with `REBUILD_CHECK=1`: `PASS 71 / FAIL 0 / SKIP 3`. The three skips are stale scratch rebuild records.
+  Podman image ids remain r1 = r2.
+
+New fault-injection cases:
+- create ok + get fails, followed by cleanup with get still failing, cleanup after get recovers, and a repeat cleanup;
+- create ok + not found later;
+- create ok + get reports `default`;
+- get shows another run's label;
+- the run dies mid-create;
+- a sandbox appears late;
+- secret-bearing errors at login (rc 1 and rc 0), at whoami, in scratch probes and in other-workspace probes;
+- hostile whoami success fields and a nested roles claim.
+
+Image ids are unchanged, because no image input changed: H_A `a9832ade…`, H_B `e7a844ef…`, H_B2 `7f11b6d1…`.
+Independent Sonnet review: no blockers. Its three SHOULD-FIX findings were fixed: the final absence check, the `attempted`
+window, and the shape-checking of success fields. NITs fixed: withheld wording, the dangling verdict text, the version
+sanitisation, and the weak test (replaced).

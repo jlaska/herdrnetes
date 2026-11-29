@@ -58,7 +58,12 @@ Runtime shell check: in H_B, `/bin/sh` is dash 0.5.12-12 and coreutils is 9.7. R
 `DASH=/usr/bin/dash` gave `PASS 247 / FAIL 2` before the test fix. Both failures were the `sigign` scenario (dash and
 `bash --posix`). The cause is in the test harness: GNU `timeout` 9.7 resets an inherited `SIG_IGN` for SIGHUP. Observed in H_B,
 `trap '' HUP` gives `SigIgn …01` directly and `…00` under `timeout`; the host's coreutils 9.12 keeps it. The test now sets the
-ignore inside `timeout`. A re-run of the fixed suite under dash in H_B is pending (see the PR #56 notes).
+ignore inside `timeout`. Re-run on 2026-11-29 in H_B (image id `e7a844ef…`, unchanged because no image input changed after `8f891e7`):
+`podman run --rm --network=none --cap-drop=all --security-opt no-new-privileges --read-only --tmpfs /tmp -e DASH=/usr/bin/dash
+-v <stage-d>:/w:ro localhost/exp008d-herdr:hB-r1 /w/tests/hn-attach/run.sh --fast`, with no kubeconfig and no secrets mounted.
+Result: `PASS 231 / FAIL 0 / SKIP 0` across dash and `bash --posix`, including `sigign` in both shells. `--fast` leaves out the 18
+pty-signal checks (3 signals × 3 checks × 2 shells), because they need `uv`/python and the image deliberately has neither. They
+ran on the host instead (bash --posix: `PASS 128 / FAIL 0 / SKIP 1`; dash is not installed on the host).
 
 ## 3. Image content decisions (Containerfile versus EXP-002)
 

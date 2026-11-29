@@ -11,7 +11,8 @@ rep=$(cat "$SIM/ws-actual" 2>/dev/null || echo "$ws")
 if [ "$1" = sandbox ] && [ "$ws" != "$home" ]; then echo "$ws" >>"$SIM/cross-workspace"; echo "Error: status: NotFound, message: \"sandbox not found\"" >&2; exit 1; fi
 case "$1 $2" in
 "sandbox create") [ -e "$SIM/create-fail" ] && { echo "Error: transport closed" >&2; echo admitted >"$SIM/phase"; exit 1; }; echo Ready >"$SIM/phase"; exit 0 ;;
-"sandbox get") [ "$(cat "$SIM/phase" 2>/dev/null)" = absent ] && { echo "Error: not found: sandbox not found" >&2; exit 1; }
+"sandbox get") [ -e "$SIM/reappear" ] && [ "$(cat "$SIM/phase" 2>/dev/null)" = absent ] && { rm -f "$SIM/reappear"; echo Ready >"$SIM/phase"; echo "Error: not found: sandbox not found" >&2; exit 1; }   # late appearance
+  [ "$(cat "$SIM/phase" 2>/dev/null)" = absent ] && { echo "Error: not found: sandbox not found" >&2; exit 1; }
   [ -e "$SIM/get-fail" ] && { echo "Error: unavailable" >&2; exit 1; }
   if [ -e "$SIM/sbx-json" ]; then cat "$SIM/sbx-json"; else printf '{"id":"sid-1","name":"%s","workspace":"%s","labels":{"exp008.run":"%s","exp008.stage":"d1"},"phase":"Ready","exit_code":null,"main_process_started_at_ms":1000}\n' "$SIM_SBX" "$rep" "$SIM_RUN"; fi ;;
 "sandbox delete") [ -e "$SIM/delete-fail" ] && exit 1; echo absent >"$SIM/phase"; : >"$SIM/crs" ;;

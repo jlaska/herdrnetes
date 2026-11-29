@@ -674,12 +674,21 @@ cleanup_all() {
   disc=$(sbx_discover); log "cleanup: sandbox discovery: $disc"
   case $disc in
   present) O sandbox delete --workspace "$WS" "$SBX" >"$E/obs/cleanup-delete.out" 2>&1 || { log "cleanup: sandbox delete failed"; rc=1; } ;;
-  absent) log "cleanup: sandbox absent (nothing to delete)" ;;
+  absent)
+    local cs; cs=$(cat "$E/create-state" 2>/dev/null)
+    case $cs in
+    admitted-unverified | attempted) # create returned 0 but was never read back, or the run died while create was in flight
+      log "cleanup: create-state=$cs and $SBX is not found in $WS: owner inspection required (never verified)"
+      echo "sandbox $SBX create-state=$cs discovery=absent (never verified; check every workspace)" >>"$E/obs/residue-owner.txt"; rc=1 ;;
+    failed-rc=*) log "cleanup: sandbox absent after a create that returned an error ($cs); nothing to delete" ;;
+    *) log "cleanup: sandbox absent (nothing to delete)" ;;
+    esac ;;
   *) log "cleanup: sandbox NOT deleted ($disc): owner inspection required"; echo "sandbox $SBX discovery=$disc" >>"$E/obs/residue-owner.txt"; rc=1 ;;
   esac
   if [ "$rc" = 0 ] && ! dry; then
     local i=0; while [ "$i" -lt 30 ]; do [ "$(sbx_discover)" = absent ] && break; i=$((i + 1)); sleep "${POLL_S:-4}"; done
-    [ "$(sbx_discover)" = absent ] || { log "cleanup: sandbox still present after wait"; rc=1; }
+    if [ "$(sbx_discover)" = absent ]; then [ "$disc" != present ] || echo deleted >"$E/create-state"   # final check on every rc=0 path
+    else log "cleanup: sandbox present or not confirmed absent after wait"; rc=1; fi
   fi
   # run namespace: only when this run applied it (done-apply is written BEFORE the apply, so a partial apply is covered)
   if [ -e "$E/done-apply" ]; then

@@ -257,6 +257,30 @@ hasnt "5d namespace not deleted while the sandbox may remain" "delete namespace"
 newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; runstep create >/dev/null; touch "$SIM/get-fail"; : >"$SIM/openshell-calls"
 r=$(runstep cleanup); hasnt "5e ambiguous discovery: no delete attempted" "sandbox delete" "$(cat "$SIM/openshell-calls")"
 has "5e owner residue recorded" "discovery=ambiguous" "$(cat "$HXD/run/1128-1200/e/obs/residue-owner.txt")"
+# 5g: create succeeds, then post-create verification fails (owner review of #56 item 2). No silent orphan, no loosened guard.
+upto() { runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; }
+newsim; upto; touch "$SIM/get-fail"; r=$(runstep create); chk "5g create ok + get fails: STOP (exit 3)" 3 "$r"
+chk "5g creation persisted before the get: created-sandbox-id=none" none "$(cat "$HXD/run/1128-1200/e/created-sandbox-id" 2>/dev/null)"; chk "5g create-state=admitted-unverified" admitted-unverified "$(cat "$HXD/run/1128-1200/e/create-state" 2>/dev/null)"
+has "5g STOP names the unverified create" "create-state=admitted-unverified" "$(cat "$HXD/run/1128-1200/e/STOPPED")"
+: >"$SIM/openshell-calls"; r=$(runstep cleanup); [ "$r" != 0 ] && ok "5g cleanup (get still failing) reports incomplete (rc=$r)" || bad "5g cleanup returned 0 with an unverified create"
+hasnt "5g ...and attempts no delete (ambiguous)" "sandbox delete" "$(cat "$SIM/openshell-calls")"; has "5g ...owner residue recorded" "discovery=ambiguous" "$(cat "$HXD/run/1128-1200/e/obs/residue-owner.txt")"
+rm -f "$SIM/get-fail"; : >"$SIM/openshell-calls"; r=$(runstep cleanup); chk "5g cleanup after get recovers: rc 0" 0 "$r"
+has "5g ...deletes through the unchanged guard (name+run label+workspace, id unknown)" "sandbox delete --workspace exp008d exp008d-1128-1200" "$(cat "$SIM/openshell-calls")"; chk "5g ...create-state=deleted" deleted "$(cat "$HXD/run/1128-1200/e/create-state")"
+r=$(runstep cleanup); chk "5g a repeated cleanup after the confirmed delete is clean" 0 "$r"
+newsim; upto; touch "$SIM/get-fail"; runstep create >/dev/null; echo absent >"$SIM/phase"; : >"$SIM/crs"; : >"$SIM/openshell-calls"; r=$(runstep cleanup)
+[ "$r" != 0 ] && ok "5g' unverified create later not found: cleanup is NOT clean (rc=$r)" || bad "5g' unverified create reported as absent"
+has "5g' ...owner inspection recorded" "create-state=admitted-unverified discovery=absent" "$(cat "$HXD/run/1128-1200/e/obs/residue-owner.txt")"; hasnt "5g' ...no delete" "sandbox delete" "$(cat "$SIM/openshell-calls")"
+newsim; upto; echo default >"$SIM/ws-actual"; r=$(runstep create); chk "5h' create ok + get reports another workspace: STOP" 3 "$r"; chk "5h' creation persisted (none)" none "$(cat "$HXD/run/1128-1200/e/created-sandbox-id")"; chk "5h' create-state=admitted-unverified" admitted-unverified "$(cat "$HXD/run/1128-1200/e/create-state")"
+: >"$SIM/openshell-calls"; r=$(runstep cleanup); [ "$r" != 0 ] && ok "5h' cleanup after wrong-workspace get is NOT clean (rc=$r)" || bad "5h' cleanup returned 0"
+hasnt "5h' ...never deletes across workspaces" "sandbox delete" "$(cat "$SIM/openshell-calls")"; has "5h' ...mismatch recorded for the owner" "discovery=mismatch" "$(cat "$HXD/run/1128-1200/e/obs/residue-owner.txt")"
+chk "5h' ...no call reached another workspace" absent "$([ -e "$SIM/cross-workspace" ] && echo present || echo absent)"
+newsim; upto; runstep create >/dev/null; echo attempted >"$HXD/run/1128-1200/e/create-state"; rm -f "$HXD/run/1128-1200/e/created-sandbox-id"; echo absent >"$SIM/phase"; : >"$SIM/crs"; r=$(runstep cleanup)
+[ "$r" != 0 ] && ok "5g'' run died while create was in flight (state attempted), sandbox not found: NOT clean (rc=$r)" || bad "5g'' attempted+absent reported clean"; has "5g'' ...owner inspection recorded" "create-state=attempted discovery=absent" "$(cat "$HXD/run/1128-1200/e/obs/residue-owner.txt")"
+newsim; upto; runstep create >/dev/null; echo absent >"$SIM/phase"; : >"$SIM/crs"; echo verified >"$HXD/run/1128-1200/e/create-state"; touch "$SIM/reappear"; r=$(runstep cleanup)
+[ "$r" != 0 ] && ok "5k first discovery absent but the sandbox appears during the wait: NOT clean (rc=$r)" || bad "5k late-appearing sandbox reported clean"
+newsim; upto; printf '{"id":"sid-1","name":"exp008d-1128-1200","workspace":"exp008d","labels":{"exp008.run":"9999-9999"}}' >"$SIM/sbx-json"; r=$(runstep create); chk "5i create ok + get shows another run's label: STOP" 3 "$r"
+: >"$SIM/openshell-calls"; r=$(runstep cleanup); hasnt "5i ...cleanup does not delete it" "sandbox delete" "$(cat "$SIM/openshell-calls")"; has "5i ...label mismatch for the owner" "discovery=mismatch" "$(cat "$HXD/run/1128-1200/e/obs/residue-owner.txt")"
+newsim; upto; runstep create >/dev/null; chk "5j normal create: create-state=verified" verified "$(cat "$HXD/run/1128-1200/e/create-state")"; chk "5j ...recorded id is the gateway's" sid-1 "$(cat "$HXD/run/1128-1200/e/created-sandbox-id")"
 # 5f: cleanup is repeatable after a STOP and never touches another namespace
 newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; r=$(runstep cleanup); r2=$(runstep cleanup)
 hasnt "5f every kubectl call in cleanup names only the run namespace, openshell or cluster-scoped reads" "herdrnetes-exp " "$(cat "$SIM/kubectl-calls")"
@@ -636,7 +660,7 @@ has "owner script defaults: scopes include groups (Authentik emits the claim onl
 has "R1 scratch list as expected" "R1   required" "$o"; has "R3: PermissionDenied not-a-member is the expected list denial" "as expected (PermissionDenied: not a member" "$o"; has "R4: masked NotFound for an existing <X>" "as expected (masked NotFound" "$o"
 has "owner is shown what receives the secret (terminal only), then asked to confirm" "About to send the principal's secret" "$(cat "$O1/tty.out")"
 hasnt "...and that confirmation is not in the postable output" "About to send" "$o"
-O10=$SC/oc10; mkdir -p "$O10"; touch "$O10/rolehint"; o=$(oc "$O10"); has "a printed denial line has its --subject hint redacted" "--subject <sa-subject>" "$o"; hasnt "...no subject in that output" "svc-principal" "$o"; has "...and the insufficient role is INCONCLUSIVE/UNEXPECTED, not as expected" "MISSING_ROLE" "$o"
+O10=$SC/oc10; mkdir -p "$O10"; touch "$O10/rolehint"; o=$(oc "$O10"); has "a denial's error text is withheld (fixed category only)" "error text withheld by design" "$o"; hasnt "...no --subject hint text at all" "member add" "$o"; hasnt "...no subject in that output" "svc-principal" "$o"; has "...and the insufficient role is INCONCLUSIVE/UNEXPECTED, not as expected" "MISSING_ROLE" "$o"
 has "W1 workspace list without workspace:read is INCONCLUSIVE, not an isolation result" "INCONCLUSIVE: the token lacks the scope" "$o"
 has "cleanup reported" "cleanup: temporary HOME/XDG (registration + token cache) removed" "$o"
 chk "temporary root removed" 0 "$(find "$O1" -maxdepth 1 -name 'hn-owner-check.*' | wc -l)"
@@ -645,8 +669,20 @@ O3=$SC/oc3; mkdir -p "$O3"; touch "$O3/noscope"; o=$(oc "$O3"); has "missing san
 O5=$SC/oc5; o=$(oc "$O5" OC_OTHER_SANDBOX=); has "R4 with a random absent sandbox name is INCONCLUSIVE (a member would also get NotFound)" "INCONCLUSIVE: <X> is a random absent name" "$o"
 O6=$SC/oc6; o=$(oc "$O6" OC_ISSUER=http://idp.test/realms/r); chk "a non-https issuer is refused before the secret prompt" 2 "$?"; chk "...and openshell is never called" 0 "$(cat "$O6/n" 2>/dev/null || echo 0)"
 O7=$SC/oc7; mkdir -p "$O7"; o=$(printf 'no\nS3cr3t-value-xyz\n' | env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" KUBECONFIG=/dev/null TMPDIR="$O7" OC_TEST=1 OPENSHELL_BIN="$T/stubs/openshell-owner" OC_ENDPOINT=https://gw.test:8080 OC_ISSUER=https://idp.test/r OC_CLIENT_ID=c OC_AUDIENCE=a OC_SCOPES=s OC_SCRATCH_WS=w1 OC_SCRATCH_SANDBOX= OC_OTHER_WS=default OC_OTHER_SANDBOX=x OC_ROLES_CLAIM=r OC_WORKSPACE_PROBES=no "$OCS" 2>&1); chk "no typed 'yes' -> nothing done (exit 2)" 2 "$?"; chk "...and openshell is never called" 0 "$(cat "$O7/n" 2>/dev/null || echo 0)"
-O8=$SC/oc8; mkdir -p "$O8"; touch "$O8/authfail"; o=$(oc "$O8"); chk "a failed grant (gateway add rc 0, no token) exits 1" 1 "$?"; has "...and shows the redacted reason" "Authentication failed: invalid_client" "$o"; hasnt "...without the secret" "S3cr3t" "$o"
+O8=$SC/oc8; mkdir -p "$O8"; touch "$O8/authfail"; o=$(oc "$O8"); chk "a failed grant (gateway add rc 0, no token) exits 1" 1 "$?"; has "...and shows only the fixed category" "phase=SETUP rc=0 class=AUTH_REJECTED" "$o"; hasnt "...never the IdP's text" "invalid_client" "$o"; hasnt "...without the secret" "S3cr3t" "$o"
 O9=$SC/oc9; o=$(oc "$O9" HNOC_SECRET=leak SECRET=leak2); chk "pre-set HNOC_SECRET/SECRET in the caller env do not break the run" 0 "$?"; chk "...and are not passed to openshell" 0 "$(cat "$O9"/env.* | grep -c -E '^(HNOC_SECRET|SECRET)=')"
+echo "-- secret-bearing failure text never reaches the postable output (owner review of #56 item 1)"
+leakfree() { # leakfree <label> <output>: no secret, Basic credential, JWT, raw IdP/gateway text
+  local b; b=$(printf 'svc:%s' S3cr3t-value-xyz | base64 -w0)
+  hasnt "$1: no secret" "S3cr3t" "$2"; hasnt "$1: no Basic credential" "$b" "$2"; hasnt "$1: no JWT" "eyJ" "$2"; hasnt "$1: no <jwt> placeholder either (text not echoed at all)" "<jwt>" "$2"
+  hasnt "$1: no raw error text" "error_description" "$2"; hasnt "$1: no raw gateway text" "status: " "$2"; }
+O13=$SC/oc13; mkdir -p "$O13"; touch "$O13/leak-add"; o=$(oc "$O13"); chk "login failure (rc 1) exits 1" 1 "$?"; has "...category, rc and phase only" "setup failed: phase=SETUP rc=1 class=AUTH_REJECTED" "$o"; leakfree "login rc1" "$o"; chk "...temporary root (raw stderr) removed" 0 "$(find "$O13" -maxdepth 1 -name 'hn-owner-check.*' | wc -l)"
+O14=$SC/oc14; mkdir -p "$O14"; touch "$O14/leak-add0"; o=$(oc "$O14"); chk "login failure (rc 0, no token) exits 1" 1 "$?"; has "...category only" "token cache: ABSENT (gateway add exits 0 even when the grant fails): phase=SETUP rc=0 class=AUTH_REJECTED" "$o"; leakfree "login rc0" "$o"
+O15=$SC/oc15; mkdir -p "$O15"; touch "$O15/leak-who"; o=$(oc "$O15"); has "whoami failure: category only" "whoami failed: phase=READ-ONLY rc=1 class=UNAUTHENTICATED" "$o"; leakfree "whoami" "$o"
+O16=$SC/oc16; mkdir -p "$O16"; touch "$O16/leak-probe"; o=$(oc "$O16"); has "probe failure: an unknown scope word is not echoed" "MISSING_SCOPE(unlisted)" "$o"; leakfree "probe" "$o"; hasnt "...and no probe line is 'as expected' for R1" "R1   required  sandbox list --workspace <scratch>  rc=1   OK" "$o"
+O17=$SC/oc17; mkdir -p "$O17"; touch "$O17/leak-other"; o=$(oc "$O17"); leakfree "R3/R4/W2 other-workspace failures" "$o"; has "...R3 is INCONCLUSIVE, never 'as expected'" "R3   required" "$o"; hasnt "...no other-workspace probe counted as the expected denial" "as expected (PermissionDenied" "$o"
+O18=$SC/oc18; mkdir -p "$O18"; touch "$O18/hostile-who"; o=$(oc "$O18"); leakfree "whoami hostile success fields" "$o"; hasnt "...no issuer URL from identity_provider" "idp.test" "$o"; has "...hostile fields withheld" "<withheld>" "$o"; has "...plain role kept" "OpenShell Users" "$o"
+O19=$SC/oc19; mkdir -p "$O19"; echo '["OpenShell Users", {"nested": "S3cr3t-value-xyz"}]' >"$O19/groups"; o=$(oc "$O19" OC_ROLES_CLAIM=groups OC_CLIENT_ID=aud-x); leakfree "claims with a nested roles value" "$o"; has "...nested value withheld" '"roles_at_claim_path": ["OpenShell Users", "<withheld>"]' "$o"
 O4=$SC/oc4; o=$(oc "$O4" OC_WORKSPACE_PROBES=no); has "optional probes are skipped by default" "W1/W2 optional workspace:read probes: NOT RUN" "$o"; chk "...6 calls without them" 6 "$(cat "$O4/n")"
 
 echo "-- hygiene: no secrets, tokens, internal hostnames, or untracked placeholders"
