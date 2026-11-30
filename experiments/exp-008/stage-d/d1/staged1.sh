@@ -49,6 +49,8 @@ export STEP
 
 # ---- parameters (no internal names in the repository: the owner supplies them in $HX/site-d1.env)
 [ ! -r "$HX/site-d1.env" ] || . "$HX/site-d1.env"
+# the site file must not move the run to another workspace after d1_init validated D1_WORKSPACE
+[ "${D1_WORKSPACE:-}" = "$WS" ] && ws_ok "$WS" || { echo "refusing: D1_WORKSPACE changed or unset after init ('${D1_WORKSPACE:-<unset>}' vs '$WS')" >&2; exit 2; }
 # live mode never runs on the placeholder defaults below: every site parameter must be set explicitly (site-d1.env or the environment)
 if [ "$D1_MODE" = live ]; then
   for v in GATEWAY_SVC_DNS GATEWAY_NS GATEWAY_POD_LABEL_KEY GATEWAY_POD_LABEL_VALUE CRED_SECRET PROBE_HOST LIVE_HERDR_NS STORAGE_CLASS; do
@@ -250,6 +252,9 @@ step_herdr() { # the StatefulSet: needs the owner's Secret (checked by NAME only
   # Credential-file preflight (runAsUser 1000, fsGroup 1000, Secret defaultMode from the template): metadata only, never content.
   KXH credperm >"$E/obs/cred-preflight.txt" 2>&1
   if ! dry; then local why; why=$(cred_preflight_ok "$E/obs/cred-preflight.txt" 1000 1000) || stop "credential file preflight failed: $why"; echo "$why" >>"$E/obs/cred-preflight.txt"; fi
+  # Herdr-side workspace selection (independent of the operator-side --workspace): booleans only, never file content.
+  KXH credws >"$E/obs/cred-workspace.txt" 2>&1
+  if ! dry; then local wwhy; wwhy=$(credws_ok "$E/obs/cred-workspace.txt") || stop "Herdr workspace preflight failed: $wwhy"; echo "$wwhy" >>"$E/obs/cred-workspace.txt"; fi
   KXH hnlog >/dev/null 2>&1
   client_start
   log "herdr done"
@@ -257,12 +262,24 @@ step_herdr() { # the StatefulSet: needs the owner's Secret (checked by NAME only
 step_create() {
   once create
   build_create || stop "create argv failed the per-element byte preflight"
-  O sandbox create --name "$SBX" "${CREATE_OPTS[@]}" -- "${LAUNCH_ARGV[@]}" >"$E/obs/create.out" 2>"$E/obs/create.err" </dev/null || { echo none >"$E/created-sandbox-id"; stop "sandbox create failed rc=$? (cleanup will discover before deleting)"; }
+  # re-check the Herdr-side workspace immediately before the one mutation (the Secret may have changed since the herdr step)
+  KXH credws >"$E/obs/cred-workspace-create.txt" 2>&1
+  if ! dry; then local cwhy; cwhy=$(credws_ok "$E/obs/cred-workspace-create.txt") || stop "Herdr workspace re-check before create failed: $cwhy"; echo "$cwhy" >>"$E/obs/cred-workspace-create.txt"; fi
+  # Creation evidence is persisted at the earliest trustworthy point (owner review of #56 item 2): create-state=attempted
+  # BEFORE the mutation, and admitted-unverified + created-sandbox-id=none the moment create returns 0, before any get.
+  # A STOP in the verification below therefore never leaves an untracked successful create: cleanup deletes only through
+  # the unchanged guard (run-unique name AND run label AND workspace), and a never-verified create that is later not found
+  # (or found in another workspace) is reported for owner inspection, never as "absent".
+  echo attempted >"$E/create-state"
+  O sandbox create --workspace "$WS" --name "$SBX" "${CREATE_OPTS[@]}" -- "${LAUNCH_ARGV[@]}" >"$E/obs/create.out" 2>"$E/obs/create.err" </dev/null || { local crc=$?; echo none >"$E/created-sandbox-id"; echo "failed-rc=$crc" >"$E/create-state"; stop "sandbox create failed rc=$crc (cleanup will discover before deleting)"; }
+  echo none >"$E/created-sandbox-id"; echo admitted-unverified >"$E/create-state"
   if dry; then echo sid-dry >"$E/created-sandbox-id"; echo sid-dry >"$E/sbx_id"; echo wpod-dry >"$E/wpod"; echo main >"$E/wctr"; echo wuid-dry >"$E/wuid"; fi
   if ! dry; then
-    sbx_json "$E/obs/create-sbx.json" || stop "sandbox get failed after create"
-    local id; id=$(jq -r '.id // empty' "$E/obs/create-sbx.json"); nz "$id" || stop "no sandbox id"
-    echo "$id" >"$E/created-sandbox-id"; echo "$id" >"$E/sbx_id"
+    sbx_json "$E/obs/create-sbx.json" || stop "sandbox get failed after a successful create (create-state=admitted-unverified; run the cleanup step, which decides by name+label+workspace or asks for owner inspection)"
+    sbx_ws_ok "$E/obs/create-sbx.json" || stop "created sandbox is not reported in workspace $WS (got '$(sbx_field "$E/obs/create-sbx.json" '.workspace // empty')'; create-state=admitted-unverified; owner inspection required)"
+    local id; id=$(jq -r '.id // empty' "$E/obs/create-sbx.json"); nz "$id" || stop "no sandbox id (create-state=admitted-unverified)"
+    [ "$(sbx_field "$E/obs/create-sbx.json" '.name // empty')" = "$SBX" ] && [ "$(sbx_field "$E/obs/create-sbx.json" '.labels["exp008.run"] // empty')" = "$RUN" ] || stop "created sandbox name/run label do not match this run (create-state=admitted-unverified; owner inspection required)"
+    echo "$id" >"$E/created-sandbox-id"; echo "$id" >"$E/sbx_id"; echo verified >"$E/create-state"
     K -n "$GW_NS" get pods -l "openshell.ai/boundary-pair=$id,openshell.ai/boundary-role=workload" -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid} {.spec.containers[0].name}{"\n"}{end}' >"$E/obs/wpods.txt"
     [ "$(grep -c . "$E/obs/wpods.txt")" = 1 ] || stop "expected exactly one workload pod: $(tr '\n' ' ' <"$E/obs/wpods.txt")"
     read -r a b c <"$E/obs/wpods.txt"; echo "$a" >"$E/wpod"; echo "$b" >"$E/wuid"; echo "$c" >"$E/wctr"

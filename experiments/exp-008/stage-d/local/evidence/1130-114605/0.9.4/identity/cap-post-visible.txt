@@ -1,0 +1,16 @@
+hn-attach exp008d-p2 1000
+bash-5.3$ hn-attach exp008d-p2 1000
+hn-attach: event=start sandbox=exp008d-p2 ppid=809824 tty=/dev/pts/12 pane=w1:p1 sigign=00000
+00000000004 pid=809826 ts=1796057468830
+hn-attach: event=baseline sandbox=exp008d-p2 started_time=2000 expected=1000 phase=Ready pid=
+809826 ts=1796057468878
+hn-attach: event=register sandbox=exp008d-p2 seq=1796057468882 rc=0 try=1 pid=809826 ts=17960
+57468892
+hn-attach: WARNING NEW MAIN PROCESS: exp008d-p2 main process is not the one this pane attache
+d to (baseline 1000, now 2000). Not reconnecting.
+hn-attach: event=classify sandbox=exp008d-p2 result=identity_changed phase=Ready baseline=100
+0 now=2000 pid=809826 ts=1796057468897
+hn-attach: event=release sandbox=exp008d-p2 seq=1796057468902 rc=0 pid=809826 ts=179605746891
+2
+hn-attach: event=done sandbox=exp008d-p2 rc=11 pid=809826 ts=1796057468917
+bash-5.3$

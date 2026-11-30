@@ -1,0 +1,12 @@
+hn-attach exp008d-p2 1000
+bash-5.3$ hn-attach exp008d-p2 1000
+hn-attach: event=start sandbox=exp008d-p2 ppid=811110 tty=/dev/pts/12 pane=w1:p1 sigign=00000
+00000000004 pid=811119 ts=1796057498475
+hn-attach: event=baseline sandbox=exp008d-p2 started_time=1000 expected=1000 phase=Ready pid=
+811119 ts=1796057498529
+hn-attach: event=register sandbox=exp008d-p2 seq=1796057498535 rc=0 try=1 pid=811119 ts=17960
+57498546
+hn-attach: a 'read-only' notice right after a restore is expected; your next keystroke retrie
+s input (OpenShell#4445).
+hn-attach: event=connect sandbox=exp008d-p2 n=1 pid=811119 ts=1796057498595
+STUB-BANNER connect#2 pid=811188

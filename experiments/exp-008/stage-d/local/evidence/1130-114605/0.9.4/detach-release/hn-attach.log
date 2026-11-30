@@ -1,0 +1,8 @@
+hn-attach: event=start sandbox=exp008d-p2 ppid=808346 tty=/dev/pts/11 pane=w1:p1 sigign=0000000000000004 pid=808370 ts=1796057409684
+hn-attach: event=baseline sandbox=exp008d-p2 started_time=1000 expected=none phase=Ready pid=808370 ts=1796057409700
+hn-attach: event=register sandbox=exp008d-p2 seq=1796057409702 rc=0 try=1 pid=808370 ts=1796057409705
+hn-attach: event=connect sandbox=exp008d-p2 n=1 pid=808370 ts=1796057409720
+hn-attach: event=exit sandbox=exp008d-p2 rc=0 dur_s=8 pid=808370 ts=1796057417304
+hn-attach: event=classify sandbox=exp008d-p2 result=detach phase=Ready pid=808370 ts=1796057417321
+hn-attach: event=release sandbox=exp008d-p2 seq=1796057417323 rc=0 pid=808370 ts=1796057417326
+hn-attach: event=done sandbox=exp008d-p2 rc=0 pid=808370 ts=1796057417328

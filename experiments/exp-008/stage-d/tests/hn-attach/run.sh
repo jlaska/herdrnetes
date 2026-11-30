@@ -29,7 +29,7 @@ setup() { # setup <scenario>; creates sandboxed dirs, default env, default scrip
   export SIM=$T/sim OPENSHELL_BIN=$STUBS/openshell HERDR_BIN=$STUBS/herdr HERDR_PANE_ID=w1:p1
   export HN_ATTACH_CRED_FILE=$T/cred HN_ATTACH_STATE_DIR=$T/state HN_ATTACH_RETRY_TOTAL_S=3 HN_ATTACH_POLL_S=0 HN_ATTACH_POLL_INTERVAL_S=1
   export HN_ATTACH_SSH_CONFIG=$T/ssh_config; : >"$T/ssh_config"
-  printf 'OPENSHELL_OIDC_CLIENT_SECRET=%s\nOPENSHELL_GATEWAY=gw-test\nOPENSHELL_WORKSPACE=scratch\nOPENSHELL_GATEWAY_INSECURE=1\nPATH=/evil\nEVIL=1\nOPENSHELL_SYSTEM_GATEWAY_DIR=/ro/gw\n' "$SECRET" >"$T/cred"
+  printf 'OPENSHELL_OIDC_CLIENT_SECRET=%s\nOPENSHELL_GATEWAY=gw-test\nOPENSHELL_WORKSPACE=exp008d\nOPENSHELL_GATEWAY_INSECURE=1\nPATH=/evil\nEVIL=1\nOPENSHELL_SYSTEM_GATEWAY_DIR=/ro/gw\n' "$SECRET" >"$T/cred"
   echo "1000 Ready null" >"$SIM/state-now"; unset OPENSHELL_GATEWAY_INSECURE
   : >"$SIM/herdr-calls"
 }
@@ -109,14 +109,14 @@ scenarios() {
   done
   runha; chk "no args: exit 2" '[ $RC -eq 2 ]'; runha $S $S; chk "two args: exit 2" '[ $RC -eq 2 ]'
   setup names-ok; modes "rc 0"; runha "exp008d-$(printf 'a%.0s' $(seq 1 40))"; chk "40-char name accepted" '[ $RC -eq 0 ]'
-  setup names-dashlead; modes "rc 0"; runha exp008d--x-; chk "dash inside name accepted and passed after --" '[ $RC -eq 0 ] && grep -q "^sandbox get -o json -- exp008d--x-\$" "$SIM/os-calls" && grep -q "^sandbox connect -- exp008d--x-\$" "$SIM/os-calls"'
+  setup names-dashlead; modes "rc 0"; runha exp008d--x-; chk "dash inside name accepted and passed after --" '[ $RC -eq 0 ] && grep -q "^sandbox get --workspace exp008d -o json -- exp008d--x-\$" "$SIM/os-calls" && grep -q "^sandbox connect --workspace exp008d -- exp008d--x-\$" "$SIM/os-calls"'
 
   setup creds; modes "rc 0"; mkdir "$T/callerhome"; echo keep >"$T/callerhome/sentinel"
   export OPENSHELL_GATEWAY_INSECURE=1 SSH_AUTH_SOCK=/ambient/agent OPENSHELL_GATEWAY_ENDPOINT=https://ambient.invalid OPENSHELL_TLS_CA=/x OPENSHELL_SSH_LOG_LEVEL=DEBUG; oldhome=$HOME; export HOME=$T/callerhome; runha $S; export HOME=$oldhome
   unset OPENSHELL_GATEWAY_INSECURE SSH_AUTH_SOCK OPENSHELL_GATEWAY_ENDPOINT OPENSHELL_TLS_CA OPENSHELL_SSH_LOG_LEVEL
   chk "creds: secret reaches the openshell child env" 'grep -qx "OPENSHELL_OIDC_CLIENT_SECRET=$SECRET" "$SIM/child-env"'
   chk "creds: secret absent from argv records, herdr calls, stdout, stderr, log, state dir" '! grep -rq -- "$SECRET" "$SIM/os-calls" "$SIM/herdr-calls" "$T/out" "$T/err" "$T/state"'
-  chk "creds: only allowlisted names exported (gateway, workspace, sysdir yes; PATH=/evil, EVIL, INSECURE, ENDPOINT no)" 'grep -qx "OPENSHELL_GATEWAY=gw-test" "$SIM/child-env" && grep -qx "OPENSHELL_WORKSPACE=scratch" "$SIM/child-env" && grep -qx "OPENSHELL_SYSTEM_GATEWAY_DIR=/ro/gw" "$SIM/child-env" && ! grep -q "^EVIL=\|^PATH=/evil\|^OPENSHELL_GATEWAY_INSECURE\|^OPENSHELL_GATEWAY_ENDPOINT" "$SIM/child-env"'
+  chk "creds: only allowlisted names exported (gateway, workspace, sysdir yes; PATH=/evil, EVIL, INSECURE, ENDPOINT no)" 'grep -qx "OPENSHELL_GATEWAY=gw-test" "$SIM/child-env" && grep -qx "OPENSHELL_WORKSPACE=exp008d" "$SIM/child-env" && grep -qx "OPENSHELL_SYSTEM_GATEWAY_DIR=/ro/gw" "$SIM/child-env" && ! grep -q "^EVIL=\|^PATH=/evil\|^OPENSHELL_GATEWAY_INSECURE\|^OPENSHELL_GATEWAY_ENDPOINT" "$SIM/child-env"'
   chk "creds: child HOME and XDG_CONFIG_HOME both under state dir (tmpfs)" 'grep -qx "HOME=$T/state/home" "$SIM/child-env" && grep -qx "XDG_CONFIG_HOME=$T/state/xdg" "$SIM/child-env"'
   chk "creds: ambient SSH_AUTH_SOCK not passed to child" '! grep -q "^SSH_AUTH_SOCK=" "$SIM/child-env"'
   chk "creds: ssh shim first in child PATH, ssh config path passed" 'grep -q "^PATH=$T/state/bin:" "$SIM/child-env" && grep -qx "HN_ATTACH_SSH_CONFIG=$T/ssh_config" "$SIM/child-env"'
@@ -124,7 +124,7 @@ scenarios() {
   chk "creds: login ran once and is skipped once a token exists (calls=1 across get/guard/connect/polls)" '[ "$(wc -l <"$SIM/login-calls")" = 1 ]'
   chk "creds: ambient OPENSHELL_TLS_CA / OPENSHELL_SSH_LOG_LEVEL scrubbed from the child" '! grep -q "^OPENSHELL_TLS_CA=\|^OPENSHELL_SSH_LOG_LEVEL=" "$SIM/child-env"'
   chk "creds: caller HOME untouched (listing unchanged, sentinel intact)" '[ "$(ls -A "$T/callerhome")" = "sentinel" ] && [ "$(cat "$T/callerhome/sentinel")" = keep ]'
-  chk "calls: only get / connect / gateway login (never ssh-config, create, delete, exec, forward ...)" '! grep -qv "^sandbox get -o json -- exp008d-\|^sandbox connect -- exp008d-\|^gateway login -- gw-test\$" "$SIM/os-calls" && ! grep -q "ssh-config" "$SIM/os-calls"'
+  chk "calls: only get / connect / gateway login (never ssh-config, create, delete, exec, forward ...)" '! grep -qv "^sandbox get --workspace exp008d -o json -- exp008d-\|^sandbox connect --workspace exp008d -- exp008d-\|^gateway login -- gw-test\$" "$SIM/os-calls" && ! grep -q "ssh-config" "$SIM/os-calls"'
   chk "calls: OIDC bootstrap uses gateway login (IdP only), once metadata/token absent" 'grep -q "^gateway login -- gw-test\$" "$SIM/os-calls"'
 
   # ssh shim: forces -F and survives a hostile ~/.ssh/config because ssh never sees one without -F
@@ -141,7 +141,8 @@ scenarios() {
   setup herdr-fail; modes "rc 0"; echo 1 >"$SIM/herdr-rc"; runha $S
   chk "herdr register failure is logged, session still proceeds" '[ $RC -eq 0 ] && grep -q "event=register .*rc=1" "$T/err"'
 
-  setup sigign; modes "rc 0"; ( trap '' HUP; exec timeout 90 $SHCMD "$HA" $S </dev/null >"$T/out" 2>"$T/err" ); RC=$?
+  # The ignore is set inside timeout: GNU timeout 9.7 (Debian trixie, the image) resets an inherited SIG_IGN for HUP; 9.12 keeps it.
+  setup sigign; modes "rc 0"; ( exec timeout 90 sh -c 'trap "" HUP; exec "$@"' sh $SHCMD "$HA" $S </dev/null >"$T/out" 2>"$T/err" ); RC=$?
   chk "signals ignored on entry: loud warning, warn event, sigign logged with the HUP bit, still runs (exit 0)" '[ $RC -eq 0 ] && grep -q "WARNING SIGHUP and/or SIGTERM are IGNORED" "$T/err" && grep -q "event=warn sandbox=$S reason=signals_ignored" "$T/err" && v=$(sed -n "s/.*event=start .* sigign=\([0-9a-f]*\) .*/\1/p" "$T/err") && [ -n "$v" ] && [ $(( 0x$v & 1 )) -eq 1 ]'
   # ---- review fixes (M1, M3, M4, m1-m6)
   setup m1-reset; modes "rc 255" "attach 3 255" "rc 255"; HN_ATTACH_RESET_AFTER_S=2 HN_ATTACH_RETRY_TOTAL_S=3 runha $S
@@ -171,8 +172,8 @@ scenarios() {
   ( for i in 1 2 3 4 5 6; do $SHCMD "$HA" $S </dev/null >/dev/null 2>&1; done ) & bg=$!; fails=0
   for i in $(seq 1 300); do PATH="$T/state/bin:$T/real:$PATH" HN_ATTACH_SHIM_DIR=$T/state/bin HN_ATTACH_SSH_CONFIG=$T/ssh_config "$T/state/bin/ssh" x >/dev/null 2>&1 || fails=$((fails + 1)); done; wait $bg
   chk "m2: shim is replaced atomically: 0 of 300 shim execs failed while 6 hn-attach starts rewrote it" '[ $fails -eq 0 ]'
-  setup m3-cred; modes "rc 0"; printf 'OPENSHELL_GATEWAY=gw-test\r\nOPENSHELL_WORKSPACE=scratch\r\nOPENSHELL_GATEWAY OPENSHELL_WORKSPACE=bad\r\nOPENSHELL_GATEWAY="quoted"\r\n' >"$T/cred"; runha $S
-  chk "m3: CR stripped from values; key with spaces and quoted value skipped; rc 0 in every shell" '[ $RC -eq 0 ] && grep -qx "OPENSHELL_GATEWAY=gw-test" "$SIM/child-env" && grep -qx "OPENSHELL_WORKSPACE=scratch" "$SIM/child-env" && ! grep -q "OPENSHELL_GATEWAY OPENSHELL" "$SIM/child-env"'
+  setup m3-cred; modes "rc 0"; printf 'OPENSHELL_GATEWAY=gw-test\r\nOPENSHELL_WORKSPACE=exp008d\r\nOPENSHELL_GATEWAY OPENSHELL_WORKSPACE=bad\r\nOPENSHELL_GATEWAY="quoted"\r\n' >"$T/cred"; runha $S
+  chk "m3: CR stripped from values; key with spaces and quoted value skipped; rc 0 in every shell" '[ $RC -eq 0 ] && grep -qx "OPENSHELL_GATEWAY=gw-test" "$SIM/child-env" && grep -qx "OPENSHELL_WORKSPACE=exp008d" "$SIM/child-env" && ! grep -q "OPENSHELL_GATEWAY OPENSHELL" "$SIM/child-env"'
   chk "m3: diagnostics name only the line numbers (3 and 4), never the content" 'grep -q "credential file line 3 ignored" "$T/err" && grep -q "credential file line 4 ignored" "$T/err" && ! grep -q "bad\\|\"quoted\"" "$T/err"'
   setup m6-retry; modes "rc 0"; echo 1 >"$SIM/herdr-failn"; runha $S
   chk "m6: report-agent failing once is retried with a higher seq and then registered/released" '[ $RC -eq 0 ] && [ "$(calls "pane report-agent" "$SIM/herdr-calls")" = 2 ] && released && seq_increasing'
@@ -194,6 +195,24 @@ scenarios() {
     fi
   done
   fi
+
+  # ---- workspace selection (fail closed; v0.1.9 CLI otherwise falls back to `default` silently)
+  setup ws-explicit; modes "rc 0"; runha $S
+  chk "ws: get and connect pass --workspace explicitly (flag wins over env)" '[ $RC -eq 0 ] && grep -q "^sandbox get --workspace exp008d -o json -- $S\$" "$SIM/os-calls" && grep -q "^sandbox connect --workspace exp008d -- $S\$" "$SIM/os-calls" && ! grep -q "^sandbox \(get\|connect\) -- \|^sandbox get -o json" "$SIM/os-calls"'
+  chk "ws: child env OPENSHELL_WORKSPACE is the validated value" 'grep -qx "OPENSHELL_WORKSPACE=exp008d" "$SIM/child-env"'
+  for c in "missing|OPENSHELL_GATEWAY=gw-test" "default|OPENSHELL_WORKSPACE=default" "otherlabel|OPENSHELL_WORKSPACE=exp008e" "prefix|OPENSHELL_WORKSPACE=exp008d-x" "empty|OPENSHELL_WORKSPACE=" "twice|OPENSHELL_WORKSPACE=exp008d\nOPENSHELL_WORKSPACE=exp008d" "upper|OPENSHELL_WORKSPACE=Exp008d" "dashlead|OPENSHELL_WORKSPACE=-exp008d" "quoted|OPENSHELL_WORKSPACE=\"exp008d\"" "space|OPENSHELL_WORKSPACE=exp 008d" "long|OPENSHELL_WORKSPACE=$(printf 'a%.0s' $(seq 1 64))"; do
+    setup "ws-bad-${c%%|*}"; modes "rc 0"; printf "OPENSHELL_OIDC_CLIENT_SECRET=%s\n${c#*|}\n" "$SECRET" >"$T/cred"; runha $S
+    chk "ws: ${c%%|*} workspace refused: exit 2, no openshell call, no Herdr registration" '[ $RC -eq 2 ] && [ ! -e "$SIM/os-calls" ] && [ ! -s "$SIM/herdr-calls" ] && grep -q "OPENSHELL_WORKSPACE must appear exactly once in the credential file, equal to .exp008d." "$T/err"'
+  done
+  setup ws-nocred; modes "rc 0"; rm -f "$T/cred"; runha $S
+  chk "ws: no credential file -> refused (exit 2), never a default-workspace call" '[ $RC -eq 2 ] && [ ! -e "$SIM/os-calls" ]'
+  setup ws-inh-conflict; modes "rc 0"; OPENSHELL_WORKSPACE=default; export OPENSHELL_WORKSPACE; runha $S; unset OPENSHELL_WORKSPACE
+  chk "ws: inherited OPENSHELL_WORKSPACE that differs from the credential file -> exit 2, no call" '[ $RC -eq 2 ] && [ ! -e "$SIM/os-calls" ]'
+  setup ws-inh-same; modes "rc 0"; OPENSHELL_WORKSPACE=exp008d; export OPENSHELL_WORKSPACE; runha $S; unset OPENSHELL_WORKSPACE
+  chk "ws: inherited value equal to the credential file is accepted" '[ $RC -eq 0 ] && grep -q "^sandbox connect --workspace exp008d -- $S\$" "$SIM/os-calls"'
+  setup ws-crlf; modes "rc 0"; printf 'OPENSHELL_GATEWAY=gw-test\r\nOPENSHELL_WORKSPACE=exp008d\r\n' >"$T/cred"; runha $S
+  chk "ws: CRLF credential file still selects the workspace" '[ $RC -eq 0 ] && grep -q "^sandbox get --workspace exp008d -o json -- $S\$" "$SIM/os-calls"'
+
 }
 
 # ---- oracle self-test (shell independent)

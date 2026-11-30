@@ -1,0 +1,2 @@
+1796057479 state=read-only key=first-key-k disposition=discarded-assumed
+1796057479 state=input-ready key=second-key disposition=delivered
