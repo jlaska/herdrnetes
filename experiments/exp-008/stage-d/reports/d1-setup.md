@@ -177,3 +177,51 @@ Image ids are unchanged, because no image input changed: H_A `a9832ade…`, H_B 
 Independent Sonnet review: no blockers. Its three SHOULD-FIX findings were fixed: the final absence check, the `attempted`
 window, and the shape-checking of success fields. NITs fixed: withheld wording, the dangling verdict text, the version
 sanitisation, and the weak test (replaced).
+
+### 5.5 Classifier fix: R3/R4/W2 reported `OTHER` (owner run, 2026-11-30)
+
+**Observed by the owner** after adding the principal to `exp008d`:
+- R1 OK, and W1 OK (`exp008d` visible, `default` hidden).
+- R3, R4 and W2 each gave rc=1, class `OTHER`.
+- `default` has 0 members (admin check).
+
+**Cause.** There are two independent causes. Both are verified against the pinned binary (`2db8e54f…`) and the v0.1.9 source.
+
+1. **Wrong error format.** The CLI turns gateway errors into text with miette `into_diagnostic()` over a **tonic 0.14.6** `Status`
+   (`Cargo.lock`). Since tonic 0.13, `Display` prints `code: '<Code description>', message: "<msg>"`, and the description is
+   prose, for example "The caller does not have permission to execute the specified operation" or "Some requested entity was
+   not found". The binary contains these strings and does not contain `status: PermissionDenied`. The classifier, and the stub
+   it was tested against, expected the older `status: PermissionDenied` / `NotFound` tokens. As a result, no real denial ever
+   matched.
+2. **Line wrapping.** The workspace enables miette `fancy` and the CLI installs no hook, so the default graphical handler wraps
+   messages at 80 columns with `│` prefixes. It does this even when stderr is a file, and it breaks words mid-token (observed
+   offline with an isolated HOME and a long nonexistent gateway name). Even a correct pattern could not match a single line.
+   With `NO_GRAPHICS=1`, the pinned binary prints one unwrapped `Error: …` line (observed).
+
+**Expected server responses (v0.1.9 source).**
+- ListSandboxes (R3) and ListWorkspaceMembers (W2) both call `authorize_workspace`. A non-member gets `PermissionDenied`,
+  "not a member of workspace '<ws>'; ask a platform admin to run: …" (`auth/workspace_authz.rs:170`, `auth/audit.rs:724`).
+- GetSandbox (R4) rewrites any `PermissionDenied` to `NotFound "sandbox not found"` (`grpc/sandbox.rs:217-218`). That is the
+  same response as for a truly absent sandbox.
+
+**Fix.**
+- `os()` passes `NO_GRAPHICS=1`.
+- `classify()` accepts only the exact narratable lines:
+  - `NOT_MEMBER` only when the denial names the expected forbidden workspace;
+  - `NOT_FOUND` only for the exact line ending `message: "sandbox not found"`;
+  - scope and role denials only with the `PermissionDenied` prefix.
+- These return `OTHER` and therefore **INCONCLUSIVE**: the legacy format, wrapped output (`OTHER_WRAPPED`), a not-a-member
+  denial naming another workspace, any other `NotFound` message, and Unauthenticated.
+- R4 is now INCONCLUSIVE unless the owner sets `OC_NEGCTL_VERIFIED=yes` after verifying, as admin, that the negative-control
+  sandbox exists. The output policy is unchanged: only fixed class words are printed.
+
+**Evidence status.**
+- *Inference:* re-running pass 2 should turn R3 and W2 into `NOT_MEMBER`.
+- *Measured:* nothing yet. The owner must re-run. R4 stays INCONCLUSIVE until P− exists and is verified.
+
+**Tests.**
+- `tests/d1/run.sh`: `PASS 719 / FAIL 0 / SKIP 2`.
+- The new cases cover the real format, the attestation on and off, legacy text, wrapped output, a wrong-workspace denial, a
+  near-miss NotFound and Unauthenticated, each with leak checks.
+- Mutation check: run against the previous script, the new tests fail on R3, R4 and W2 (19 failures), which reproduces the
+  owner's result.

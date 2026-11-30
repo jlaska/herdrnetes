@@ -24,6 +24,7 @@
 # Non-secret parameters are prompted for (and echoed) unless already set in the environment:
 #   OC_ENDPOINT OC_ISSUER OC_CLIENT_ID OC_AUDIENCE OC_SCOPES OC_SCRATCH_WS OC_SCRATCH_SANDBOX OC_OTHER_WS OC_OTHER_SANDBOX
 #   OC_ROLES_CLAIM (dotted claim path, default groups = the recorded gateway roles_claim), OC_WORKSPACE_PROBES (yes|no, see O-7)
+#   OC_NEGCTL_VERIFIED (yes only after you, as admin, verified OC_OTHER_SANDBOX exists in OC_OTHER_WS; otherwise R4 is INCONCLUSIVE)
 #   OC_USER_ROLE / OC_ADMIN_ROLE (not prompted; defaults "OpenShell Users" / "OpenShell Admins" = the recorded gateway roles)
 #   OC_SHOW_SUBJECT=1 also prints the real subject to the terminal (marked LOCAL ONLY) for the D-T8 audit filter
 #   OPENSHELL_BIN (default: openshell on PATH)
@@ -64,7 +65,7 @@ os() {
   local ws=$1; shift
   (
     while read -r v; do [ "$v" = PATH ] || unset "$v" 2>/dev/null; done < <(compgen -e)
-    export HOME="$HNOC_H" XDG_CONFIG_HOME="$HNOC_X" OPENSHELL_NO_BROWSER=1 LANG=C.UTF-8
+    export HOME="$HNOC_H" XDG_CONFIG_HOME="$HNOC_X" OPENSHELL_NO_BROWSER=1 NO_GRAPHICS=1 LANG=C.UTF-8
     if [ "$ws" = 1 ]; then export OPENSHELL_OIDC_CLIENT_SECRET="$HNOC_SECRET"; fi
     exec "$OS_BIN" "$@"
   ) </dev/null
@@ -93,6 +94,7 @@ ask OC_SCRATCH_SANDBOX "An existing sandbox in the scratch workspace (empty: ski
 ask OC_OTHER_WS "A workspace the principal must NOT reach" default
 ask OC_OTHER_SANDBOX "An existing sandbox name in that workspace (empty: use a random name)"
 ask OC_ROLES_CLAIM "Roles claim path (gateway roles_claim; recorded B1 value: groups)" groups
+ask OC_NEGCTL_VERIFIED "Did you, as admin, verify just before this run that that sandbox exists in that workspace? yes/no (R4 stays INCONCLUSIVE otherwise)" no
 ask OC_WORKSPACE_PROBES "Run the optional workspace:read probes? yes only if scopes_claim is unset or workspace:read is granted" no
 for v in OC_ENDPOINT OC_ISSUER OC_CLIENT_ID OC_AUDIENCE OC_SCRATCH_WS OC_OTHER_WS; do [ -n "${!v}" ] || { echo "missing $v" >&2; exit 2; }; done
 RANDOM_X=0; [ -n "$OC_OTHER_SANDBOX" ] || { OC_OTHER_SANDBOX=hn-absent-$RANDOM$RANDOM; RANDOM_X=1; }
@@ -122,15 +124,30 @@ redact() { # replace every owner-typed value in stdin with a placeholder
 # Error output policy (owner review of #56, item 1): the functions below return ONLY fixed words from these allowlists.
 # Nothing derived from an error message is ever printed, except a scope name that exactly matches the known list.
 KNOWN_SCOPES=" openid groups sandbox:read sandbox:write config:read config:write workspace:read workspace:write provider:read provider:write "
-classify() { # probe/whoami stderr -> OK-less class: MISSING_SCOPE(<known>|unlisted) MISSING_ROLE NOT_FOUND NOT_MEMBER UNAUTHENTICATED OTHER
-  local f=$1 sc
-  if grep -q -E "scope '[^']+' required" "$f"; then
-    sc=$(grep -o -E "scope '[^']+'" "$f" | head -n 1 | tr -d "'" | sed 's/^scope //')
-    case $KNOWN_SCOPES in *" $sc "*) echo "MISSING_SCOPE($sc)" ;; *) echo "MISSING_SCOPE(unlisted)" ;; esac
-  elif grep -q -E "role '[^']+' required" "$f"; then echo MISSING_ROLE
-  elif grep -q -E 'NotFound' "$f" && grep -q -F 'sandbox not found' "$f"; then echo NOT_FOUND
-  elif grep -q -E 'PermissionDenied' "$f" && grep -q -F 'not a member of workspace' "$f"; then echo NOT_MEMBER
-  elif grep -q -i -E 'unauthenticated|credentials are missing|invalid token|expired' "$f"; then echo UNAUTHENTICATED
+# Error formats (evidence, owner review of #56 R3/R4/W2 = OTHER, 2026-11-30): the pinned 0.1.9 CLI returns gateway errors via
+# miette `into_diagnostic()` of a tonic 0.14.6 Status, whose Display is `code: '<Code description>', message: "<msg>"`
+# (descriptions are prose, e.g. "The caller does not have permission to execute the specified operation"; the tokens
+# `PermissionDenied`/`NotFound` never appear). miette's default graphical handler also wraps at 80 columns with `│`
+# prefixes, even into a file; os() sets NO_GRAPHICS=1 (honoured by the pinned binary, observed) for one unwrapped
+# `Error: ...` line. Server messages: openshell-server auth/workspace_authz.rs:170 (not a member), :190 (workspace role),
+# auth/authz.rs:111,152 (role, scope), grpc/sandbox.rs:217-218 (GetSandbox masks PermissionDenied as NotFound).
+# Only these exact line shapes are recognised; anything else is OTHER (=> INCONCLUSIVE), never an isolation result.
+E_PD="Error: code: 'The caller does not have permission to execute the specified operation', message: \""
+E_NF="Error: code: 'Some requested entity was not found', message: \"sandbox not found\""
+E_UA="code: 'The request does not have valid authentication credentials'"
+line_starts() { awk -v p="$2" 'index($0, p) == 1 { f = 1 } END { exit !f }' "$1"; }
+classify() { # classify <stderr> [expected-workspace] -> MISSING_SCOPE(<known>|unlisted) MISSING_ROLE NOT_FOUND NOT_MEMBER
+  #            NOT_MEMBER(unexpected-workspace) UNAUTHENTICATED OTHER_WRAPPED OTHER   (fixed words only)
+  local f=$1 ws=${2:-} sc
+  if grep -q -x -F -- "$E_NF" "$f"; then echo NOT_FOUND
+  elif [ -n "$ws" ] && line_starts "$f" "${E_PD}not a member of workspace '$ws'; ask a platform admin to run: "; then echo NOT_MEMBER
+  elif line_starts "$f" "${E_PD}not a member of workspace '"; then echo "NOT_MEMBER(unexpected-workspace)"
+  elif line_starts "$f" "${E_PD}scope '"; then
+    sc=$(grep -m 1 -F -- "${E_PD}scope '" "$f" | sed -n "s/^.*message: \"scope '\([^']*\)' required\"\$/\1/p")
+    case $KNOWN_SCOPES in *" $sc "*) [ -n "$sc" ] && echo "MISSING_SCOPE($sc)" || echo "MISSING_SCOPE(unlisted)" ;; *) echo "MISSING_SCOPE(unlisted)" ;; esac
+  elif line_starts "$f" "${E_PD}role '" || line_starts "$f" "${E_PD}workspace role '"; then echo MISSING_ROLE
+  elif grep -q -F -- "$E_UA" "$f" || grep -q -F 'OIDC credentials are missing' "$f"; then echo UNAUTHENTICATED
+  elif grep -q -F '│' "$f"; then echo OTHER_WRAPPED
   else echo OTHER; fi
 }
 setup_class() { # gateway add stderr -> AUTH_REJECTED SCOPE_REJECTED NETWORK TLS OTHER
@@ -211,11 +228,11 @@ else echo "whoami failed: phase=READ-ONLY rc=$rc class=$(classify "$HNOC_ROOT/wh
 probe() { # probe <id> <expect ok|denied> <required-or-optional> args...
   local id=$1 want=$2 kind=$3 rc cls verdict; shift 3
   os 0 -g "$GW" "$@" >"$HNOC_ROOT/$id.out" 2>"$HNOC_ROOT/$id.err"; rc=$?
-  if [ "$rc" = 0 ]; then cls=OK; else cls=$(classify "$HNOC_ROOT/$id.err"); fi
+  if [ "$rc" = 0 ]; then cls=OK; else cls=$(classify "$HNOC_ROOT/$id.err" "$OC_OTHER_WS"); fi
   case $want:$cls in
   ok:OK) verdict="as expected" ;;
   denied-list:NOT_MEMBER) verdict="as expected (PermissionDenied: not a member; valid only if R1 passed and <other> exists per O-4)" ;;
-  denied-get:NOT_FOUND) if [ "$RANDOM_X" = 1 ]; then verdict="INCONCLUSIVE: <X> is a random absent name; a member would also get NotFound"; else verdict="as expected (masked NotFound; valid only if <X> exists in <other> and R2 passed)"; fi ;;
+  denied-get:NOT_FOUND) if [ "$RANDOM_X" = 1 ]; then verdict="INCONCLUSIVE: <X> is a random absent name; a member would also get NotFound"; elif [ "$OC_NEGCTL_VERIFIED" != yes ]; then verdict="INCONCLUSIVE: masked NotFound, but <X> was not independently verified to exist in <other>"; else verdict="as expected (masked NotFound; owner verified <X> exists in <other>; valid only if R2 passed)"; fi ;;
   denied-*:OK) verdict="UNEXPECTED SUCCESS: the principal reached a workspace it must not (B1/B3 fail; D1 stays BLOCKED)" ;;
   *:MISSING_SCOPE*) verdict="INCONCLUSIVE: the token lacks the scope this RPC needs; says nothing about workspace isolation" ;;
   ok:*) verdict="UNEXPECTED FAILURE (class shown; error text withheld)" ;;
@@ -223,6 +240,7 @@ probe() { # probe <id> <expect ok|denied> <required-or-optional> args...
   esac
   printf '%-4s %-9s %-46s rc=%-3s %-28s %s\n' "$id" "$kind" "$(printf '%s ' "$@" | redact)" "$rc" "$cls" "$verdict"
   [ "$cls" = OK ] || [ "$cls" = NOT_FOUND ] || [ "$cls" = NOT_MEMBER ] || withheld
+  return 0
 }
 echo
 echo "-- READ-ONLY probes (O-7). Required probes use only sandbox:read and config:read."

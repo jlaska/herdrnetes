@@ -632,7 +632,7 @@ oc() { # oc <sim> [extra env...]: run the owner script under env -i with the stu
   printf 'yes\nS3cr3t-value-xyz\n' | env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" TMPDIR="$sim" OC_SIM="$sim" OC_TEST=1 \
     OPENSHELL_BIN="$T/stubs/openshell-owner" OC_ENDPOINT=https://gw.test:8080 OC_ISSUER=https://idp.test/realms/r OC_CLIENT_ID=cid-x OC_AUDIENCE=aud-x \
     OC_SCOPES="sandbox:read sandbox:write config:read" OC_SCRATCH_WS=scratch-ws OC_SCRATCH_SANDBOX=sbx-1 OC_OTHER_WS=default OC_OTHER_SANDBOX=sbx-2 \
-    OC_ROLES_CLAIM=realm_access.roles OC_WORKSPACE_PROBES=yes OC_TTY_OUT="$sim/tty.out" "$@" "$OCS" 2>&1; }
+    OC_ROLES_CLAIM=realm_access.roles OC_WORKSPACE_PROBES=yes OC_NEGCTL_VERIFIED=yes OC_TTY_OUT="$sim/tty.out" "$@" "$OCS" 2>&1; }
 o=$(printf 'x\n' | env -i PATH=/usr/bin:/bin OPENSHELL_BIN=/bin/true "$OCS" 2>&1); chk "owner script refuses without a terminal (agent guard)" 2 "$?"
 o=$(printf 'x\n' | env -i PATH=/usr/bin:/bin OC_TEST=1 OPENSHELL_BIN=/bin/true "$OCS" 2>&1); chk "OC_TEST is refused outside the test sentinel (KUBECONFIG=/dev/null)" 2 "$?"
 O1=$SC/oc1; o=$(oc "$O1"); chk "owner script (RBAC-like stub) exits 0" 0 "$?"
@@ -643,7 +643,7 @@ has "...and that call is the setup" "gateway add" "$(cat "$O1/argv.1")"
 chk "every call uses the same isolated HOME" 1 "$(grep -h '^HOME=' "$O1"/env.* | sort -u | wc -l)"
 chk "every call uses the same isolated XDG_CONFIG_HOME" 1 "$(grep -h '^XDG_CONFIG_HOME=' "$O1"/env.* | sort -u | wc -l)"
 chk "HOME is not the caller's HOME" 0 "$(grep -c -x "HOME=$HOME" "$O1/env.1")"
-chk "caller env is not inherited (only PATH, HOME, XDG_CONFIG_HOME, OPENSHELL_NO_BROWSER, LANG, secret on setup; PWD/SHLVL/_ from bash)" 0 "$(cat "$O1"/env.* | cut -d= -f1 | sort -u | grep -v -x -E 'PATH|HOME|XDG_CONFIG_HOME|OPENSHELL_NO_BROWSER|LANG|OPENSHELL_OIDC_CLIENT_SECRET|PWD|SHLVL|_|OLDPWD' | wc -l)"
+chk "caller env is not inherited (only PATH, HOME, XDG_CONFIG_HOME, OPENSHELL_NO_BROWSER, NO_GRAPHICS, LANG, secret on setup; PWD/SHLVL/_ from bash)" 0 "$(cat "$O1"/env.* | cut -d= -f1 | sort -u | grep -v -x -E 'PATH|HOME|XDG_CONFIG_HOME|OPENSHELL_NO_BROWSER|NO_GRAPHICS|LANG|OPENSHELL_OIDC_CLIENT_SECRET|PWD|SHLVL|_|OLDPWD' | wc -l)"
 chk "no create/add-member/delete/exec/connect issued" 0 "$(cat "$O1"/argv.* | grep -c -E 'create|member add|delete|exec|connect|forward')"
 hasnt "output: no secret" "S3cr3t" "$o"; hasnt "output: no subject (non-UUID, incl. the server's --subject hint)" "svc-principal" "$o"; hasnt "output: no endpoint" "gw.test" "$o"; hasnt "output: no issuer" "idp.test" "$o"
 hasnt "output: no workspace name" "scratch-ws" "$o"; hasnt "output: no sandbox name" "sbx-" "$o"; hasnt "output: no JWT" "eyJ" "$o"
@@ -668,14 +668,14 @@ O2=$SC/oc2; mkdir -p "$O2"; touch "$O2/authonly"; o=$(oc "$O2"); has "auth-only-
 O3=$SC/oc3; mkdir -p "$O3"; touch "$O3/noscope"; o=$(oc "$O3"); has "missing sandbox:read on the scratch probe is an UNEXPECTED FAILURE / INCONCLUSIVE, never 'as expected'" "INCONCLUSIVE: the token lacks the scope" "$o"
 O5=$SC/oc5; o=$(oc "$O5" OC_OTHER_SANDBOX=); has "R4 with a random absent sandbox name is INCONCLUSIVE (a member would also get NotFound)" "INCONCLUSIVE: <X> is a random absent name" "$o"
 O6=$SC/oc6; o=$(oc "$O6" OC_ISSUER=http://idp.test/realms/r); chk "a non-https issuer is refused before the secret prompt" 2 "$?"; chk "...and openshell is never called" 0 "$(cat "$O6/n" 2>/dev/null || echo 0)"
-O7=$SC/oc7; mkdir -p "$O7"; o=$(printf 'no\nS3cr3t-value-xyz\n' | env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" KUBECONFIG=/dev/null TMPDIR="$O7" OC_TEST=1 OPENSHELL_BIN="$T/stubs/openshell-owner" OC_ENDPOINT=https://gw.test:8080 OC_ISSUER=https://idp.test/r OC_CLIENT_ID=c OC_AUDIENCE=a OC_SCOPES=s OC_SCRATCH_WS=w1 OC_SCRATCH_SANDBOX= OC_OTHER_WS=default OC_OTHER_SANDBOX=x OC_ROLES_CLAIM=r OC_WORKSPACE_PROBES=no "$OCS" 2>&1); chk "no typed 'yes' -> nothing done (exit 2)" 2 "$?"; chk "...and openshell is never called" 0 "$(cat "$O7/n" 2>/dev/null || echo 0)"
+O7=$SC/oc7; mkdir -p "$O7"; o=$(printf 'no\nS3cr3t-value-xyz\n' | env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" KUBECONFIG=/dev/null TMPDIR="$O7" OC_TEST=1 OPENSHELL_BIN="$T/stubs/openshell-owner" OC_ENDPOINT=https://gw.test:8080 OC_ISSUER=https://idp.test/r OC_CLIENT_ID=c OC_AUDIENCE=a OC_SCOPES=s OC_SCRATCH_WS=w1 OC_SCRATCH_SANDBOX= OC_OTHER_WS=default OC_OTHER_SANDBOX=x OC_ROLES_CLAIM=r OC_NEGCTL_VERIFIED=no OC_WORKSPACE_PROBES=no "$OCS" 2>&1); chk "no typed 'yes' -> nothing done (exit 2)" 2 "$?"; chk "...and openshell is never called" 0 "$(cat "$O7/n" 2>/dev/null || echo 0)"
 O8=$SC/oc8; mkdir -p "$O8"; touch "$O8/authfail"; o=$(oc "$O8"); chk "a failed grant (gateway add rc 0, no token) exits 1" 1 "$?"; has "...and shows only the fixed category" "phase=SETUP rc=0 class=AUTH_REJECTED" "$o"; hasnt "...never the IdP's text" "invalid_client" "$o"; hasnt "...without the secret" "S3cr3t" "$o"
 O9=$SC/oc9; o=$(oc "$O9" HNOC_SECRET=leak SECRET=leak2); chk "pre-set HNOC_SECRET/SECRET in the caller env do not break the run" 0 "$?"; chk "...and are not passed to openshell" 0 "$(cat "$O9"/env.* | grep -c -E '^(HNOC_SECRET|SECRET)=')"
 echo "-- secret-bearing failure text never reaches the postable output (owner review of #56 item 1)"
 leakfree() { # leakfree <label> <output>: no secret, Basic credential, JWT, raw IdP/gateway text
   local b; b=$(printf 'svc:%s' S3cr3t-value-xyz | base64 -w0)
   hasnt "$1: no secret" "S3cr3t" "$2"; hasnt "$1: no Basic credential" "$b" "$2"; hasnt "$1: no JWT" "eyJ" "$2"; hasnt "$1: no <jwt> placeholder either (text not echoed at all)" "<jwt>" "$2"
-  hasnt "$1: no raw error text" "error_description" "$2"; hasnt "$1: no raw gateway text" "status: " "$2"; }
+  hasnt "$1: no raw error text" "error_description" "$2"; hasnt "$1: no raw gateway text" "status: " "$2"; hasnt "$1: no tonic code text" "code: '" "$2"; hasnt "$1: no gateway hint" "platform admin" "$2"; }
 O13=$SC/oc13; mkdir -p "$O13"; touch "$O13/leak-add"; o=$(oc "$O13"); chk "login failure (rc 1) exits 1" 1 "$?"; has "...category, rc and phase only" "setup failed: phase=SETUP rc=1 class=AUTH_REJECTED" "$o"; leakfree "login rc1" "$o"; chk "...temporary root (raw stderr) removed" 0 "$(find "$O13" -maxdepth 1 -name 'hn-owner-check.*' | wc -l)"
 O14=$SC/oc14; mkdir -p "$O14"; touch "$O14/leak-add0"; o=$(oc "$O14"); chk "login failure (rc 0, no token) exits 1" 1 "$?"; has "...category only" "token cache: ABSENT (gateway add exits 0 even when the grant fails): phase=SETUP rc=0 class=AUTH_REJECTED" "$o"; leakfree "login rc0" "$o"
 O15=$SC/oc15; mkdir -p "$O15"; touch "$O15/leak-who"; o=$(oc "$O15"); has "whoami failure: category only" "whoami failed: phase=READ-ONLY rc=1 class=UNAUTHENTICATED" "$o"; leakfree "whoami" "$o"
@@ -683,6 +683,24 @@ O16=$SC/oc16; mkdir -p "$O16"; touch "$O16/leak-probe"; o=$(oc "$O16"); has "pro
 O17=$SC/oc17; mkdir -p "$O17"; touch "$O17/leak-other"; o=$(oc "$O17"); leakfree "R3/R4/W2 other-workspace failures" "$o"; has "...R3 is INCONCLUSIVE, never 'as expected'" "R3   required" "$o"; hasnt "...no other-workspace probe counted as the expected denial" "as expected (PermissionDenied" "$o"
 O18=$SC/oc18; mkdir -p "$O18"; touch "$O18/hostile-who"; o=$(oc "$O18"); leakfree "whoami hostile success fields" "$o"; hasnt "...no issuer URL from identity_provider" "idp.test" "$o"; has "...hostile fields withheld" "<withheld>" "$o"; has "...plain role kept" "OpenShell Users" "$o"
 O19=$SC/oc19; mkdir -p "$O19"; echo '["OpenShell Users", {"nested": "S3cr3t-value-xyz"}]' >"$O19/groups"; o=$(oc "$O19" OC_ROLES_CLAIM=groups OC_CLIENT_ID=aud-x); leakfree "claims with a nested roles value" "$o"; has "...nested value withheld" '"roles_at_claim_path": ["OpenShell Users", "<withheld>"]' "$o"
+echo "-- R3/R4/W2 denial formats of the pinned 0.1.9 CLI (owner run 2026-11-30: R3/R4/W2 rc=1 OTHER)"
+row() { grep -E "^$1 " <<<"$2"; }
+chk "every openshell call gets NO_GRAPHICS=1 (unwrapped miette output)" "$(cat "$O1/n")" "$(grep -l -x 'NO_GRAPHICS=1' "$O1"/env.* | wc -l)"
+O20=$SC/oc20; mkdir -p "$O20"; touch "$O20/wsread"; o=$(oc "$O20"); leakfree "real-format denials" "$o"
+has "R3 real format: NOT_MEMBER" "NOT_MEMBER" "$(row R3 "$o")"; has "R3 real format: as expected" "as expected (PermissionDenied: not a member" "$(row R3 "$o")"
+has "W2 real format: NOT_MEMBER, as expected" "as expected (PermissionDenied: not a member" "$(row W2 "$o")"
+has "R4 real format: NOT_FOUND" "NOT_FOUND" "$(row R4 "$o")"; has "R4 with owner attestation: as expected" "as expected (masked NotFound; owner verified" "$(row R4 "$o")"
+has "W1 listing: scratch present, other hidden" "<scratch> present=yes, <other> present=no" "$o"
+O21=$SC/oc21; mkdir -p "$O21"; touch "$O21/wsread"; o=$(oc "$O21" OC_NEGCTL_VERIFIED=no); has "R4 masked NotFound WITHOUT attestation stays INCONCLUSIVE" "INCONCLUSIVE: masked NotFound, but <X> was not independently verified" "$(row R4 "$o")"
+hasnt "...and is never 'as expected'" "as expected" "$(row R4 "$o")"; o=$(oc "$SC/oc21b" OC_NEGCTL_VERIFIED=); hasnt "R4: empty attestation is not yes" "as expected" "$(row R4 "$o")"
+nonexp() { # nonexp <label> <knob> [env...]: R3, R4 and W2 must all be INCONCLUSIVE and never 'as expected'
+  local d=$SC/oc-$2 k=$2 x; shift 2; mkdir -p "$d"; touch "$d/wsread" "$d/$k"; x=$(oc "$d" "$@"); leakfree "$k" "$x"
+  for r in R3 R4 W2; do hasnt "$k: $r never 'as expected'" "as expected" "$(row $r "$x")"; has "$k: $r INCONCLUSIVE" "INCONCLUSIVE" "$(row $r "$x")"; done; LAST=$x; }
+nonexp legacy legacy; has "legacy 'status: PermissionDenied' text is OTHER (not produced by the pinned binary)" "OTHER" "$(row R3 "$LAST")"
+nonexp graphical graphical; has "wrapped graphical output is OTHER_WRAPPED" "OTHER_WRAPPED" "$(row R3 "$LAST")"
+nonexp unauth unauth; has "Unauthenticated on the denial probes is UNAUTHENTICATED" "UNAUTHENTICATED" "$(row R4 "$LAST")"
+d=$SC/oc-wrongws; mkdir -p "$d"; touch "$d/wsread" "$d/wrongws"; o=$(oc "$d"); has "a not-a-member denial naming another workspace is not NOT_MEMBER" "NOT_MEMBER(unexpected-workspace)" "$(row R3 "$o")"; has "...INCONCLUSIVE" "INCONCLUSIVE" "$(row R3 "$o")"
+d=$SC/oc-nfnear; mkdir -p "$d"; touch "$d/wsread" "$d/nf-near"; o=$(oc "$d"); has "a NotFound with any other message is OTHER" "OTHER" "$(row R4 "$o")"; hasnt "...never 'as expected'" "as expected" "$(row R4 "$o")"
 O4=$SC/oc4; o=$(oc "$O4" OC_WORKSPACE_PROBES=no); has "optional probes are skipped by default" "W1/W2 optional workspace:read probes: NOT RUN" "$o"; chk "...6 calls without them" 6 "$(cat "$O4/n")"
 
 echo "-- hygiene: no secrets, tokens, internal hostnames, or untracked placeholders"
