@@ -167,8 +167,19 @@ secret, but they carry internal names: they come from the owner's `$HX` at run t
   `ca.crt` (no `tls.crt`/`tls.key`, no `active_gateway`); both env paths match; the credential file has exactly one `OPENSHELL_GATEWAY` equal
   to `POD_GATEWAY_NAME`, no `OPENSHELL_SYSTEM_GATEWAY_DIR` other than `/etc/openshell-d1`, and no key outside the hn-attach allowlist. Any
   failure STOPs before `create`.
-- **Not shown offline:** that kubelet projects the items as expected, that the pinned CLI reads them in the pod, and the TLS handshake. The
-  first `gateway login` / `sandbox get` in `herdr` (via the `credws`/`gwcfg` checks and D1's first attach) is where that becomes observed.
+- **When each property is verified (three distinct stages; only stage 3 is a gateway connection):**
+  1. *Offline validation* (`pre`, workstation, `k8s/gateway-config.py`): the owner's public `server.crt` chains to the supplied `ca.crt`
+     for `sslserver` and covers `GATEWAY_SVC_DNS`; the metadata names that endpoint, the expected issuer, client id and audience, and `groups`.
+     This predicts that TLS hostname verification *should* pass. It is not a connection.
+  2. *In-pod preflight* (`herdr`, fixed scripts `credperm`, `credws`, `gwcfg`): kubelet projected exactly the validated `metadata.json` and
+     `ca.crt` at the expected read-only paths, the env points at them, and the credential file selects the same gateway and workspace. These are
+     **file checks only**. The Herdr pod starting and these checks passing do **not** show TLS connectivity, that the CLI accepts the metadata,
+     or OIDC authentication; no `openshell` command runs in the pod during `herdr`.
+  3. *Live TLS and OIDC* (first `hn-attach` execution): the first `gateway login` (IdP TLS, discovery and the client-credentials token for the
+     service account) and the first `sandbox get` / `sandbox connect` to the gateway with the mounted CA happen when `hn-attach` first runs in a
+     Herdr pane. That is the manual attach in `ctl` (D-T1 inside the A' control), after `create` and the Kata gate, so only under the separate D1
+     execution authorization. A failure there is exit 13 (auth) or a transport error and is handled by the existing credential-refusal stop rule.
+     (The operator-side `sandbox create` in `create` uses the owner's own workstation CLI registration and says nothing about the pod path.)
 
 ### 3.2 PASS
 
@@ -218,9 +229,10 @@ reachable before its policy, the run STOPs and the agent reports the smallest co
 in-cluster load-balancer VIP (hairpin), `net verify` will show `idp_443=blocked` even with a covering `IDP_CIDR`; that is the stop case the
 measurement exists to catch, and the correction (e.g. a policy selecting the in-cluster backend) is an owner decision, not a harness change.
 
-Limits: TCP only. The image has no TLS client except `openshell`, which needs a credential, so TLS is covered by (a) the offline `server.crt`
-chain + Service-name check (§3.1a) and (b) the first `gateway login` (IdP TLS + discovery + token) and `sandbox get` (gateway TLS with the
-mounted CA) in the `herdr`/D1 steps.
+Limits: TCP only. The image has no TLS client except `openshell`, which needs a credential. So TLS is first *predicted* by the offline
+`server.crt` chain + Service-name check (§3.1a stage 1) and first *observed* only at the first `hn-attach` execution in `ctl` (§3.1a stage 3:
+`gateway login` for IdP TLS, discovery and token; `sandbox get`/`connect` for gateway TLS with the mounted CA). Neither this preflight nor the
+`herdr` step's file checks establish TLS or OIDC.
 
 ### 3.4 Kata early-stop gate (kata-compat.md §5, recommendation 1)
 

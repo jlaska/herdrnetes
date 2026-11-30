@@ -28,7 +28,7 @@ dispositions by the Opus orchestrator. All verification offline (`KUBECONFIG=/de
 
 ## Final offline results (head of the PR)
 
-`tests/d1/run.sh` PASS 997 / FAIL 0 / SKIP 2 (kubeconform needs network; RUN_EXISTING is run separately). `tests/hn-attach/run.sh` PASS 133 / FAIL 0 /
+`tests/d1/run.sh` PASS 1008 / FAIL 0 / SKIP 2 after the owner-review correction round (`gateway_port` must be 8080; TLS/OIDC verification stages clarified; was 997 at `9d69835`) (kubeconform needs network; RUN_EXISTING is run separately). `tests/hn-attach/run.sh` PASS 133 / FAIL 0 /
 SKIP 1 (dash is not installed on the host; bash --posix ran). `stage-c4/tests/run-all.sh` (which includes stage-c): rc 0. `tests/image/run.sh`
 was **not run**: it starts containers, and the session's permission policy declined container runs. The image inputs are unchanged
 (no diff under `image/`; `hn-attach` sha256 `b4ecc6af…` is asserted).

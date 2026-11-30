@@ -42,7 +42,12 @@ All of these are owner steps. The harness never creates, reads or deletes a cred
    `exp008d-gateway-config` (keys `metadata.json`, `ca.crt` only). `apply` creates it in the run namespace. It is mounted read-only at
    `/etc/openshell-d1` (`OPENSHELL_SYSTEM_GATEWAY_DIR`) in the Herdr and P3 pods, with `HN_ATTACH_MTLS_DIR=/etc/openshell-d1/gateways/<gw>/mtls`.
    `openshell-client-tls` and every private key are never used: with OIDC the v0.1.9 CLI needs only `ca.crt` (`OS/crates/openshell-cli/src/tls.rs`
-   `sdk_client_config`). Validation refusals print reason codes only, never file content.
+   `sdk_client_config`). Validation refusals print reason codes only, never file content. `gateway_port` must be 8080.
+   **Verification stages** (d1-preflight.md §3.1a): (1) *offline* at `pre`: `server.crt` chains to `ca.crt` and covers `GATEWAY_SVC_DNS`;
+   (2) *in-pod preflight* at `herdr`: file checks only (mounted metadata/CA equal the validated files; the credential selects that gateway). They
+   do **not** establish TLS or OIDC, and no `openshell` command runs in the pod at `herdr`; (3) *live TLS + OIDC*: the first `hn-attach`
+   execution (the manual attach in `ctl`, after `create` and the Kata gate, under the D1 authorization) performs the first `gateway login`
+   and the first gateway connection.
 4. **Operator route (O-3, owner-defined).** Operator-side `sandbox create/delete/get/list` may reuse the Stage C operator route. Nothing the Herdr pod
    (or the P3 pod) uses may be a loopback port-forward or any tunnel: the pod's gateway endpoint must be the in-cluster Service, checked at `pre`
    and read back from the pod. The harness also refuses a loopback `OPERATOR_GW_ENDPOINT`.
@@ -81,7 +86,7 @@ After a STOP (exit 3) only `cleanup` and `report` run.
 | 5 | Bounded network reachability preflight: measure pod-side IdP DNS; apply the IdP policy for a measured `IDP_CIDR`; re-verify | `net dns` → `idp` → `net verify` |
 | 6 | Privately create the run-scoped credential Secret | OWNER (d1-preflight.md §4) |
 | 7 | Create the D1 Herdr workload | `herdr` |
-| 8 | Verify credential (perm, workspace), gateway metadata, CA and workspace prerequisites in the pod | `herdr` (`credperm`, `credws`, `gwcfg`) |
+| 8 | Verify credential (perm, workspace), gateway metadata, CA and workspace prerequisites in the pod (file checks only; TLS/OIDC are first exercised by the first `hn-attach` in `ctl`) | `herdr` (`credperm`, `credws`, `gwcfg`) |
 | 9 | Create the one D1 sandbox | `create` |
 | 10 | Verify Kata RuntimeClass, baseline process identity and PTY size; STOP before `ctl` on any failure | `create` (Kata gate) |
 | 11 | Continue only under a separate D1 execution authorization | `ctl` onward |
@@ -96,7 +101,7 @@ record says `verdict=pass`. A run that ends after item 5 (network preflight only
 | 1n | `net dns` | one netcheck pod (no Secret/ConfigMap/token, 60 s deadline): pod-side IdP DNS answer, gateway Service 8080, unrelated external 443; deleted and verified gone | gateway ok, external blocked, IdP blocked (no IdP policy yet), ≥1 pod-resolved address |
 | 1i | `idp` | `IDP_CIDR` (owner, from `obs/net-dns.txt`) applied as `networkpolicy-idp` | /24..32, covers every pod-resolved address; never 0.0.0.0/0 |
 | 1v | `net verify` | the same pod again; then **owner creates the Secret** | IdP 443 ok, gateway ok, external still blocked |
-| 1b | `herdr` | `net verify` passed (live), Secret and ConfigMap present (by name), apply StatefulSet, rollout, reads back `HN_GATEWAY_ENDPOINT` from the pod and re-checks it; **credential-file preflight** (below); **gateway bootstrap preflight** `gwcfg` (mounted `metadata.json`/`ca.crt` sha256 equal the validated inputs, read-only, nothing else in the registry or `mtls/`, env paths, credential selects the same gateway and carries no unexpected key) | Kubernetes readiness only; **not** evidence about sessions |
+| 1b | `herdr` | `net verify` passed (live), Secret and ConfigMap present (by name), apply StatefulSet, rollout, reads back `HN_GATEWAY_ENDPOINT` from the pod and re-checks it; **credential-file preflight** (below); **gateway bootstrap preflight** `gwcfg` (mounted `metadata.json`/`ca.crt` sha256 equal the validated inputs, read-only, nothing else in the registry or `mtls/`, env paths, credential selects the same gateway and carries no unexpected key). File checks only: **no** gateway connection, TLS or OIDC happens here | Kubernetes readiness only; **not** evidence about sessions, TLS or authentication |
 | 2 | `create` | `openshell sandbox create` of the pinned counter (no provider, no model); records sandbox id, workload pod, policy hash, baseline identity; **Kata early-stop gate**: the one workload pod (same UID, `boundary-pair` = sandbox id, role `workload`) has `spec.runtimeClassName` exactly `kata`, baseline identity captured, `ptysize` read succeeds; `obs/kata-gate.txt` | id and pod discovered; Kata gate `verdict=pass` or STOP (the verified sandbox stays tracked for guarded cleanup) |
 | 3 | `ctl` | **A' control**: D-T1, D-T2, D-T3, then D-T4a with a MANUAL `hn-attach` typed by the harness | recorded as CONTROL; class is *Recoverable with manual action* |
 | 4 | `t1 t2 t3` | **A**: attach (typed `hn-attach`), pane close (counter keeps ticking), reattach (replay contains earlier ACK) | identity unchanged |

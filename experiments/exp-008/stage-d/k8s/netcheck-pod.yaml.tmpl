@@ -13,7 +13,8 @@
 #   ext_443=blocked|UNEXPECTED   TCP to an unrelated external host on 443 (blocked expected; anything else is a STOP)
 # TLS and the IdP HTTP endpoints are not exercised here (the image has no TLS client besides openshell, which needs a
 # credential): the server certificate chain and Service name are checked offline from the owner's public server.crt
-# (k8s/gateway-config.py), and the first `gateway login` / `sandbox get` in the `herdr` step proves TLS end to end.
+# (k8s/gateway-config.py, a prediction, not a connection); TLS and OIDC are first exercised by the first hn-attach execution
+# (`gateway login`, `sandbox get`/`connect`) in the `ctl` step. The `herdr` step's in-pod checks are file checks only.
 apiVersion: v1
 kind: Pod
 metadata:

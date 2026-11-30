@@ -245,8 +245,8 @@ def check_metadata(b, a, errs):
         errs.append("metadata.gateway_endpoint:not-the-in-cluster-service-endpoint")
     if m["auth_mode"] != "oidc":
         errs.append("metadata.auth_mode:not-oidc")
-    if not 0 < m["gateway_port"] < 65536:
-        errs.append("metadata.gateway_port:out-of-range")
+    if m["gateway_port"] != 8080:   # D1: the in-cluster gateway Service port, the only one herdr-egress allows
+        errs.append("metadata.gateway_port:not-8080")
     host = check_issuer(m["oidc_issuer"], errs)
     if m["oidc_issuer"] != a.issuer:
         errs.append("metadata.oidc_issuer:does-not-match-the-expected-issuer")
