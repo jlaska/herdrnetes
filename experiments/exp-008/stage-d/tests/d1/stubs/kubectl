@@ -12,7 +12,7 @@ case $a in
 *"set image"*) exit 0 ;;
 *"rollout status"*) [ -e "$SIM/dyn" ] && sleep 0.6; [ -e "$SIM/fail-rollout" ] && { echo "timed out (injected)" >&2; exit 1; }; exit 0 ;;
 *" wait "*) [ -e "$SIM/fail-wait" ] && exit 1; exit 0 ;;
-*" logs netcheck"*) if [ -e "$SIM/netlog" ]; then cat "$SIM/netlog"; else echo "idp_dns 192.0.2.10"; [ -e "$SIM/idp-applied" ] && echo idp_443=ok || echo idp_443=blocked; echo gw_8080=ok; echo ext_443=blocked; fi ;;
+*" logs netcheck"*) if [ -e "$SIM/netlog" ]; then cat "$SIM/netlog"; else echo "idp_dns 192.0.2.10"; [ -e "$SIM/idp-applied" ] && echo idp_443=ok || echo idp_443=blocked; echo gw_8080=ok; echo ext_dns=ok; echo ext_443=blocked; fi ;;
 *" logs "*) echo "p3 log: attached read-only" ;;
 version) exit 0 ;;
 *"get namespace kube-system"*) cat "$SIM/ks-uid" ;;

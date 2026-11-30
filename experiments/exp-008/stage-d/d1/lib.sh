@@ -166,7 +166,7 @@ KW() {
   case $f in
   "apply -f $E/rendered/"*.yaml)
     f1=${f#apply -f }
-    [[ $f1 =~ ^[A-Za-z0-9_./-]+\.yaml$ ]] && [ -r "$f1" ] || { refuse "KW $f (file)"; return 97; }
+    [[ $f1 =~ ^[A-Za-z0-9_./-]+\.yaml$ ]] && [[ $f1 != *..* ]] && [ -r "$f1" ] || { refuse "KW $f (file)"; return 97; }
     # every object must live in the run namespace; a Namespace object must BE the run namespace; nothing else
     _apply_scope_ok "$f1" || { refuse "KW $f (object outside the run namespace or a forbidden kind)"; return 97; } ;;
   "$nsx set image statefulset/$HSTS $HCTR="*)
@@ -205,6 +205,15 @@ def walk(o, why):
                 elif sorted(i.get("key") for i in v.get("items") or []) != ["ca.crt", "metadata.json"]: why.append("configmap-items")
             if k == "configMapKeyRef" or k == "configMapRef": why.append(k)
             if k == "projected": why.append("projected-volume")
+            # egress holes: an ipBlock must be IPv4 /24../32 (never 0.0.0.0/0 or a wide block), with no except-list games
+            if k == "ipBlock" and isinstance(v, dict):
+                c = str(v.get("cidr", ""))
+                try:
+                    net, ln = c.split("/"); ln = int(ln)
+                    okc = net.count(".") == 3 and 24 <= ln <= 32
+                except ValueError:
+                    okc = False
+                if not okc: why.append("ipblock:" + c)
             walk(v, why)
     elif isinstance(o, list):
         for v in o: walk(v, why)
@@ -318,6 +327,9 @@ ip4_in_cidr() {
   local n=${2%/*} l=${2#*/} m; ip4_ok "$1" && ip4_ok "$n" && [[ $l =~ ^[0-9]{1,2}$ ]] && [ "$l" -le 32 ] || return 1
   m=$(( l == 0 ? 0 : (0xFFFFFFFF << (32 - l)) & 0xFFFFFFFF )); [ $(( $(ip4_int "$1") & m )) = $(( $(ip4_int "$n") & m )) ]
 }
+# ip4_reserved / ip4_private <a.b.c.d>
+ip4_reserved() { local o=${1%%.*} t; t=$(cut -d. -f2 <<<"$1"); [ "$o" = 0 ] || [ "$o" = 127 ] || [ "$o" -ge 224 ] || { [ "$o" = 169 ] && [ "$t" = 254 ]; }; }
+ip4_private() { local o=${1%%.*} t; t=$(cut -d. -f2 <<<"$1"); [ "$o" = 10 ] || { [ "$o" = 172 ] && [ "$t" -ge 16 ] && [ "$t" -le 31 ]; } || { [ "$o" = 192 ] && [ "$t" = 168 ]; } || { [ "$o" = 100 ] && [ "$t" -ge 64 ] && [ "$t" -le 127 ]; }; }
 # idp_cidr_ok <cidr> <net-dns output>: a measured basis. At least /24 (never 0.0.0.0/0 or a wide block), and it covers
 # EVERY address the pod resolved for the IdP host. Prints the reason.
 idp_cidr_ok() {
@@ -325,8 +337,12 @@ idp_cidr_ok() {
   local l=${c#*/}
   [[ $c =~ ^[0-9.]+/[0-9]{1,2}$ ]] && ip4_ok "${c%/*}" || { echo "IDP_CIDR is not an IPv4 CIDR"; return 1; }
   [ "$l" -ge 24 ] && [ "$l" -le 32 ] || { echo "IDP_CIDR prefix must be /24../32 (no wide egress)"; return 1; }
+  ip4_reserved "${c%/*}" && { echo "IDP_CIDR is in a reserved range (loopback, link-local/metadata, multicast, 0/8, 240/4)"; return 1; }
+  [ "${IDP_CIDR_PRIVATE_OK:-0}" = 1 ] || ! ip4_private "${c%/*}" || { echo "IDP_CIDR is RFC1918/CGNAT (could be an in-cluster service); needs the owner override IDP_CIDR_PRIVATE_OK=1"; return 1; }
   [ -s "$f" ] || { echo "no pod-side DNS measurement (run 'net dns' first)"; return 1; }
-  while read -r k a; do [ "$k" = idp_dns ] || continue; n=$((n + 1)); ip4_in_cidr "$a" "$c" || { echo "IDP_CIDR does not cover the pod-resolved address $a"; return 1; }; done <"$f"
+  while read -r k a; do [ "$k" = idp_dns ] || continue; n=$((n + 1))
+    ip4_reserved "$a" && { echo "pod-resolved address $a is reserved (loopback, link-local/metadata, multicast): refusing"; return 1; }
+    ip4_in_cidr "$a" "$c" || { echo "IDP_CIDR does not cover the pod-resolved address $a"; return 1; }; done <"$f"
   [ "$n" -ge 1 ] || { echo "the pod resolved no IdP address"; return 1; }
   echo "ok covers $n pod-resolved address(es)"
 }
@@ -334,12 +350,16 @@ idp_cidr_ok() {
 net_verdict() {
   local ph=$1 f=$2 idp=$3 want a
   grep -q '^idp_dns ' "$f" || { echo "pod-side DNS returned no IdP address"; return 1; }
-  while read -r k a; do [ "$k" = idp_dns ] || continue; ip4_ok "$a" || { echo "unparsable pod-side DNS answer"; return 1; }; done <"$f"
+  while read -r k a; do [ "$k" = idp_dns ] || continue; ip4_ok "$a" || { echo "unparsable pod-side DNS answer"; return 1; }
+    ! ip4_reserved "$a" || { echo "pod-resolved IdP address $a is reserved (loopback, link-local/metadata, multicast)"; return 1; }; done <"$f"
   grep -qx 'gw_8080=ok' "$f" || { echo "gateway Service not reachable on 8080 under the D1 policy ($(grep -o '^gw_8080=.*' "$f" || echo no-output))"; return 1; }
+  grep -qx 'ext_dns=ok' "$f" || { echo "the external probe host did not resolve pod-side, so an external 'blocked' would prove nothing"; return 1; }
   grep -qx 'ext_443=blocked' "$f" || { echo "unrelated external egress is NOT blocked ($(grep -o '^ext_443=.*' "$f" || echo no-output)): default-deny not effective"; return 1; }
   want=blocked; [ "$idp" = 1 ] && want=ok
   [ "$ph" = verify ] && [ "$idp" != 1 ] && { echo "verify needs the IdP policy (run the idp step)"; return 1; }
   grep -qx "idp_443=$want" "$f" || { echo "IdP 443 expected $want, got '$(grep -o '^idp_443=.*' "$f" || echo no-output)'"; return 1; }
+  if [ "$idp" = 1 ]; then local cidr; cidr=$(cat "$E/idp-applied" 2>/dev/null)
+    while read -r k a; do [ "$k" = idp_dns ] || continue; ip4_in_cidr "$a" "$cidr" || { echo "pod-resolved IdP address $a is outside the applied IDP_CIDR $cidr (DNS changed since 'net dns')"; return 1; }; done <"$f"; fi
   echo pass
 }
 

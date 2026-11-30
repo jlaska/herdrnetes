@@ -9,6 +9,7 @@
 #   idp_dns_none          the pod resolved nothing
 #   idp_443=ok|blocked    TCP to the IdP host on 443 (blocked expected before the IdP policy, ok after it)
 #   gw_8080=ok|blocked    TCP to the in-cluster gateway Service on 8080 (ok expected)
+#   ext_dns=ok|none       the external probe host resolved pod-side (required: otherwise "blocked" below proves nothing)
 #   ext_443=blocked|UNEXPECTED   TCP to an unrelated external host on 443 (blocked expected; anything else is a STOP)
 # TLS and the IdP HTTP endpoints are not exercised here (the image has no TLS client besides openshell, which needs a
 # credential): the server certificate chain and Service name are checked offline from the owner's public server.crt
@@ -45,7 +46,7 @@ spec:
       imagePullPolicy: IfNotPresent
       command: ["/bin/bash", "-c"]
       args:
-        - 'a=$(timeout 5 getent ahostsv4 ${IDP_HOST} | awk "{print \$1}" | sort -u); if [ -n "$a" ]; then for x in $a; do echo "idp_dns $x"; done; else echo idp_dns_none; fi; timeout 5 bash -c "exec 3<>/dev/tcp/${IDP_HOST}/443" 2>/dev/null && echo idp_443=ok || echo idp_443=blocked; timeout 5 bash -c "exec 3<>/dev/tcp/${GATEWAY_SVC_DNS}/8080" 2>/dev/null && echo gw_8080=ok || echo gw_8080=blocked; timeout 5 bash -c "exec 3<>/dev/tcp/${PROBE_HOST}/443" 2>/dev/null && echo ext_443=UNEXPECTED || echo ext_443=blocked'
+        - 'a=$(timeout 5 getent ahostsv4 ${IDP_HOST} | awk "{print \$1}" | sort -u); if [ -n "$a" ]; then for x in $a; do echo "idp_dns $x"; done; else echo idp_dns_none; fi; timeout 5 bash -c "exec 3<>/dev/tcp/${IDP_HOST}/443" 2>/dev/null && echo idp_443=ok || echo idp_443=blocked; timeout 5 bash -c "exec 3<>/dev/tcp/${GATEWAY_SVC_DNS}/8080" 2>/dev/null && echo gw_8080=ok || echo gw_8080=blocked; if [ -n "$(timeout 5 getent ahostsv4 ${PROBE_HOST})" ]; then echo ext_dns=ok; else echo ext_dns=none; fi; timeout 5 bash -c "exec 3<>/dev/tcp/${PROBE_HOST}/443" 2>/dev/null && echo ext_443=UNEXPECTED || echo ext_443=blocked'
       securityContext:
         allowPrivilegeEscalation: false
         privileged: false

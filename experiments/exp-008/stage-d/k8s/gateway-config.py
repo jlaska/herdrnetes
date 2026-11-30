@@ -52,24 +52,39 @@ def refuse(errs):
 
 def read_file(path, errs, name):
     try:
-        st = os.lstat(path)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         errs.append(f"{name}:missing")
         return None
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+    except OSError:
         errs.append(f"{name}:not-a-regular-file")
         return None
-    if st.st_mode & 0o002:
-        errs.append(f"{name}:world-writable")
-        return None
-    if st.st_size == 0:
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            errs.append(f"{name}:not-a-regular-file")
+            return None
+        if st.st_mode & 0o002:
+            errs.append(f"{name}:world-writable")
+            return None
+        if st.st_mode & 0o020:
+            errs.append(f"{name}:group-writable")
+            return None
+        if st.st_uid != os.geteuid():
+            errs.append(f"{name}:not-owned-by-the-invoking-user")
+            return None
+        b = os.read(fd, MAX_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(b) == 0:
         errs.append(f"{name}:empty")
         return None
-    if st.st_size > MAX_BYTES:
+    if len(b) > MAX_BYTES:
         errs.append(f"{name}:too-large")
         return None
-    with open(path, "rb") as f:
-        b = f.read()
+    if b.startswith(b"\xef\xbb\xbf") or b"\x00" in b:
+        errs.append(f"{name}:bom-or-nul-byte")
+        return None
     for s in SECRETISH:
         if s in b:
             errs.append(f"{name}:credential-material")
@@ -122,6 +137,26 @@ def openssl(args, inp=None):
     return r.returncode, r.stdout
 
 
+def canonical_pem(ders, name, errs):
+    """Each certificate must re-encode to exactly its input DER (no trailing bytes after the certificate, which
+    `openssl x509 -inform DER` would otherwise ignore). Returns the canonical PEM that is packaged and hashed."""
+    out = []
+    for i, der in enumerate(ders):
+        rc, re_der = openssl(["x509", "-inform", "DER", "-outform", "DER"], der)
+        if rc == 127:
+            errs.append(f"{name}:openssl-unavailable")
+            return None
+        if rc != 0:
+            errs.append(f"{name}:cert{i}:unparsable")
+            return None
+        if re_der != der:
+            errs.append(f"{name}:cert{i}:trailing-or-non-canonical-bytes")
+            return None
+        b64 = base64.b64encode(der).decode("ascii")
+        out.append("-----BEGIN CERTIFICATE-----\n" + "\n".join(b64[j:j + 64] for j in range(0, len(b64), 64)) + "\n-----END CERTIFICATE-----\n")
+    return "".join(out).encode("ascii")
+
+
 def check_ca(ders, errs):
     for i, der in enumerate(ders):
         rc, out = openssl(["x509", "-inform", "DER", "-noout", "-ext", "basicConstraints"], der)
@@ -142,7 +177,7 @@ def check_ca(ders, errs):
 
 def check_server(server_b, ca_b, host, errs):
     ders = pem_certs(server_b, "server.crt", errs)
-    if errs:
+    if errs or canonical_pem(ders, "server.crt", errs) is None:
         return
     with tempfile.TemporaryDirectory() as d:
         ca, srv = os.path.join(d, "ca.pem"), os.path.join(d, "srv.pem")
@@ -166,15 +201,27 @@ def check_issuer(u, errs):
         errs.append("metadata.oidc_issuer:not-a-plain-https-url")
         return None
     h = p.hostname
-    if h == "localhost" or h.endswith(".localhost") or re.fullmatch(r"[0-9.]+|\[?[0-9a-fA-F:]+\]?", h):
+    if h == "localhost" or h.endswith(".localhost") or re.fullmatch(r"[0-9.]+", h) or ":" in h:
         errs.append("metadata.oidc_issuer:host-is-loopback-or-ip-literal")
+        return None
+    try:
+        port = p.port
+    except ValueError:
+        port = -1
+    if port not in (None, 443):
+        errs.append("metadata.oidc_issuer:port-not-443(the D1 IdP policy allows 443 only)")
         return None
     return h
 
 
 def check_metadata(b, a, errs):
+    def no_dups(pairs):
+        keys = [k for k, _ in pairs]
+        if len(keys) != len(set(keys)):
+            raise ValueError("duplicate key")
+        return dict(pairs)
     try:
-        m = json.loads(b)
+        m = json.loads(b.decode("utf-8"), object_pairs_hook=no_dups)
     except ValueError:
         errs.append("metadata.json:malformed-json")
         return None
@@ -250,11 +297,12 @@ def main():
         refuse(errs)
     host = check_metadata(meta_b, a, errs)
     ders = pem_certs(ca_b, "ca.crt", errs)
-    if ders:
+    ca_canon = canonical_pem(ders, "ca.crt", errs) if ders else None
+    if ca_canon:
         check_ca(ders, errs)
     svc = urllib.parse.urlsplit(a.endpoint).hostname or ""
     if srv_b is not None and not errs:
-        check_server(srv_b, ca_b, svc, errs)
+        check_server(srv_b, ca_canon, svc, errs)
     elif srv_b is None and a.require_server_cert:
         errs.append("server.crt:missing(required)")
     if errs:
@@ -262,14 +310,14 @@ def main():
 
     rec = {
         "metadata_sha256": hashlib.sha256(meta_b).hexdigest(),
-        "ca_sha256": hashlib.sha256(ca_b).hexdigest(),
+        "ca_sha256": hashlib.sha256(ca_canon).hexdigest(),   # of the canonical PEM actually packaged
         "ca_certificates": str(len(ders)),
         "server_cert": "verified-chain-and-service-name" if srv_b is not None else "not-supplied",
         "auth_mode": "oidc", "scopes_include_groups": "yes", "endpoint": "in-cluster-service",
         "issuer": "expected", "client_id": "expected", "audience": "expected", "gateway_name": "expected",
     }
     with open(a.out, "w") as f:
-        f.write(yaml_manifest(a, meta_b, ca_b))
+        f.write(yaml_manifest(a, meta_b, ca_canon))
     with open(a.record, "w") as f:
         for k, v in rec.items():
             f.write(f"{k}={v}\n")

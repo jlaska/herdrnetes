@@ -729,7 +729,9 @@ def t(n, c): res.append((n, bool(c)))
 t("ConfigMap kind, fixed name, run namespace, immutable", cm["kind"] == "ConfigMap" and cm["metadata"]["name"] == "exp008d-gateway-config" and cm["metadata"]["namespace"] == "herdrnetes-exp008d-1128-1200" and cm["immutable"] is True)
 t("ConfigMap carries the run label and is disposable", cm["metadata"]["labels"]["herdrnetes.io/run-id"] == "1128-1200" and cm["metadata"]["labels"]["herdrnetes.io/disposable"] == "true")
 t("exactly two keys: metadata.json and ca.crt (no server.crt, no key, no token)", sorted(cm["data"]) == ["ca.crt", "metadata.json"] and "binaryData" not in cm)
-t("data equals the validated inputs byte for byte", cm["data"]["metadata.json"] == open(sys.argv[2] + "/metadata.json").read() and cm["data"]["ca.crt"] == open(sys.argv[2] + "/ca.crt").read())
+import hashlib
+rec = dict(l.strip().split("=", 1) for l in open(f"{d}/gateway-config.txt") if "=" in l)
+t("metadata equals the validated input byte for byte; ca.crt is the canonical re-encoded PEM whose sha256 is recorded", cm["data"]["metadata.json"] == open(sys.argv[2] + "/metadata.json").read() and hashlib.sha256(cm["data"]["ca.crt"].encode()).hexdigest() == rec["ca_sha256"] and cm["data"]["ca.crt"].count("BEGIN CERTIFICATE") == 1)
 t("no private key, JWT or client secret anywhere in the rendered YAML", not any(s in open(f"{d}/{f}").read() for f in ("gateway-config.yaml", "herdr-statefulset.yaml", "p3-pod.yaml", "netcheck-pod.yaml") for s in ("PRIVATE KEY", "eyJ", "client_secret", "OPENSHELL_OIDC_CLIENT_SECRET=")))
 for f, kind in (("herdr-statefulset.yaml", "StatefulSet"), ("p3-pod.yaml", "Pod")):
     for x in yaml.safe_load_all(open(f"{d}/{f}")):
@@ -748,7 +750,7 @@ t("netcheck: no volumes, no Secret, no ConfigMap, no env, no service-account tok
 t("netcheck: restartPolicy Never and a 60 s activeDeadlineSeconds", ns["restartPolicy"] == "Never" and ns["activeDeadlineSeconds"] == 60)
 t("netcheck: same digest-pinned image, restricted context", "@sha256:" in ncc["image"] and ncc["securityContext"]["readOnlyRootFilesystem"] and ncc["securityContext"]["capabilities"]["drop"] == ["ALL"])
 a = ncc["args"][0]
-t("netcheck: probes the issuer host (DNS + 443), the gateway Service 8080 and the external probe host, each with timeout 5", "getent ahostsv4 idp.example.invalid" in a and "/dev/tcp/idp.example.invalid/443" in a and "/dev/tcp/gw.gwns.svc.cluster.local/8080" in a and "/dev/tcp/example.com/443" in a and a.count("timeout 5") == 4)
+t("netcheck: probes the issuer host (DNS + 443), the gateway Service 8080 and the external probe host, each with timeout 5, external host resolved first", "getent ahostsv4 idp.example.invalid" in a and "/dev/tcp/idp.example.invalid/443" in a and "/dev/tcp/gw.gwns.svc.cluster.local/8080" in a and "/dev/tcp/example.com/443" in a and a.count("timeout 5") == 5 and "getent ahostsv4 example.com" in a)
 for n, ok in res: print(("ok   " if ok else "FAIL ") + n)
 PY
 o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" UV_CACHE_DIR="$HOME/.cache/uv" uv run --no-project --offline --with pyyaml python -I "$SC/cm.py" "$SC/rg" "$GWX" 2>&1)
@@ -783,6 +785,14 @@ gwreset; rm "$GWX/server.crt"; refuses "server.crt required in live mode" "serve
 gwreset; rm "$GWX/server.crt"; o=$(gr GW_REQUIRE_SERVER_CERT=0); chk "server.crt optional outside live (exit 0)" 0 "$?"; chk "...recorded as not supplied" 1 "$(grep -cx 'server_cert=not-supplied' "$SC/rg/gateway-config.txt")"
 gwreset; chmod 666 "$GWX/metadata.json"; refuses "world-writable input" "metadata.json:world-writable"
 gwreset; ln -sf /etc/hostname "$GWX/ca.crt"; refuses "symlinked input" "ca.crt:not-a-regular-file"
+gwreset; env -i PATH="$UVBIN:/usr/bin:/bin" UV_CACHE_DIR="$HOME/.cache/uv" uv run --no-project --offline python -I -c "import base64,re,sys; t=open(sys.argv[1]).read(); b=base64.b64decode(''.join(re.search(r'-----BEGIN CERTIFICATE-----(.*?)-----END', t, re.S).group(1).split()))+b'APPENDED-BYTES'; e=base64.b64encode(b).decode(); open(sys.argv[1],'w').write('-----BEGIN CERTIFICATE-----\\n'+chr(10).join(e[i:i+64] for i in range(0,len(e),64))+'\\n-----END CERTIFICATE-----\\n')" "$GWX/ca.crt"; refuses "bytes appended inside the CA certificate's DER" "ca.crt:cert0:trailing-or-non-canonical-bytes"
+gwreset; chmod 664 "$GWX/metadata.json"; refuses "group-writable input" "metadata.json:group-writable"
+gwreset; printf '\xef\xbb\xbf' | cat - "$GWX/metadata.json" >"$GWX/m2" && mv "$GWX/m2" "$GWX/metadata.json" && chmod 644 "$GWX/metadata.json"; refuses "metadata with a BOM" "metadata.json:bom-or-nul-byte"
+gwreset; sed -i 's/^{/{"auth_mode":"mtls",/' "$GWX/metadata.json"; refuses "duplicate key in metadata" "metadata.json:malformed-json"
+gwreset; meta 'm["oidc_issuer"]="https://idp.example.invalid:8443/application/o/openshell/"'; refuses "issuer on a non-443 port" "metadata.oidc_issuer:port-not-443"
+gwreset; meta 'm["oidc_issuer"]="https://[::1]/x/"'; refuses "issuer is an IPv6 literal" "metadata.oidc_issuer:host-is-loopback-or-ip-literal"
+gwreset; o=$(gr IDP_CIDR=0.0.0.0/0); chk "render refuses IDP_CIDR=0.0.0.0/0" 2 "$?"
+gwreset; o=$(gr IDP_CIDR=192.0.0.0/16); chk "render refuses a wide IDP_CIDR (/16)" 2 "$?"
 gwreset; o=$(gr POD_GATEWAY_NAME=../x); chk "render refuses a path-like gateway name" 2 "$?"
 gwreset; o=$(gr OIDC_EXPECT_AUDIENCE=); chk "render refuses missing expected audience" 2 "$?"
 
@@ -801,6 +811,9 @@ cmmut 'o.pop("immutable")'; refused "mutable ConfigMap" dry-run "cp '$SC/cm-bad.
 refused "a pod mounting another ConfigMap" dry-run "sed 's/name: exp008d-gateway-config/name: openshell-client-tls/' '$SC/rg/p3-pod.yaml' >\"\$E/rendered/p3-bad.yaml\"; KW apply -f \"\$E/rendered/p3-bad.yaml\""
 refused "a pod projecting an extra ConfigMap key" dry-run "sed 's|- key: ca.crt|- key: tls.key|' '$SC/rg/herdr-statefulset.yaml' >\"\$E/rendered/sts-bad.yaml\"; KW apply -f \"\$E/rendered/sts-bad.yaml\""
 refused "KW apply of an empty manifest" dry-run ": >\"\$E/rendered/empty.yaml\"; KW apply -f \"\$E/rendered/empty.yaml\""
+refused "a NetworkPolicy opening 0.0.0.0/0" dry-run "printf 'apiVersion: networking.k8s.io/v1\\nkind: NetworkPolicy\\nmetadata: {name: x, namespace: herdrnetes-exp008d-1128-1200}\\nspec: {podSelector: {}, egress: [{to: [{ipBlock: {cidr: 0.0.0.0/0}}]}]}\\n' >\"\$E/rendered/np-bad.yaml\"; KW apply -f \"\$E/rendered/np-bad.yaml\""
+refused "a NetworkPolicy with a /16 ipBlock" dry-run "printf 'apiVersion: networking.k8s.io/v1\\nkind: NetworkPolicy\\nmetadata: {name: x, namespace: herdrnetes-exp008d-1128-1200}\\nspec: {podSelector: {}, egress: [{to: [{ipBlock: {cidr: 192.0.0.0/16}}]}]}\\n' >\"\$E/rendered/np-bad.yaml\"; KW apply -f \"\$E/rendered/np-bad.yaml\""
+refused "KW apply path with .." dry-run "mkdir -p \"\$E/rendered/sub\"; cp '$SC/rg/netcheck-pod.yaml' \"\$E/rendered/x.yaml\"; KW apply -f \"\$E/rendered/sub/../x.yaml\""
 refused "KW delete of another pod name than netcheck/p3" dry-run "KW -n \$NS delete pod netcheck2 --wait=true --timeout=60s"
 
 echo "-- 15c. harness wiring (stub-exec): pre/apply/herdr gateway checks"
@@ -846,16 +859,21 @@ for c in "0.0.0.0/0|prefix must be" "192.0.0.0/16|prefix must be" "198.51.100.0/
   newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep net:dns >/dev/null; r=$(IDP_CIDR=${c%%|*} runstep idp)
   if [ "${c#*|}" = ok ]; then chk "idp accepts ${c%%|*} (exactly the pod-resolved address)" 0 "$r"; else chk "idp refuses IDP_CIDR=${c%%|*}" 3 "$r"; has "...reason (${c%%|*})" "${c#*|}" "$(cat "$SC/step.out")"; hasnt "...and applies nothing (${c%%|*})" "networkpolicy-idp" "$(cat "$SIM/kubectl-calls")"; fi; done
 netbad() { newsim; runstep pre >/dev/null; runstep apply >/dev/null; printf '%b' "$2" >"$SIM/netlog"; r=$(runstep net:dns); chk "net dns STOPs: $1" 3 "$r"; has "...$1: reason" "$3" "$(cat "$SC/step.out")"; [ ! -e "$SIM/netcheck-exists" ] && ok "...$1: pod deleted before the verdict" || bad "...$1: pod left"; }
-netbad "external egress not blocked" 'idp_dns 192.0.2.10\nidp_443=blocked\ngw_8080=ok\next_443=UNEXPECTED\n' "NOT blocked"
-netbad "gateway unreachable" 'idp_dns 192.0.2.10\nidp_443=blocked\ngw_8080=blocked\next_443=blocked\n' "gateway Service not reachable"
-netbad "IdP reachable before its policy (default-deny not effective)" 'idp_dns 192.0.2.10\nidp_443=ok\ngw_8080=ok\next_443=blocked\n' "IdP 443 expected blocked"
-netbad "pod DNS returns nothing" 'idp_dns_none\nidp_443=blocked\ngw_8080=ok\next_443=blocked\n' "returned no IdP address"
+netbad "external probe host unresolvable (a 'blocked' would prove nothing)" 'idp_dns 192.0.2.10\nidp_443=blocked\ngw_8080=ok\next_dns=none\next_443=blocked\n' "did not resolve pod-side"
+netbad "pod-resolved IdP address is link-local/metadata" 'idp_dns 169.254.169.254\nidp_443=blocked\ngw_8080=ok\next_dns=ok\next_443=blocked\n' "is reserved"
+netbad "external egress not blocked" 'idp_dns 192.0.2.10\nidp_443=blocked\ngw_8080=ok\next_dns=ok\next_443=UNEXPECTED\n' "NOT blocked"
+netbad "gateway unreachable" 'idp_dns 192.0.2.10\nidp_443=blocked\ngw_8080=blocked\next_dns=ok\next_443=blocked\n' "gateway Service not reachable"
+netbad "IdP reachable before its policy (default-deny not effective)" 'idp_dns 192.0.2.10\nidp_443=ok\ngw_8080=ok\next_dns=ok\next_443=blocked\n' "IdP 443 expected blocked"
+netbad "pod DNS returns nothing" 'idp_dns_none\nidp_443=blocked\ngw_8080=ok\next_dns=ok\next_443=blocked\n' "returned no IdP address"
 netbad "no output at all (pod failed or timed out)" '' "returned no IdP address"
 newsim; runstep pre >/dev/null; runstep apply >/dev/null; touch "$SIM/netcheck-exists"; : >"$SIM/kubectl-calls"; r=$(runstep net:dns); chk "net STOPs if a netcheck pod already exists" 3 "$r"; hasnt "...and applies nothing" "netcheck-pod.yaml" "$(cat "$SIM/kubectl-calls")"
 newsim; echo absent >"$SIM/phase"; runstep pre >/dev/null; runstep apply >/dev/null; touch "$SIM/fail-delete-netcheck"; r=$(runstep net:dns); chk "net STOPs when the pod cannot be deleted" 3 "$r"
 rm -f "$SIM/fail-delete-netcheck"; : >"$SIM/kubectl-calls"; runstep cleanup >/dev/null; has "cleanup deletes a leftover netcheck pod" "delete pod netcheck --wait=true --timeout=60s" "$(cat "$SIM/kubectl-calls")"
 a=$(firstline "$SIM/kubectl-calls" "delete pod netcheck"); b=$(firstline "$SIM/kubectl-calls" "delete namespace"); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && ok "...before the namespace" || bad "netcheck/namespace cleanup order [$a $b]"
 newsim; runstep pre >/dev/null; runstep apply >/dev/null; touch "$SIM/netcheck-sticky"; r=$(runstep net:dns); chk "net STOPs when the pod is still present after delete" 3 "$r"; has "...reason" "still present" "$(cat "$SC/step.out")"
+r=$(L dry-run 'printf "idp_dns 169.254.169.254\n" >"$E/nd.txt"; idp_cidr_ok 169.254.169.254/32 "$E/nd.txt"' 2>&1); has "unit: idp_cidr_ok refuses a reserved (metadata) range (defence in depth behind net dns)" "reserved range" "$r"
+newsim; runstep pre >/dev/null; runstep apply >/dev/null; printf 'idp_dns 100.64.0.20\nidp_443=blocked\ngw_8080=ok\next_dns=ok\next_443=blocked\n' >"$SIM/netlog"; runstep net:dns >/dev/null; r=$(IDP_CIDR=100.64.0.20/32 runstep idp); chk "idp refuses an RFC1918 address without the owner override" 3 "$r"; has "...reason" "IDP_CIDR_PRIVATE_OK=1" "$(cat "$SC/step.out")"
+newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep net:dns >/dev/null; IDP_CIDR=192.0.2.0/24 runstep idp >/dev/null; printf 'idp_dns 192.0.2.10\nidp_dns 198.51.100.7\nidp_443=ok\ngw_8080=ok\next_dns=ok\next_443=blocked\n' >"$SIM/netlog"; r=$(runstep net:verify); chk "net verify STOPs when DNS now returns an address outside the applied IDP_CIDR" 3 "$r"; has "...reason" "outside the applied IDP_CIDR" "$(cat "$SC/step.out")"
 chk "unit: ip4_in_cidr inside" 0 "$(L dry-run 'ip4_in_cidr 192.0.2.77 192.0.2.0/24; echo $?' 2>/dev/null)"
 chk "unit: ip4_in_cidr outside" 1 "$(L dry-run 'ip4_in_cidr 192.0.3.1 192.0.2.0/24; echo $?' 2>/dev/null)"
 chk "unit: ip4_ok rejects 256" 1 "$(L dry-run 'ip4_ok 192.0.2.256; echo $?' 2>/dev/null)"

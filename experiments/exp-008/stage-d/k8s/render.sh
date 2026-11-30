@@ -33,7 +33,7 @@ case $GATEWAY_SVC_DNS in localhost* | 127.* | *.localhost | ::1 | 0.0.0.0) echo 
 [[ $GATEWAY_PORT == 8080 ]] || { echo "render: gateway port must be 8080 (policy allows only 8080)" >&2; exit 2; }
 [[ $GATEWAY_NS =~ ^[a-z0-9-]{1,63}$ && $CRED_SECRET =~ ^[a-z0-9.-]{1,63}$ && $HOME_PVC_SIZE =~ ^[0-9]+(Mi|Gi)$ ]] || { echo "render: bad parameter" >&2; exit 2; }
 [[ $GATEWAY_POD_LABEL_KEY =~ ^[A-Za-z0-9./_-]{1,63}$ && $GATEWAY_POD_LABEL_VALUE =~ ^[A-Za-z0-9._-]{1,63}$ ]] || { echo "render: bad label" >&2; exit 2; }
-[ -z "${IDP_CIDR:-}" ] || [[ $IDP_CIDR =~ ^[0-9.]+/[0-9]{1,2}$ ]] || { echo "render: bad IDP_CIDR" >&2; exit 2; }
+[ -z "${IDP_CIDR:-}" ] || { [[ $IDP_CIDR =~ ^[0-9.]+/[0-9]{1,2}$ ]] && [ "${IDP_CIDR#*/}" -ge 24 ] && [ "${IDP_CIDR#*/}" -le 32 ]; } || { echo "render: bad IDP_CIDR (IPv4, /24../32 only)" >&2; exit 2; }
 P3_IMAGE=${P3_IMAGE:-$HERDR_IMAGE}; P3_WORD=${P3_WORD:-p3tok}; SBX=exp008d-$RUN
 [[ $P3_IMAGE =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ && $P3_WORD =~ ^[a-z0-9]{3,32}$ ]] || { echo "render: bad P3 parameter" >&2; exit 2; }
 export P3_IMAGE P3_WORD SBX LIVE_HERDR_NS STORAGE_CLASS POD_GATEWAY_NAME GATEWAY_SVC_DNS
