@@ -30,13 +30,32 @@ All of these are owner steps. The harness never creates, reads or deletes a cred
    In-pod tools the harness scripts need, checked in the local `exp008d-herdr:hB-r1` image under `--network=none`: bash, sh, find, grep, sed, awk (mawk), tr, cat, tail, ls, wc, sleep, timeout, date, printenv, stty, ps, pidof and `script` (util-linux) are present. `jq` and `python3` are absent and are **not** used in-pod (jq runs on the workstation only). bash `/dev/tcp` works for the egress probe.
    Exported as `IMG_HA`, `IMG_HB`, `IMG_HB2` (`name@sha256:<64 hex>`).
 3. The run-scoped gateway credential **Secret** in the scratch namespace, referenced by name (`CRED_SECRET`). The manifest does not contain it.
-   The owner creates it after `apply` (which creates the namespace) and before `herdr` (which checks it by name and never reads it).
+   The owner creates it after `net verify` (the namespace exists from `apply`) and before `herdr` (which checks it by name and never reads it).
+   Its `env` file holds `OPENSHELL_OIDC_CLIENT_SECRET`, `OPENSHELL_GATEWAY=<POD_GATEWAY_NAME>` and `OPENSHELL_WORKSPACE=exp008d`, and nothing else
+   (`OPENSHELL_SYSTEM_GATEWAY_DIR` now comes from the pod env; if present in the file it must equal `/etc/openshell-d1`). The `herdr` step checks this.
+3a. **Gateway bootstrap inputs (non-secret; d1-preflight.md §3.1).** The owner places, in `$HX/d1-gateway/` (outside the repository), exactly:
+   `metadata.json` (the OpenShell gateway registration as the D1 pod must see it: `name` = `POD_GATEWAY_NAME`, `auth_mode` `oidc`,
+   `gateway_endpoint` = `https://<GATEWAY_SVC_DNS>:8080`, issuer, client id, audience, scopes including `groups`), `ca.crt` (the PUBLIC CA that signs
+   the gateway server certificate) and `server.crt` (the gateway's PUBLIC server certificate, used only to verify the chain and that it covers
+   `GATEWAY_SVC_DNS`; never packaged). Any other file is refused. `pre` validates them with `k8s/gateway-config.py` against the site values
+   `POD_GATEWAY_NAME`, `OIDC_EXPECT_ISSUER`, `OIDC_EXPECT_CLIENT_ID`, `OIDC_EXPECT_AUDIENCE` and renders the run-scoped, immutable ConfigMap
+   `exp008d-gateway-config` (keys `metadata.json`, `ca.crt` only). `apply` creates it in the run namespace. It is mounted read-only at
+   `/etc/openshell-d1` (`OPENSHELL_SYSTEM_GATEWAY_DIR`) in the Herdr and P3 pods, with `HN_ATTACH_MTLS_DIR=/etc/openshell-d1/gateways/<gw>/mtls`.
+   `openshell-client-tls` and every private key are never used: with OIDC the v0.1.9 CLI needs only `ca.crt` (`OS/crates/openshell-cli/src/tls.rs`
+   `sdk_client_config`). Validation refusals print reason codes only, never file content. `gateway_port` must be 8080.
+   **Verification stages** (d1-preflight.md §3.1a): (1) *offline* at `pre`: `server.crt` chains to `ca.crt` and covers `GATEWAY_SVC_DNS`;
+   (2) *in-pod preflight* at `herdr`: file checks only (mounted metadata/CA equal the validated files; the credential selects that gateway). They
+   do **not** establish TLS or OIDC, and no `openshell` command runs in the pod at `herdr`; (3) *live TLS + OIDC*: the first `hn-attach`
+   execution (the manual attach in `ctl`, after `create` and the Kata gate, under the D1 authorization) performs the first `gateway login`
+   and the first gateway connection.
 4. **Operator route (O-3, owner-defined).** Operator-side `sandbox create/delete/get/list` may reuse the Stage C operator route. Nothing the Herdr pod
    (or the P3 pod) uses may be a loopback port-forward or any tunnel: the pod's gateway endpoint must be the in-cluster Service, checked at `pre`
    and read back from the pod. The harness also refuses a loopback `OPERATOR_GW_ENDPOINT`.
 5. H_A (Herdr 0.9.4) approval for D1 (`H_A_APPROVED=1`); otherwise `t6` and `t5b` are recorded NOT RUN.
 6. `$HX/site-d1.env` with `GATEWAY_SVC_DNS`, `GATEWAY_NS`, `GATEWAY_POD_LABEL_KEY/VALUE`, `CRED_SECRET`, `CTX`, `KUBECTL_BIN`,
-   `OPENSHELL_BIN` (pinned CLI, sha256 checked by the owner), `PIN_KUBE_SYSTEM_UID`, `PROBE_HOST`. No internal names go in the repository.
+   `OPENSHELL_BIN` (pinned CLI, sha256 checked by the owner), `PIN_KUBE_SYSTEM_UID`, `PROBE_HOST`, `POD_GATEWAY_NAME`, `OIDC_EXPECT_ISSUER`,
+   `OIDC_EXPECT_CLIENT_ID`, `OIDC_EXPECT_AUDIENCE`. No internal names go in the repository. `IDP_CIDR` is **not** a site value: it is measured
+   pod-side by `net dns` and passed to the `idp` step only.
 7. An isolated OpenShell CLI registration `exp008d` (owner login) reaching the gateway by a route that is **not** loopback or a tunnel.
 8. GitOps freeze as in Stage C if the owner requires it.
 9. **OpenShell workspace `exp008d` (pre-D1 correction, `reports/pre-d1-readiness.md` §5).** The v0.1.9 CLI falls back to `default` silently
@@ -53,15 +72,37 @@ All of these are owner steps. The harness never creates, reads or deletes a cred
 
 ## 3. Run sequence
 
-`staged1.sh [--dry-run|--stub-exec|--live] <RUN> <step>`; the default is `--dry-run`. Each mutating step is single-attempt.
+`staged1.sh [--dry-run|--stub-exec|--live] <RUN> <step> [arg]`; the default is `--dry-run`. Each mutating step is single-attempt.
 After a STOP (exit 3) only `cleanup` and `report` run.
+
+**Revised order (this PR).** Each item maps onto a step boundary; items 4, 6 and 11 are owner actions.
+
+| # | Action | Step |
+|---|---|---|
+| 1 | Verify target cluster (kube-system UID pin, context) and run identity (`RUN`, approval file, workspace `exp008d`) | `pre` |
+| 2 | Render the approved manifests; validate the owner's gateway inputs; render the gateway ConfigMap and the netcheck pod | `pre` |
+| 3 | Create the disposable namespace and the default-deny + DNS/gateway NetworkPolicies | `apply` |
+| 4 | Populate the run-scoped gateway metadata/CA ConfigMap from the owner's validated `$HX/d1-gateway` inputs | `apply` (inputs owner-supplied, item 3a) |
+| 5 | Bounded network reachability preflight: measure pod-side IdP DNS; apply the IdP policy for a measured `IDP_CIDR`; re-verify | `net dns` → `idp` → `net verify` |
+| 6 | Privately create the run-scoped credential Secret | OWNER (d1-preflight.md §4) |
+| 7 | Create the D1 Herdr workload | `herdr` |
+| 8 | Verify credential (perm, workspace), gateway metadata, CA and workspace prerequisites in the pod (file checks only; TLS/OIDC are first exercised by the first `hn-attach` in `ctl`) | `herdr` (`credperm`, `credws`, `gwcfg`) |
+| 9 | Create the one D1 sandbox | `create` |
+| 10 | Verify Kata RuntimeClass, baseline process identity and PTY size; STOP before `ctl` on any failure | `create` (Kata gate) |
+| 11 | Continue only under a separate D1 execution authorization | `ctl` onward |
+
+`live` mode enforces the order: `herdr` STOPs unless `net verify` passed in this run, and no step after `create` runs unless the Kata gate
+record says `verdict=pass`. A run that ends after item 5 (network preflight only) is cleaned up with `cleanup` and does not count as a D1 attempt.
 
 | # | Step | Does | Gate |
 |---|---|---|---|
 | 0 | `pre` | endpoint refusal (in-cluster Service only, port 8080, never loopback or a tunnel), cluster pin, pre inventory, manifest render with H_A | endpoint and pin must pass |
-| 1a | `apply` | `kubectl apply` of the namespace and NetworkPolicy; then **owner creates the Secret** | |
-| 1b | `herdr` | Secret present (by name), apply StatefulSet, rollout, reads back `HN_GATEWAY_ENDPOINT` from the pod and re-checks it; **credential-file preflight** (below) | Kubernetes readiness only; **not** evidence about sessions |
-| 2 | `create` | `openshell sandbox create` of the pinned counter (no provider, no model); records sandbox id, workload pod, policy hash, baseline identity | id and pod discovered |
+| 1a | `apply` | `kubectl apply` of the namespace, NetworkPolicy and the gateway ConfigMap `exp008d-gateway-config` | |
+| 1n | `net dns` | one netcheck pod (no Secret/ConfigMap/token, 60 s deadline): pod-side IdP DNS answer, gateway Service 8080, unrelated external 443; deleted and verified gone | gateway ok, external blocked, IdP blocked (no IdP policy yet), ≥1 pod-resolved address |
+| 1i | `idp` | `IDP_CIDR` (owner, from `obs/net-dns.txt`) applied as `networkpolicy-idp` | /24..32, covers every pod-resolved address; never 0.0.0.0/0 |
+| 1v | `net verify` | the same pod again; then **owner creates the Secret** | IdP 443 ok, gateway ok, external still blocked |
+| 1b | `herdr` | `net verify` passed (live), Secret and ConfigMap present (by name), apply StatefulSet, rollout, reads back `HN_GATEWAY_ENDPOINT` from the pod and re-checks it; **credential-file preflight** (below); **gateway bootstrap preflight** `gwcfg` (mounted `metadata.json`/`ca.crt` sha256 equal the validated inputs, read-only, nothing else in the registry or `mtls/`, env paths, credential selects the same gateway and carries no unexpected key). File checks only: **no** gateway connection, TLS or OIDC happens here | Kubernetes readiness only; **not** evidence about sessions, TLS or authentication |
+| 2 | `create` | `openshell sandbox create` of the pinned counter (no provider, no model); records sandbox id, workload pod, policy hash, baseline identity; **Kata early-stop gate**: the one workload pod (same UID, `boundary-pair` = sandbox id, role `workload`) has `spec.runtimeClassName` exactly `kata`, baseline identity captured, `ptysize` read succeeds; `obs/kata-gate.txt` | id and pod discovered; Kata gate `verdict=pass` or STOP (the verified sandbox stays tracked for guarded cleanup) |
 | 3 | `ctl` | **A' control**: D-T1, D-T2, D-T3, then D-T4a with a MANUAL `hn-attach` typed by the harness | recorded as CONTROL; class is *Recoverable with manual action* |
 | 4 | `t1 t2 t3` | **A**: attach (typed `hn-attach`), pane close (counter keeps ticking), reattach (replay contains earlier ACK) | identity unchanged |
 | 5 | `t4a` | graceful Herdr pod replacement (grace 30 s); the harness sends **nothing** to the restored pane | identity, automatic reattach and lease (see 4) |
@@ -151,7 +192,9 @@ traffic, no blocked-destination probe). Item (vii) (gateway audit per principal)
 
 ## 7. Stop rules (D1 adaptation of section 6.3; there is no spend rule)
 
-STOP, then cleanup only, on: an identity change at any event; any wrapper refusal (an action outside the allowlist was attempted);
+STOP, then cleanup only, on: a gateway input refusal at `pre`; a failed network preflight (`net dns`/`net verify`) or an `IDP_CIDR` that is
+wider than /24 or does not cover the pod-measured addresses; a missing ConfigMap or a failed `gwcfg` check at `herdr`; a failed Kata gate at
+`create` (RuntimeClass not exactly `kata`, workload identity changed or ambiguous, baseline identity or PTY size not captured); an identity change at any event; any wrapper refusal (an action outside the allowlist was attempted);
 a credential refusal seen in the hn-attach log; a key or JWT outside the excluded paths; a sandbox policy hash change; wall clock over
 `WALL_MAX` (5400 s); a failed rollout or a Herdr pod that is not Ready. Exit 3 is a STOP, exit 4 a harness precondition failure.
 
@@ -159,7 +202,7 @@ a credential refusal seen in the hn-attach log; a key or JWT outside the exclude
 
 `cleanup` is repeatable, needs no `once`, and is safe after a failure at any point. Order:
 
-1. kill only the scripted client PID this run recorded;
+1. kill only the scripted client PID this run recorded (the netcheck and P3 pods are deleted with the namespace step below, before the namespace);
 2. **discover** the sandbox (`present` | `absent` | `ambiguous:<why>` | `mismatch:<why>`, as Stage C4 `sbx_discover`); delete only on `present`,
    and only when id/name/run-label match what this run created. After a create that failed after admission (id unknown) the run-unique
    name **and** label must both match. Any other result leaves the sandbox alone and records `residue-owner.txt`;
@@ -192,8 +235,10 @@ Owner steps after cleanup: revoke the run credential and delete its Secret if it
 
 ## 9. Mutation allowlist (summary; enforced in `lib.sh`, tested in `tests/d1/run.sh`)
 
-- `kubectl`: run namespace only; `apply -f` of the rendered Namespace, Service, StatefulSet, NetworkPolicy; `set image` (digest only);
-  `delete pod herdr-0` (grace 30, or 0 with force); `rollout status`; `delete pvc -l <run label>`; `delete namespace <run ns>` (label-checked).
+- `kubectl`: run namespace only; `apply -f` of the rendered Namespace, Service, StatefulSet, NetworkPolicy, Pod (P3, netcheck) and the one
+  ConfigMap `exp008d-gateway-config` (immutable, keys `metadata.json` and `ca.crt` only, no private key; a pod may mount no other ConfigMap and
+  only those two keys; an empty manifest is refused); `set image` (digest only); `delete pod herdr-0` (grace 30, or 0 with force);
+  `delete pod p3|netcheck --wait=true --timeout=60s`; `rollout status`; `delete pvc -l <run label>`; `delete namespace <run ns>` (label-checked).
   Never `-n herdrnetes-exp`, `port-forward`, `scale`, `exec` outside the fixed scripts, or any client-redirecting option.
 - `kubectl exec`: fixed scripts only, in `herdr-0` or in **this** run's workload pod after a label and UID check (read-only identity capture).
 - `herdr`: `pane list|read|send-text|send-keys|close|split`, `workspace create`, `status server`. Printable operands only; keys `Enter|Escape|Up|Down`;

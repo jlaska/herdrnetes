@@ -13,13 +13,13 @@ Hostnames, addresses and the kube-system UID are written as placeholders.
 |---|---|
 | D-5 images (local) | **Ready to publish, pending owner authorization** (§2) |
 | P2 local round trip with the D1 `hn-attach` | **PASS 67/0/0** after a narrow harness fix (§2.6a) |
-| Gateway metadata + CA delivery to the Herdr pod | **BLOCKED: template gap** (§3.1) |
+| Gateway metadata + CA delivery to the Herdr pod | **RESOLVED offline (follow-up PR, §3.1a)**; owner inputs pending (§8) |
 | Cluster identity, scratch namespace, gateway Service | PASS (§3.2) |
-| NetworkPolicies (DNS, gateway) | PASS as rendered; IdP path **PENDING D1 PREFLIGHT** (§3.3) |
+| NetworkPolicies (DNS, gateway) | PASS as rendered; IdP path **PENDING bounded preflight** (§3.3; harness steps `net dns` → `idp` → `net verify`) |
 | Credential Secret procedure | Prepared (§4); app password expires 2026-12-04 |
 | Audit capture (stdout OCSF) | Prepared; the positive control is captured in-run (§5) |
 | Cleanup | PASS (design) (§6) |
-| Kata | Not BLOCKED; PENDING D1 items (kata-compat.md §5) |
+| Kata | Not BLOCKED; early-stop gate implemented in `create` (§3.4); PENDING D1 items (kata-compat.md §5) |
 
 ## 2. D-5 image publication package (for owner approval; not executed)
 
@@ -136,6 +136,51 @@ with `items` paths `gateways/<gateway>/metadata.json` and `gateways/<gateway>/mt
 and the entrypoint allowlist), applied by the `apply`/`herdr` steps, with offline tests. The CA certificate and metadata are not
 secret, but they carry internal names: they come from the owner's `$HX` at run time and are never committed.
 
+### 3.1a Resolution (follow-up PR to #56; offline only, not exercised against a cluster)
+
+- **Inputs.** The owner places `metadata.json`, `ca.crt` and the public `server.crt` in `$HX/d1-gateway/` (§8). Nothing from them is committed.
+- **Validation** (`k8s/gateway-config.py`, run by `render.sh` at `pre`). Refuses: any other file in the directory (e.g. `tls.key`,
+  `oidc_token.json`); symlinks, world-writable, empty or > 64 KiB files; any `PRIVATE KEY`, `client_secret`, `access_token`, `refresh_token`,
+  `OPENSHELL_OIDC_CLIENT_SECRET` or JWT-shaped text in any file; metadata that is not a JSON object with exactly the v0.1.9 `GatewayMetadata`
+  fields `name`, `gateway_endpoint`, `is_remote`, `gateway_port`, `auth_mode`, `oidc_issuer`, `oidc_client_id`, `oidc_audience`, `oidc_scopes`
+  (an unknown field is refused, so no remote/SSH, edge or VM field and no credential-shaped key can ride along); `name` ≠ `POD_GATEWAY_NAME`;
+  `gateway_endpoint` ≠ `https://<GATEWAY_SVC_DNS>:8080` (the in-cluster Service, never loopback); `auth_mode` ≠ `oidc`; issuer, client id or
+  audience ≠ the owner's expected values; an issuer that is not a plain https URL; scopes without `groups`; a CA file with anything but
+  CERTIFICATE blocks, or a certificate that does not parse, does not re-encode to exactly its own DER (bytes hidden after the certificate),
+  is not `CA:TRUE` or is expired (the ConfigMap carries the canonical re-encoded PEM, and that is what is hashed); a BOM, NUL byte or duplicate
+  JSON key; a group-writable file or one not owned by the invoking user (inputs are opened `O_NOFOLLOW` and read bounded); an issuer on a port
+  other than 443 or with an IP-literal host; in live mode, a missing `server.crt`, one not signed
+  by `ca.crt` for `sslserver`, expired, or not covering `GATEWAY_SVC_DNS`. Reasons are printed as codes; file content is never echoed.
+- **Packaging.** An immutable ConfigMap `exp008d-gateway-config` in `herdrnetes-exp008d-<RUN>` with keys `metadata.json` and `ca.crt` only
+  (`server.crt` is never packaged), rendered as JSON-encoded strings so no content can alter the document structure. `apply` creates it; the
+  KW apply guard refuses any other ConfigMap name, extra keys, `binaryData`, a mutable ConfigMap, a private-key marker, a pod mounting another
+  ConfigMap or other keys, and an empty manifest.
+- **Mounts.** Herdr StatefulSet and P3 pod: `configMap` volume, `optional: false`, `defaultMode 0444`, `readOnly: true`, at `/etc/openshell-d1`,
+  items `gateways/<gw>/metadata.json` and `gateways/<gw>/mtls/ca.crt`; env `OPENSHELL_SYSTEM_GATEWAY_DIR=/etc/openshell-d1` and
+  `HN_ATTACH_MTLS_DIR=/etc/openshell-d1/gateways/<gw>/mtls`. The existing entrypoint allowlist passes both to the Herdr server env, and the
+  unchanged `hn-attach` symlinks the CA directory into its tmpfs XDG config (new offline hn-attach scenario `d1bootstrap`, with a kubelet-style
+  `..data` layout). Issuer, audience, client id and `groups` come only from the metadata; the identity is only the Secret's service-account
+  client secret (`hn-attach` still strips `OPENSHELL_GATEWAY_INSECURE`, `OPENSHELL_GATEWAY_ENDPOINT` and every `OPENSHELL_TLS_*`).
+  `openshell-client-tls` is not referenced anywhere (test-asserted).
+- **In-pod check** (`herdr` step, fixed script `gwcfg`, booleans and public-file hashes only): the mounted `metadata.json` and `ca.crt` have the
+  validated sha256 and are not writable; the registry root holds only `gateways`, which holds exactly one gateway, whose `mtls/` holds only
+  `ca.crt` (no `tls.crt`/`tls.key`, no `active_gateway`); both env paths match; the credential file has exactly one `OPENSHELL_GATEWAY` equal
+  to `POD_GATEWAY_NAME`, no `OPENSHELL_SYSTEM_GATEWAY_DIR` other than `/etc/openshell-d1`, and no key outside the hn-attach allowlist. Any
+  failure STOPs before `create`.
+- **When each property is verified (three distinct stages; only stage 3 is a gateway connection):**
+  1. *Offline validation* (`pre`, workstation, `k8s/gateway-config.py`): the owner's public `server.crt` chains to the supplied `ca.crt`
+     for `sslserver` and covers `GATEWAY_SVC_DNS`; the metadata names that endpoint, the expected issuer, client id and audience, and `groups`.
+     This predicts that TLS hostname verification *should* pass. It is not a connection.
+  2. *In-pod preflight* (`herdr`, fixed scripts `credperm`, `credws`, `gwcfg`): kubelet projected exactly the validated `metadata.json` and
+     `ca.crt` at the expected read-only paths, the env points at them, and the credential file selects the same gateway and workspace. These are
+     **file checks only**. The Herdr pod starting and these checks passing do **not** show TLS connectivity, that the CLI accepts the metadata,
+     or OIDC authentication; no `openshell` command runs in the pod during `herdr`.
+  3. *Live TLS and OIDC* (first `hn-attach` execution): the first `gateway login` (IdP TLS, discovery and the client-credentials token for the
+     service account) and the first `sandbox get` / `sandbox connect` to the gateway with the mounted CA happen when `hn-attach` first runs in a
+     Herdr pane. That is the manual attach in `ctl` (D-T1 inside the A' control), after `create` and the Kata gate, so only under the separate D1
+     execution authorization. A failure there is exit 13 (auth) or a transport error and is handled by the existing credential-refusal stop rule.
+     (The operator-side `sandbox create` in `create` uses the owner's own workstation CLI registration and says nothing about the pod path.)
+
 ### 3.2 PASS
 
 - Cluster identity: the harness pins `CTX` and `PIN_KUBE_SYSTEM_UID` from `$HX/site-d1.env` (`d1/lib.sh:88,127`); the owner records
@@ -158,17 +203,47 @@ workstation the issuer host resolves to public addresses. The in-cluster answer 
 hairpin through an in-cluster load balancer, where an `ipBlock` would not match the backend identity, cannot be determined without a pod.
 The Kata socketLB change (kata-compat.md §1) adds one more reason to measure, not assume.
 
-Bounded commands for later owner approval (in the scratch namespace, after `apply`, one `restartPolicy: Never` pod with label
-`herdrnetes.io/egress-profile=herdr` and the pinned H_B image, 60 s ceiling, deleted afterwards):
+**Prepared as harness steps (not run).** Template `k8s/netcheck-pod.yaml.tmpl`, rendered at `pre`: ONE pod `netcheck` in the run namespace,
+label `herdrnetes.io/egress-profile=herdr` (so exactly the D1 default-deny + `herdr-egress` [+ `herdr-egress-idp`] policies select it), the
+pinned H_B digest, no Secret, no ConfigMap, no env, no service-account token, `restartPolicy: Never`, `activeDeadlineSeconds: 60`, every probe
+`timeout 5`. The IdP host is derived from the validated issuer; nothing is typed by hand.
 
 ```sh
-timeout 5 getent hosts <idp-host>
-timeout 5 bash -c 'exec 3<>/dev/tcp/<idp-host>/443'                         && echo idp-443-ok || echo idp-443-blocked
-timeout 5 bash -c 'exec 3<>/dev/tcp/openshell.openshell.svc.cluster.local/8080' && echo gw-ok  || echo gw-blocked
-timeout 5 bash -c 'exec 3<>/dev/tcp/<external-probe-host>/443'               && echo UNEXPECTED || echo external-blocked
+# owner terminal, after `pre` and `apply` (same RUN; the D1 approval or a separate network-preflight approval must exist)
+staged1.sh --live <RUN> net dns      # records obs/net-dns.txt: "idp_dns <addr>" lines (POD-side answer), idp_443, gw_8080, ext_443
+#   gate: >=1 pod-resolved address, gw_8080=ok, ext_443=blocked, idp_443=blocked (no IdP policy yet: proves default-deny covers the IdP)
+IDP_CIDR=<from obs/net-dns.txt> staged1.sh --live <RUN> idp
+#   refused unless /24..32 and covering EVERY pod-resolved address (never 0.0.0.0/0, never a wide block); applies networkpolicy-idp only
+staged1.sh --live <RUN> net verify   # gate: idp_443=ok, gw_8080=ok, ext_443=blocked
 ```
 
-TLS and discovery are then proven by D1's `herdr` step (first `gateway login`), after §3.1 is fixed.
+Review hardening: the pod must also resolve the external probe host (`ext_dns=ok`), otherwise an external `blocked` proves nothing; a
+reserved pod-side answer (0/8, 127/8, 169.254/16, 224/4, 240/4) STOPs `net dns`; `idp` refuses an RFC1918/CGNAT `IDP_CIDR` (it could be an
+in-cluster service) unless the owner sets `IDP_CIDR_PRIVATE_OK=1`; `net verify` re-checks that every pod-resolved address is inside the applied
+CIDR; and the KW apply guard refuses any NetworkPolicy `ipBlock` that is not IPv4 /24..32 (so even a hand-edited manifest cannot open 0.0.0.0/0).
+
+Each run applies the pod, waits at most 90 s for `Succeeded`, reads `kubectl logs`, deletes it (`--wait=true --timeout=60s`) and confirms it
+is gone **before** the verdict; `cleanup` deletes a leftover `netcheck` pod before the namespace. Each phase is single-attempt. `herdr` refuses
+to start in live mode unless `net verify` passed in the run. If `net dns` shows no address, the gateway blocked, external egress open, or the IdP
+reachable before its policy, the run STOPs and the agent reports the smallest correction for owner approval. If the pod-resolved address is an
+in-cluster load-balancer VIP (hairpin), `net verify` will show `idp_443=blocked` even with a covering `IDP_CIDR`; that is the stop case the
+measurement exists to catch, and the correction (e.g. a policy selecting the in-cluster backend) is an owner decision, not a harness change.
+
+Limits: TCP only. The image has no TLS client except `openshell`, which needs a credential. So TLS is first *predicted* by the offline
+`server.crt` chain + Service-name check (§3.1a stage 1) and first *observed* only at the first `hn-attach` execution in `ctl` (§3.1a stage 3:
+`gateway login` for IdP TLS, discovery and token; `sandbox get`/`connect` for gateway TLS with the mounted CA). Neither this preflight nor the
+`herdr` step's file checks establish TLS or OIDC.
+
+### 3.4 Kata early-stop gate (kata-compat.md §5, recommendation 1)
+
+Implemented in `create`, immediately after the sandbox id is verified and the workload pod is identified by the existing
+`boundary-pair=<id>,boundary-role=workload` query (exactly one pod, else STOP): one read-only `kubectl get pod` of that pod returns UID,
+`boundary-pair`, `boundary-role` and `spec.runtimeClassName`; UID, sandbox id and role must equal the recorded ones and the class must be exactly
+`kata` (unset = runc, or any other value, STOPs). Then the baseline `ident` and a `ptysize` read must succeed (one `<rows> <cols>` line).
+`obs/kata-gate.txt` records only `runtimeClassName`, workload pod UID, sandbox id, role, `baseline_identity=captured`, the PTY size and
+`verdict=pass`. A failure STOPs before `ctl`; because the verified id is already recorded, `cleanup` deletes the sandbox only through the unchanged
+name + label + workspace + id guard, never a workload pod directly, and an ambiguous discovery still deletes nothing. No Kata, RuntimeClass,
+Talos, containerd or Cilium setting is touched.
 
 ## 4. Credential delivery: owner-only procedure (not executed)
 
@@ -183,9 +258,8 @@ F=$(mktemp -p "$XDG_RUNTIME_DIR" d1cred.XXXXXX); trap 'shred -u "$F" 2>/dev/null
 read -rs -p 'app password: ' K; echo
 B=$(printf '%s' "herdrnetes-exp008d:$K" | base64 -w0); unset K        # printf is a builtin: nothing on argv
 { printf 'OPENSHELL_OIDC_CLIENT_SECRET=%s\n' "$B"
-  printf 'OPENSHELL_GATEWAY=%s\n' '<gateway-name>'
-  printf 'OPENSHELL_WORKSPACE=exp008d\n'
-  printf 'OPENSHELL_SYSTEM_GATEWAY_DIR=%s\n' '<fixed path from the §3.1 fix>'; } >"$F"; unset B
+  printf 'OPENSHELL_GATEWAY=%s\n' '<POD_GATEWAY_NAME>'      # must equal metadata.json "name" (checked in the pod by gwcfg)
+  printf 'OPENSHELL_WORKSPACE=exp008d\n'; } >"$F"; unset B    # no OPENSHELL_SYSTEM_GATEWAY_DIR: the pod env sets /etc/openshell-d1
 test "$(grep -c '^OPENSHELL_WORKSPACE=' "$F")" = 1 && grep -qx 'OPENSHELL_WORKSPACE=exp008d' "$F"
 ! grep -q "[\"'[:cntrl:]]" "$F" || { echo 'bad characters'; exit 1; }
 kubectl --context <ctx> -n "$NS" create secret generic "$SEC" --from-file=env="$F"
@@ -228,7 +302,7 @@ at `0600`.
 | Resource | Removal | Verification |
 |---|---|---|
 | OpenShell sandbox `exp008d-<RUN>` (workspace `exp008d`) | `staged1 cleanup`: deletes only on `sbx_discover = present` with matching id, name and run label | `openshell sandbox list --workspace exp008d` empty; no `Sandbox` CR, workload pod, `os-supervisor-*` pod or `workspace-exp008d--*` PVC in `openshell` (read-only `kubectl get`) |
-| Scratch namespace, StatefulSet, PVC `home-herdr-0`, Secret, NetworkPolicies, P3 pod | namespace deletion (PVC retention `whenDeleted: Delete`; StorageClass reclaim `Delete`) | namespace and PV gone |
+| Scratch namespace, StatefulSet, PVC `home-herdr-0`, Secret, gateway ConfigMap, NetworkPolicies, P3 pod, netcheck pod (deleted explicitly first) | namespace deletion (PVC retention `whenDeleted: Delete`; StorageClass reclaim `Delete`) | namespace and PV gone |
 | Ambiguous outcomes (`absent` after an unverified create, `ambiguous`, `mismatch`, late appearance) | **nothing deleted**; namespace kept; `residue-owner.txt` written; rc ≠ 0 | owner inspects as admin and decides |
 | Credential | owner: delete the app-password token; remove the `exp008d` membership; delete the local temp file; delete the Secret if the namespace was kept | Authentik app_password count back to 0 (agent metadata check, names and counts only) |
 
@@ -238,10 +312,36 @@ disables residual session tokens for new streams. Mid-stream expiry is a D1 obse
 
 ## 7. Outstanding before D1 can be requested
 
-1. **Fix §3.1** (gateway metadata and CA delivery) in a reviewed follow-up PR, together with the optional Kata early-stop assertion
-   (kata-compat.md §5).
+1. ~~Fix §3.1~~ and add the Kata early-stop gate: done offline in the follow-up PR (§3.1a, §3.4); needs owner review and squash merge.
 2. **Authorize D-5** and push (§2.3); the agent then verifies (§2.4) and records the digests (§2.5).
 3. **Renew the app password** if D1 falls after about 2026-12-02 (§4).
 4. **Approve the bounded network preflight** (§3.3) and supply `IDP_CIDR`.
-5. Prepare `$HX/site-d1.env` (including `PIN_KUBE_SYSTEM_UID`), the ConfigMap inputs from §3.1, and `$HX/owner-approval-d1`.
+5. Prepare `$HX/site-d1.env` (including `PIN_KUBE_SYSTEM_UID`, `POD_GATEWAY_NAME`, `OIDC_EXPECT_ISSUER/CLIENT_ID/AUDIENCE`), the
+   `$HX/d1-gateway/` inputs (§8), and `$HX/owner-approval-d1`.
 6. Then a separate D1 execution authorization.
+
+## 8. Owner-only gateway input procedure (non-secret files; not executed)
+
+Owner terminal, no agent active. These files are public material, but they carry internal names, so they stay in `$HX` and are never committed.
+Never use `-o yaml`/`-o json` on a Secret: `openshell-server-tls` also holds `tls.key`. Read one key at a time.
+
+```sh
+set -eu; umask 022; unset HISTFILE
+G=$HX/d1-gateway; mkdir -p "$G"; chmod 755 "$G"
+# 1. CA (public): either the ca.crt your own CLI registration already trusts ...
+cp ~/.config/openshell/gateways/<your-registration>/mtls/ca.crt "$G/ca.crt"      # NOT tls.crt / tls.key from that directory
+#    ... or, equivalently, the single ca.crt key of the server TLS Secret:
+# kubectl --context <ctx> -n openshell get secret openshell-server-tls -o jsonpath='{.data.ca\.crt}' | base64 -d >"$G/ca.crt"
+# 2. Server certificate (public, verification only; never packaged):
+kubectl --context <ctx> -n openshell get secret openshell-server-tls -o jsonpath='{.data.tls\.crt}' | base64 -d >"$G/server.crt"
+# 3. metadata.json: start from your registration and keep ONLY the nine allowed fields, with the pod's name and endpoint:
+jq '{name: "<POD_GATEWAY_NAME>", gateway_endpoint: "https://<GATEWAY_SVC_DNS>:8080", is_remote, gateway_port, auth_mode,
+     oidc_issuer, oidc_client_id, oidc_audience, oidc_scopes}' ~/.config/openshell/gateways/<your-registration>/metadata.json >"$G/metadata.json"
+chmod 644 "$G"/*; ls -A "$G"                      # exactly: ca.crt metadata.json server.crt
+grep -l 'PRIVATE KEY' "$G"/* && echo 'STOP: remove the key' || true
+```
+
+`GATEWAY_SVC_DNS` must be a name in the server certificate's SANs (§3.2 lists `openshell.openshell.svc`); the live-mode validator refuses a
+`server.crt` that does not cover it, which is the offline proof that TLS hostname verification will pass. The expected issuer, client id and
+audience go in `site-d1.env` as `OIDC_EXPECT_*` and must be what the Authentik application really uses; the validator compares, it does not infer.
+Optional local dry check: `staged1.sh --dry-run <RUN> pre` validates the inputs and renders without touching the cluster.

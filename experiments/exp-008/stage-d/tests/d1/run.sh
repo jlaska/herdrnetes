@@ -5,7 +5,7 @@
 #   KUBECONFORM=1    also validate the rendered manifests with kubeconform (it downloads public schemas: needs network)
 set -uo pipefail
 T=$(cd "$(dirname "$0")" && pwd); D=$(cd "$T/../.." && pwd); X=$(cd "$D/.." && pwd)
-SC=$(mktemp -d); trap 'rm -rf "$SC"' EXIT
+SC=$(mktemp -d); if [ "${KEEP_SC:-0}" = 1 ]; then echo "KEEP_SC: $SC"; else trap 'rm -rf "$SC"' EXIT; fi
 # Directory holding a working `uv` (mise's uv shim fails under `env -i`; this workstation uses Homebrew's). Override with UV_BIN_DIR on other machines.
 UVBIN=${UV_BIN_DIR:-/home/linuxbrew/.linuxbrew/bin}
 PASS=0 FAIL=0 SKIP=0
@@ -21,7 +21,10 @@ hasnt() { if grep -q -F -e "$2" <<<"$3"; then bad "$1: [$2] unexpectedly present
 TSF=$(( $(date +%s%3N) + 600000 ))
 hl() { printf 'hn-attach: event=%s sandbox=exp008d-1128-1200 %s pid=%s ts=%s\\n' "$1" "$2" "${3:-77}" "${4:-$TSF}"; }
 n=0
-newsim() { n=$((n + 1)); SIM=$SC/sim$n; HXD=$SC/hx$n; mkdir -p "$SIM" "$HXD"; echo uid-ks >"$SIM/ks-uid"; echo "https://openshell.gateway-ns.svc.cluster.local:8080" >"$SIM/endpoint"
+# Throwaway TEST gateway inputs (test CA, server cert for the placeholder Service, metadata.json); keys stay in $SC.
+GWFX=$SC/gwfx; env -i PATH="$UVBIN:/usr/bin:/bin" bash "$T/gwfixture.sh" "$GWFX" openshell.gateway-ns.svc.cluster.local exp008d-gw || { echo "FAIL gateway test fixture (openssl)"; exit 1; }
+GWFX2=$SC/gwfx2; env -i PATH="$UVBIN:/usr/bin:/bin" bash "$T/gwfixture.sh" "$GWFX2" gw.gwns.svc.cluster.local gwx || { echo "FAIL gateway test fixture 2"; exit 1; }
+newsim() { n=$((n + 1)); SIM=$SC/sim$n; HXD=$SC/hx$n; mkdir -p "$SIM" "$HXD/d1-gateway"; cp "$GWFX/in/metadata.json" "$GWFX/in/ca.crt" "$GWFX/in/server.crt" "$HXD/d1-gateway/"; echo uid-ks >"$SIM/ks-uid"; echo "https://openshell.gateway-ns.svc.cluster.local:8080" >"$SIM/endpoint"
   printf 'pid=100\nstart=4242\nnonce=abcd\nprocstart=4242\n' >"$SIM/ident"
   printf '%b' "$(hl start 'ppid=1 tty=pts0 pane=pw1')$(hl baseline 'started_time="1000" expected="1000" phase="Ready"')$(hl connect 'n=1')" >"$SIM/hnlog"; }
 # E <mode> <cmd...>: run a command under env -i with the stubs wired
@@ -29,7 +32,7 @@ EI() { local mode=$1; shift
   env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" \
     HX_D1="$HXD" D1_WORKSPACE="${D1_WORKSPACE-exp008d}" SIM="$SIM" SIM_RUN=1128-1200 SIM_SBX=exp008d-1128-1200 D1_TESTING=1 KUBECTL_BIN="$T/stubs/kubectl" OPENSHELL_BIN="$T/stubs/openshell" \
     CRED_SECRET=cred PIN_KUBE_SYSTEM_UID=uid-ks IMG_HA=ghcr.io/x/ha@sha256:$(printf 'a%.0s' {1..64}) IMG_HB=ghcr.io/x/hb@sha256:$(printf 'b%.0s' {1..64}) IMG_HB2=ghcr.io/x/hb@sha256:$(printf 'c%.0s' {1..64}) \
-    H_A_APPROVED="${H_A_APPROVED:-}" P3_SOURCE="${P3_SOURCE:-}" READY_TIMEOUT=1 POLL_S=0.2 NAP_FACTOR=0.02 D1_MODE="$mode" "$@"; }
+    H_A_APPROVED="${H_A_APPROVED:-}" P3_SOURCE="${P3_SOURCE:-}" IDP_CIDR="${IDP_CIDR:-}" D1_REQUIRE_NET="${D1_REQUIRE_NET:-}" READY_TIMEOUT=1 POLL_S=0.2 NAP_FACTOR=0.02 D1_MODE="$mode" "$@"; }
 # L <mode> <script>: run a script that sources lib.sh and initialises a run
 L() { local mode=$1 script=$2; EI "$mode" bash -c "set -u; D1_MODE=$mode; . '$D/d1/lib.sh'; d1_init 1128-1200 || exit 2; STEP=test; $script"; }
 S() { local mode=$1; shift; EI "$mode" "$D/d1/staged1.sh" "--$mode" "$@"; }   # staged1.sh under env -i
@@ -81,7 +84,7 @@ refused "KW scale" dry-run "KW -n \$NS scale statefulset/herdr --replicas=0"
 refused "KW apply outside rendered dir" dry-run "echo x >/tmp/x.yaml; KW apply -f /tmp/x.yaml"
 refused "KW exec" dry-run "KW -n \$NS exec herdr-0 -- sh"
 mk() { # a rendered file for the apply guards
-  mkdir -p "$SC/r"; env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" RUN=1128-1200 HERDR_IMAGE=ghcr.io/x/h@sha256:$(printf 'a%.0s' {1..64}) GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=cred RENDER_ALLOW_PLACEHOLDER=1 "$D/k8s/render.sh" "$SC/r" >/dev/null; }
+  mkdir -p "$SC/r"; env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" RUN=1128-1200 HERDR_IMAGE=ghcr.io/x/h@sha256:$(printf 'a%.0s' {1..64}) GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=cred POD_GATEWAY_NAME=gwx RENDER_ALLOW_PLACEHOLDER=1 "$D/k8s/render.sh" "$SC/r" >/dev/null; }
 mk
 refused "KW apply of an object in another namespace" dry-run "sed 's/namespace: herdrnetes-exp008d-1128-1200/namespace: herdrnetes-exp/' $SC/r/networkpolicy.yaml >\"\$E/rendered/bad-ns.yaml\"; KW apply -f \"\$E/rendered/bad-ns.yaml\""
 refused "KW apply of a Namespace with another name" dry-run "sed 's/name: herdrnetes-exp008d-1128-1200/name: herdrnetes-exp/' $SC/r/namespace.yaml >\"\$E/rendered/bad-name.yaml\"; KW apply -f \"\$E/rendered/bad-name.yaml\""
@@ -138,7 +141,7 @@ chk "pre with a loopback-looking Service name stops (exit 3)" 3 "$rc"; has "pre:
 newsim; o=$(EI dry-run env OPERATOR_GW_ENDPOINT=https://127.0.0.1:8080 "$D/d1/staged1.sh" 1128-1200 pre 2>&1); rc=$?
 chk "pre with a loopback operator endpoint stops (exit 3)" 3 "$rc"; has "operator loopback text" "operator gateway endpoint is a loopback" "$o"
 newsim; o=$(EI dry-run env GATEWAY_SVC_DNS=127.0.0.1 "$D/d1/staged1.sh" 1128-1200 pre 2>&1); chk "pre with 127.0.0.1 stops" 3 "$?"
-rend() { env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" RUN=1128-1200 HERDR_IMAGE="${HI:-ghcr.io/x/h@sha256:$(printf 'a%.0s' {1..64})}" GATEWAY_SVC_DNS="${GD:-gw.gwns.svc.cluster.local}" GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=cred LIVE_HERDR_NS=livens STORAGE_CLASS=sc1 "$@" "$D/k8s/render.sh" "$SC/rr" 2>&1; }
+rend() { env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" RUN=1128-1200 HERDR_IMAGE="${HI:-ghcr.io/x/h@sha256:$(printf 'a%.0s' {1..64})}" GATEWAY_SVC_DNS="${GD:-gw.gwns.svc.cluster.local}" GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=cred POD_GATEWAY_NAME=gwx LIVE_HERDR_NS=livens STORAGE_CLASS=sc1 "$@" "$D/k8s/render.sh" "$SC/rr" 2>&1; }
 HI=ghcr.io/x/h:latest rend >/dev/null; chk "render refuses an image tag" 2 "$?"
 HI=ghcr.io/x/h@sha256:$(printf '0%.0s' {1..64}) rend >/dev/null; chk "render refuses the placeholder digest" 2 "$?"
 GD=localhost rend >/dev/null; chk "render refuses localhost" 2 "$?"
@@ -537,7 +540,7 @@ sys.exit(1 if bad else 0)
 PY
 o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" UV_CACHE_DIR="$HOME/.cache/uv" uv run --no-project --offline --with pyyaml python -I "$SC/check.py" "$SC/r" 2>&1); rc=$?
 while IFS= read -r l; do case $l in "ok   "*) PASS=$((PASS + 1)); echo "ok   manifest: ${l#ok   }" ;; "FAIL "*) FAIL=$((FAIL + 1)); echo "FAIL manifest: ${l#FAIL }" ;; *) [ -n "$l" ] && { FAIL=$((FAIL + 1)); echo "FAIL manifest check: $l"; } ;; esac; done <<<"$o"
-rm -rf "$SC/r2"; env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" RUN=1128-1200 HERDR_IMAGE=ghcr.io/x/h@sha256:$(printf 'a%.0s' {1..64}) GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=cred IDP_CIDR=192.0.2.0/24 RENDER_ALLOW_PLACEHOLDER=1 "$D/k8s/render.sh" "$SC/r2" >/dev/null
+rm -rf "$SC/r2"; env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" RUN=1128-1200 HERDR_IMAGE=ghcr.io/x/h@sha256:$(printf 'a%.0s' {1..64}) GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=cred POD_GATEWAY_NAME=gwx IDP_CIDR=192.0.2.0/24 RENDER_ALLOW_PLACEHOLDER=1 "$D/k8s/render.sh" "$SC/r2" >/dev/null
 [ -e "$SC/r2/networkpolicy-idp.yaml" ] && ok "IDP_CIDR renders the optional IdP policy" || bad "idp policy missing"
 [ ! -e "$SC/r/networkpolicy-idp.yaml" ] && ok "no IdP policy without IDP_CIDR" || bad "idp policy rendered without IDP_CIDR"
 if [ "${KUBECONFORM:-0}" = 1 ] && command -v kubeconform >/dev/null; then
@@ -593,10 +596,10 @@ mkdir -p "$SC/ap"; for c in "empty:" "wrong-line:something" "no-run:D1-approved-
 newsim; mkdir -p "$SC/lv3"; printf 'D1-approved-by-owner\n1128-1200\n' >"$SC/lv3/owner-approval-d1"
 live() { env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" D1_WORKSPACE=exp008d HX_D1="$SC/lv3" CTX=c KUBECTL_BIN=/bin/true OPENSHELL_BIN=/bin/true "$@" "$D/d1/staged1.sh" --live 1128-1200 pre 2>&1; }
 o=$(live); chk "live: unset site parameters refused (exit 2)" 2 "$?"; has "...names the missing parameter" "must be set explicitly" "$o"
-full="GATEWAY_SVC_DNS=openshell.gateway-ns.svc.cluster.local GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=c1 PROBE_HOST=probe.invalid LIVE_HERDR_NS=livens STORAGE_CLASS=sc1"
+full="GATEWAY_SVC_DNS=openshell.gateway-ns.svc.cluster.local GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=c1 PROBE_HOST=probe.invalid LIVE_HERDR_NS=livens STORAGE_CLASS=sc1 POD_GATEWAY_NAME=gwx OIDC_EXPECT_ISSUER=https://idp.test.example/o/ OIDC_EXPECT_CLIENT_ID=cid OIDC_EXPECT_AUDIENCE=aud"
 o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" D1_WORKSPACE=exp008d HX_D1="$SC/lv3" CTX=c KUBECTL_BIN=/bin/true OPENSHELL_BIN=/bin/true $full "$D/d1/staged1.sh" --live 1128-1200 pre 2>&1); rc=$?; chk "live: the placeholder gateway DNS is refused (exit 2)" 2 "$rc"; has "...placeholder text" "placeholder value" "$o"
-o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" D1_WORKSPACE=exp008d HX_D1="$SC/lv3" CTX=c KUBECTL_BIN=/bin/true OPENSHELL_BIN=/bin/true GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gateway-ns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=c1 PROBE_HOST=probe.invalid LIVE_HERDR_NS=livens STORAGE_CLASS=sc1 "$D/d1/staged1.sh" --live 1128-1200 pre 2>&1); chk "live: the placeholder GATEWAY_NS is refused" 2 "$?"
-rr() { env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" RUN=1128-1200 HERDR_IMAGE=ghcr.io/x/h@sha256:$(printf 'a%.0s' {1..64}) GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=cred "$@" "$D/k8s/render.sh" "$SC/rl" 2>&1; }
+o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" D1_WORKSPACE=exp008d HX_D1="$SC/lv3" CTX=c KUBECTL_BIN=/bin/true OPENSHELL_BIN=/bin/true GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gateway-ns POD_GATEWAY_NAME=gwx OIDC_EXPECT_ISSUER=https://idp.test.example/o/ OIDC_EXPECT_CLIENT_ID=cid OIDC_EXPECT_AUDIENCE=aud GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=c1 PROBE_HOST=probe.invalid LIVE_HERDR_NS=livens STORAGE_CLASS=sc1 "$D/d1/staged1.sh" --live 1128-1200 pre 2>&1); chk "live: the placeholder GATEWAY_NS is refused" 2 "$?"
+rr() { env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" RUN=1128-1200 HERDR_IMAGE=ghcr.io/x/h@sha256:$(printf 'a%.0s' {1..64}) GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=cred POD_GATEWAY_NAME=gwx "$@" "$D/k8s/render.sh" "$SC/rl" 2>&1; }
 rr >/dev/null; chk "render (non-placeholder mode) requires LIVE_HERDR_NS and STORAGE_CLASS explicitly" 2 "$?"
 rr LIVE_HERDR_NS=livens >/dev/null; chk "render: STORAGE_CLASS alone is not enough" 2 "$?"
 o=$(rr LIVE_HERDR_NS=livens STORAGE_CLASS=fast-ssd); chk "render with both set" 0 "$?"; has "storage class parameterized" "storageClassName: fast-ssd" "$(cat "$SC/rl/herdr-statefulset.yaml")"; has "live namespace parameterized" "kubernetes.io/metadata.name: livens" "$(cat "$SC/rl/herdr-statefulset.yaml")"
@@ -703,6 +706,225 @@ d=$SC/oc-wrongws; mkdir -p "$d"; touch "$d/wsread" "$d/wrongws"; o=$(oc "$d"); h
 d=$SC/oc-nfnear; mkdir -p "$d"; touch "$d/wsread" "$d/nf-near"; o=$(oc "$d"); has "a NotFound with any other message is OTHER" "OTHER" "$(row R4 "$o")"; hasnt "...never 'as expected'" "as expected" "$(row R4 "$o")"
 O4=$SC/oc4; o=$(oc "$O4" OC_WORKSPACE_PROBES=no); has "optional probes are skipped by default" "W1/W2 optional workspace:read probes: NOT RUN" "$o"; chk "...6 calls without them" 6 "$(cat "$O4/n")"
 
+echo "== 15. gateway bootstrap: metadata + CA ConfigMap (d1-preflight.md 3.1), bounded network preflight, Kata early-stop gate"
+echo "-- 15a. input validation and rendering (k8s/gateway-config.py through render.sh; throwaway test CA only)"
+GWX=$SC/gwin; gwreset() { rm -rf "$GWX"; mkdir -p "$GWX"; cp "$GWFX2/in/metadata.json" "$GWFX2/in/ca.crt" "$GWFX2/in/server.crt" "$GWX/"; chmod 644 "$GWX"/*; }
+gr() { rm -rf "$SC/rg"; env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" UV_CACHE_DIR="$HOME/.cache/uv" RUN=1128-1200 HERDR_IMAGE=ghcr.io/x/h@sha256:$(printf 'a%.0s' {1..64}) GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=cred POD_GATEWAY_NAME=gwx RENDER_ALLOW_PLACEHOLDER=1 GW_CFG_SRC="$GWX" OIDC_EXPECT_ISSUER=https://idp.example.invalid/application/o/openshell/ OIDC_EXPECT_CLIENT_ID=openshell-cli OIDC_EXPECT_AUDIENCE=openshell PROBE_HOST=example.com GW_REQUIRE_SERVER_CERT=1 "$@" "$D/k8s/render.sh" "$SC/rg" 2>&1; }
+meta() { env -i PATH="$UVBIN:/usr/bin:/bin" UV_CACHE_DIR="$HOME/.cache/uv" uv run --no-project --offline python -I -c "import json,sys; m=json.load(open(sys.argv[1])); exec(sys.argv[2]); json.dump(m, open(sys.argv[1],'w'))" "$GWX/metadata.json" "$1"; }
+refuses() { # refuses <name> <expected-code>: render must exit 2 with that reason, write no ConfigMap, and echo no input content
+  local o rc; o=$(gr); rc=$?
+  if [ "$rc" = 2 ] && grep -qF -- "$2" <<<"$o" && [ ! -e "$SC/rg/gateway-config.yaml" ] && ! grep -qE 'idp\.example\.invalid|openshell-cli|BEGIN|eyJ' <<<"$o"; then ok "gateway inputs refused: $1 ($2)"; else bad "gateway inputs not refused as expected: $1 (rc=$rc) $(head -n 3 <<<"$o")"; fi; }
+gwreset; o=$(gr); chk "valid owner inputs render (exit 0)" 0 "$?"
+G=$SC/rg/gateway-config.yaml
+[ -s "$G" ] && [ -s "$SC/rg/netcheck-pod.yaml" ] && ok "gateway-config.yaml and netcheck-pod.yaml rendered" || bad "gateway-config/netcheck not rendered"
+chk "record: server certificate chain and Service name verified" 1 "$(grep -cx 'server_cert=verified-chain-and-service-name' "$SC/rg/gateway-config.txt")"
+chk "record: metadata sha256 equals the input" "metadata_sha256=$(sha256sum <"$GWX/metadata.json" | cut -d' ' -f1)" "$(grep '^metadata_sha256=' "$SC/rg/gateway-config.txt")"
+chk "record carries no issuer, client id or certificate text" 0 "$(grep -cE 'idp\.example|openshell-cli|BEGIN' "$SC/rg/gateway-config.txt")"
+cat >"$SC/cm.py" <<'PY'
+import json, sys, yaml
+d = sys.argv[1]
+cm = yaml.safe_load(open(f"{d}/gateway-config.yaml"))
+res = []
+def t(n, c): res.append((n, bool(c)))
+t("ConfigMap kind, fixed name, run namespace, immutable", cm["kind"] == "ConfigMap" and cm["metadata"]["name"] == "exp008d-gateway-config" and cm["metadata"]["namespace"] == "herdrnetes-exp008d-1128-1200" and cm["immutable"] is True)
+t("ConfigMap carries the run label and is disposable", cm["metadata"]["labels"]["herdrnetes.io/run-id"] == "1128-1200" and cm["metadata"]["labels"]["herdrnetes.io/disposable"] == "true")
+t("exactly two keys: metadata.json and ca.crt (no server.crt, no key, no token)", sorted(cm["data"]) == ["ca.crt", "metadata.json"] and "binaryData" not in cm)
+import hashlib
+rec = dict(l.strip().split("=", 1) for l in open(f"{d}/gateway-config.txt") if "=" in l)
+t("metadata equals the validated input byte for byte; ca.crt is the canonical re-encoded PEM whose sha256 is recorded", cm["data"]["metadata.json"] == open(sys.argv[2] + "/metadata.json").read() and hashlib.sha256(cm["data"]["ca.crt"].encode()).hexdigest() == rec["ca_sha256"] and cm["data"]["ca.crt"].count("BEGIN CERTIFICATE") == 1)
+t("no private key, JWT or client secret anywhere in the rendered YAML", not any(s in open(f"{d}/{f}").read() for f in ("gateway-config.yaml", "herdr-statefulset.yaml", "p3-pod.yaml", "netcheck-pod.yaml") for s in ("PRIVATE KEY", "eyJ", "client_secret", "OPENSHELL_OIDC_CLIENT_SECRET=")))
+for f, kind in (("herdr-statefulset.yaml", "StatefulSet"), ("p3-pod.yaml", "Pod")):
+    for x in yaml.safe_load_all(open(f"{d}/{f}")):
+        if not x or x["kind"] != kind: continue
+        pod = x["spec"]["template"]["spec"] if kind == "StatefulSet" else x["spec"]
+        c = pod["containers"][0]; env = {e["name"]: e.get("value") for e in c["env"]}
+        vols = {v["name"]: v for v in pod["volumes"]}; mnt = {m["name"]: m for m in c["volumeMounts"]}
+        cmv = vols.get("gateway-config", {}).get("configMap", {})
+        t(f"{f}: mounts the run ConfigMap read-only at /etc/openshell-d1", mnt.get("gateway-config", {}).get("mountPath") == "/etc/openshell-d1" and mnt["gateway-config"].get("readOnly") is True and cmv.get("name") == "exp008d-gateway-config" and cmv.get("optional") is False)
+        t(f"{f}: items at gateways/<gw>/metadata.json and gateways/<gw>/mtls/ca.crt only", sorted((i["key"], i["path"]) for i in cmv.get("items", [])) == [("ca.crt", "gateways/gwx/mtls/ca.crt"), ("metadata.json", "gateways/gwx/metadata.json")])
+        t(f"{f}: OPENSHELL_SYSTEM_GATEWAY_DIR and HN_ATTACH_MTLS_DIR point at the mount", env.get("OPENSHELL_SYSTEM_GATEWAY_DIR") == "/etc/openshell-d1" and env.get("HN_ATTACH_MTLS_DIR") == "/etc/openshell-d1/gateways/gwx/mtls")
+        t(f"{f}: no insecure-TLS or endpoint override env, no openshell-client-tls, no other Secret", not any(k in env for k in ("OPENSHELL_GATEWAY_INSECURE", "OPENSHELL_GATEWAY_ENDPOINT", "OPENSHELL_TLS_KEY", "OPENSHELL_TLS_CERT")) and "openshell-client-tls" not in json.dumps(x) and [v["secret"]["secretName"] for v in pod["volumes"] if "secret" in v] == ["cred"])
+nc = yaml.safe_load(open(f"{d}/netcheck-pod.yaml")); ns = nc["spec"]; ncc = ns["containers"][0]
+t("netcheck: run namespace, egress-profile herdr (same policies), not a StatefulSet member", nc["metadata"]["namespace"] == "herdrnetes-exp008d-1128-1200" and nc["metadata"]["labels"]["herdrnetes.io/egress-profile"] == "herdr" and nc["metadata"]["labels"]["herdrnetes.io/component"] == "netcheck")
+t("netcheck: no volumes, no Secret, no ConfigMap, no env, no service-account token", "volumes" not in ns and "env" not in ncc and "volumeMounts" not in ncc and ns["automountServiceAccountToken"] is False)
+t("netcheck: restartPolicy Never and a 60 s activeDeadlineSeconds", ns["restartPolicy"] == "Never" and ns["activeDeadlineSeconds"] == 60)
+t("netcheck: same digest-pinned image, restricted context", "@sha256:" in ncc["image"] and ncc["securityContext"]["readOnlyRootFilesystem"] and ncc["securityContext"]["capabilities"]["drop"] == ["ALL"])
+a = ncc["args"][0]
+t("netcheck: probes the issuer host (DNS + 443), the gateway Service 8080 and the external probe host, each with timeout 5, external host resolved first", "getent ahostsv4 idp.example.invalid" in a and "/dev/tcp/idp.example.invalid/443" in a and "/dev/tcp/gw.gwns.svc.cluster.local/8080" in a and "/dev/tcp/example.com/443" in a and a.count("timeout 5") == 5 and "getent ahostsv4 example.com" in a)
+for n, ok in res: print(("ok   " if ok else "FAIL ") + n)
+PY
+o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" UV_CACHE_DIR="$HOME/.cache/uv" uv run --no-project --offline --with pyyaml python -I "$SC/cm.py" "$SC/rg" "$GWX" 2>&1)
+while IFS= read -r l; do case $l in "ok   "*) ok "manifest: ${l#ok   }" ;; "FAIL "*) bad "manifest: ${l#FAIL }" ;; *) [ -n "$l" ] && bad "cm check: $l" ;; esac; done <<<"$o"
+gwreset; rm "$GWX/metadata.json"; refuses "missing metadata" "metadata.json:missing"
+gwreset; echo '{"name": "gwx",' >"$GWX/metadata.json"; refuses "malformed metadata" "metadata.json:malformed-json"
+gwreset; echo '[1,2]' >"$GWX/metadata.json"; refuses "metadata not an object" "metadata.json:not-an-object"
+gwreset; meta 'm["oidc_issuer"]="https://other.example.invalid/application/o/openshell/"'; refuses "wrong issuer" "metadata.oidc_issuer:does-not-match-the-expected-issuer"
+gwreset; meta 'm["oidc_audience"]="other"'; refuses "wrong audience" "metadata.oidc_audience:does-not-match-the-expected-audience"
+gwreset; meta 'm["oidc_client_id"]="other-client"'; refuses "wrong client id" "metadata.oidc_client_id:does-not-match-the-expected-client-id"
+gwreset; meta 'm["oidc_scopes"]="openid profile"'; refuses "groups scope not requested" "metadata.oidc_scopes:groups-not-requested"
+gwreset; meta 'm["auth_mode"]="mtls"'; refuses "auth mode not oidc" "metadata.auth_mode:not-oidc"
+gwreset; meta 'm["gateway_endpoint"]="https://127.0.0.1:8080"'; refuses "loopback endpoint (gateway selection)" "metadata.gateway_endpoint:not-the-in-cluster-service-endpoint"
+gwreset; meta 'm["name"]="other-gw"'; refuses "gateway name differs (gateway selection)" "metadata.name:does-not-match-the-gateway-name"
+chk "gateway_port=8080 (fixture) is what the valid render used" 8080 "$(env -i PATH="$UVBIN:/usr/bin:/bin" UV_CACHE_DIR="$HOME/.cache/uv" uv run --no-project --offline python -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["gateway_port"])' "$GWFX2/in/metadata.json")"
+gwreset; meta 'm["gateway_port"]=8080'; o=$(gr); chk "gateway_port=8080 with otherwise valid inputs renders (exit 0)" 0 "$?"
+gwreset; meta 'm["gateway_port"]=443'; refuses "gateway_port=443" "metadata.gateway_port:not-8080"
+gwreset; meta 'm["gateway_port"]=8443'; refuses "gateway_port=8443" "metadata.gateway_port:not-8080"
+gwreset; meta 'm["gateway_port"]=0'; refuses "gateway_port=0" "metadata.gateway_port:not-8080"
+gwreset; meta 'del m["gateway_port"]'; refuses "gateway_port missing" "metadata.gateway_port:missing"
+gwreset; meta 'm["gateway_port"]="8080"'; refuses "gateway_port as a string" "metadata.gateway_port:wrong-type"
+gwreset; meta 'm["gateway_port"]=8080.0'; refuses "gateway_port as a float" "metadata.gateway_port:wrong-type"
+gwreset; meta 'm["gateway_port"]=True'; refuses "gateway_port as a boolean" "metadata.gateway_port:wrong-type"
+gwreset; meta 'm["gateway_port"]=None'; refuses "gateway_port null" "metadata.gateway_port:wrong-type"
+gwreset; sed -i 's/"gateway_port": *8080/"gateway_port": 80 80/' "$GWX/metadata.json"; refuses "gateway_port malformed JSON" "metadata.json:malformed-json"
+gwreset; meta 'del m["oidc_audience"]'; refuses "required field missing" "metadata.oidc_audience:missing"
+gwreset; meta 'm["is_remote"]="yes"'; refuses "wrong field type" "metadata.is_remote:wrong-type"
+gwreset; meta 'm["oidc_client_secret"]="x"'; refuses "unexpected credential field (client secret)" "metadata.json:credential-material"
+gwreset; meta 'm["refresh_tok"]="x"'; refuses "unexpected credential-shaped field" "metadata.json:unexpected-field(credential-shaped)"
+gwreset; meta 'm["remote_host"]="user@host"'; refuses "unexpected non-credential field (SSH remote)" "metadata.json:unexpected-field"
+gwreset; meta 'm["oidc_scopes"]="openid groups "+"eyJ"+"hbGciOiJIUzI1NiJ9."+"eyJzdWIiOiJ4In0.x"'; refuses "cached token (JWT) in a value" "metadata.json:credential-material(jwt)"
+gwreset; meta 'm["oidc_issuer"]="http://idp.example.invalid/application/o/openshell/"'; refuses "non-https issuer" "metadata.oidc_issuer:not-a-plain-https-url"
+gwreset; rm "$GWX/ca.crt"; refuses "missing CA certificate" "ca.crt:missing"
+gwreset; printf -- '-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydA==\n-----END CERTIFICATE-----\n' >"$GWX/ca.crt"; refuses "invalid CA certificate" "ca.crt:cert0:unparsable"
+gwreset; echo 'just text' >"$GWX/ca.crt"; refuses "CA file without PEM" "ca.crt:non-pem-content"
+gwreset; cp "$GWFX2/keys/leaf.crt" "$GWX/ca.crt"; refuses "CA file holds a leaf certificate" "ca.crt:cert0:not-a-ca"
+gwreset; cat "$GWFX2/keys/srv.key" >>"$GWX/ca.crt"; refuses "private key appended to the CA file" "ca.crt:credential-material"
+gwreset; cp "$GWFX2/keys/srv.key" "$GWX/tls.key"; refuses "client key file in the input directory" "input-directory:unexpected-files(count=1,credential-shaped)"
+gwreset; echo '{"access_token":"x"}' >"$GWX/oidc_token.json"; refuses "cached token file in the input directory" "credential-shaped"
+gwreset; printf 'OPENSHELL_OIDC_CLIENT_SECRET=x\n' >>"$GWX/metadata.json"; refuses "client secret line in the metadata file" "metadata.json:credential-material"
+gwreset; cp "$GWFX/in/server.crt" "$GWX/server.crt"; refuses "server certificate not signed by the CA / wrong Service name" "server.crt:not-signed-by-ca.crt"
+gwreset; rm "$GWX/server.crt"; refuses "server.crt required in live mode" "server.crt:missing(required)"
+gwreset; rm "$GWX/server.crt"; o=$(gr GW_REQUIRE_SERVER_CERT=0); chk "server.crt optional outside live (exit 0)" 0 "$?"; chk "...recorded as not supplied" 1 "$(grep -cx 'server_cert=not-supplied' "$SC/rg/gateway-config.txt")"
+gwreset; chmod 666 "$GWX/metadata.json"; refuses "world-writable input" "metadata.json:world-writable"
+gwreset; ln -sf /etc/hostname "$GWX/ca.crt"; refuses "symlinked input" "ca.crt:not-a-regular-file"
+gwreset; env -i PATH="$UVBIN:/usr/bin:/bin" UV_CACHE_DIR="$HOME/.cache/uv" uv run --no-project --offline python -I -c "import base64,re,sys; t=open(sys.argv[1]).read(); b=base64.b64decode(''.join(re.search(r'-----BEGIN CERTIFICATE-----(.*?)-----END', t, re.S).group(1).split()))+b'APPENDED-BYTES'; e=base64.b64encode(b).decode(); open(sys.argv[1],'w').write('-----BEGIN CERTIFICATE-----\\n'+chr(10).join(e[i:i+64] for i in range(0,len(e),64))+'\\n-----END CERTIFICATE-----\\n')" "$GWX/ca.crt"; refuses "bytes appended inside the CA certificate's DER" "ca.crt:cert0:trailing-or-non-canonical-bytes"
+gwreset; chmod 664 "$GWX/metadata.json"; refuses "group-writable input" "metadata.json:group-writable"
+gwreset; printf '\xef\xbb\xbf' | cat - "$GWX/metadata.json" >"$GWX/m2" && mv "$GWX/m2" "$GWX/metadata.json" && chmod 644 "$GWX/metadata.json"; refuses "metadata with a BOM" "metadata.json:bom-or-nul-byte"
+gwreset; sed -i 's/^{/{"auth_mode":"mtls",/' "$GWX/metadata.json"; refuses "duplicate key in metadata" "metadata.json:malformed-json"
+gwreset; meta 'm["oidc_issuer"]="https://idp.example.invalid:8443/application/o/openshell/"'; refuses "issuer on a non-443 port" "metadata.oidc_issuer:port-not-443"
+gwreset; meta 'm["oidc_issuer"]="https://[::1]/x/"'; refuses "issuer is an IPv6 literal" "metadata.oidc_issuer:host-is-loopback-or-ip-literal"
+gwreset; o=$(gr IDP_CIDR=0.0.0.0/0); chk "render refuses IDP_CIDR=0.0.0.0/0" 2 "$?"
+gwreset; o=$(gr IDP_CIDR=192.0.0.0/16); chk "render refuses a wide IDP_CIDR (/16)" 2 "$?"
+gwreset; o=$(gr POD_GATEWAY_NAME=../x); chk "render refuses a path-like gateway name" 2 "$?"
+gwreset; o=$(gr OIDC_EXPECT_AUDIENCE=); chk "render refuses missing expected audience" 2 "$?"
+
+echo "-- 15b. apply scope: only the run ConfigMap, only its two keys"
+gwreset; gr >/dev/null
+okapply() { local o; o=$(L dry-run "cp '$1' \"\$E/rendered/x.yaml\"; KW apply -f \"\$E/rendered/x.yaml\"; echo RC=\$?" 2>&1); has "$2" "RC=0" "$o"; }
+okapply "$SC/rg/gateway-config.yaml" "KW apply of the rendered gateway ConfigMap is allowed"
+okapply "$SC/rg/netcheck-pod.yaml" "KW apply of the rendered netcheck pod is allowed"
+newsim
+cmmut() { env -i PATH="$UVBIN:/usr/bin:/bin" UV_CACHE_DIR="$HOME/.cache/uv" uv run --no-project --offline python -I -c "import json,sys; o=json.loads(''.join(l for l in open(sys.argv[1]) if not l.startswith('#'))); exec(sys.argv[2]); print(json.dumps(o))" "$SC/rg/gateway-config.yaml" "$1" >"$SC/cm-bad.yaml"; [ -s "$SC/cm-bad.yaml" ] || bad "cmmut produced nothing"; }
+cmmut 'o["data"]["tls.key"]="x"'; refused "ConfigMap with an extra key" dry-run "cp '$SC/cm-bad.yaml' \"\$E/rendered/cm-bad.yaml\"; KW apply -f \"\$E/rendered/cm-bad.yaml\""
+cmmut 'o["metadata"]["name"]="other"'; refused "ConfigMap with another name" dry-run "cp '$SC/cm-bad.yaml' \"\$E/rendered/cm-bad.yaml\"; KW apply -f \"\$E/rendered/cm-bad.yaml\""
+cmmut 'o["metadata"]["namespace"]="herdrnetes-exp"'; refused "ConfigMap in the live namespace" dry-run "cp '$SC/cm-bad.yaml' \"\$E/rendered/cm-bad.yaml\"; KW apply -f \"\$E/rendered/cm-bad.yaml\""
+cmmut 'o["data"]["ca.crt"]+="-----BEGIN "+"PRIVATE"+" KEY-----"'; refused "ConfigMap carrying a private key" dry-run "cp '$SC/cm-bad.yaml' \"\$E/rendered/cm-bad.yaml\"; KW apply -f \"\$E/rendered/cm-bad.yaml\""
+cmmut 'o.pop("immutable")'; refused "mutable ConfigMap" dry-run "cp '$SC/cm-bad.yaml' \"\$E/rendered/cm-bad.yaml\"; KW apply -f \"\$E/rendered/cm-bad.yaml\""
+refused "a pod mounting another ConfigMap" dry-run "sed 's/name: exp008d-gateway-config/name: openshell-client-tls/' '$SC/rg/p3-pod.yaml' >\"\$E/rendered/p3-bad.yaml\"; KW apply -f \"\$E/rendered/p3-bad.yaml\""
+refused "a pod projecting an extra ConfigMap key" dry-run "sed 's|- key: ca.crt|- key: tls.key|' '$SC/rg/herdr-statefulset.yaml' >\"\$E/rendered/sts-bad.yaml\"; KW apply -f \"\$E/rendered/sts-bad.yaml\""
+refused "KW apply of an empty manifest" dry-run ": >\"\$E/rendered/empty.yaml\"; KW apply -f \"\$E/rendered/empty.yaml\""
+refused "a NetworkPolicy opening 0.0.0.0/0" dry-run "printf 'apiVersion: networking.k8s.io/v1\\nkind: NetworkPolicy\\nmetadata: {name: x, namespace: herdrnetes-exp008d-1128-1200}\\nspec: {podSelector: {}, egress: [{to: [{ipBlock: {cidr: 0.0.0.0/0}}]}]}\\n' >\"\$E/rendered/np-bad.yaml\"; KW apply -f \"\$E/rendered/np-bad.yaml\""
+refused "a NetworkPolicy with a /16 ipBlock" dry-run "printf 'apiVersion: networking.k8s.io/v1\\nkind: NetworkPolicy\\nmetadata: {name: x, namespace: herdrnetes-exp008d-1128-1200}\\nspec: {podSelector: {}, egress: [{to: [{ipBlock: {cidr: 192.0.0.0/16}}]}]}\\n' >\"\$E/rendered/np-bad.yaml\"; KW apply -f \"\$E/rendered/np-bad.yaml\""
+refused "KW apply path with .." dry-run "mkdir -p \"\$E/rendered/sub\"; cp '$SC/rg/netcheck-pod.yaml' \"\$E/rendered/x.yaml\"; KW apply -f \"\$E/rendered/sub/../x.yaml\""
+refused "KW delete of another pod name than netcheck/p3" dry-run "KW -n \$NS delete pod netcheck2 --wait=true --timeout=60s"
+
+echo "-- 15c. harness wiring (stub-exec): pre/apply/herdr gateway checks"
+newsim; rm "$HXD/d1-gateway/metadata.json"; r=$(runstep pre); chk "pre STOPs when the owner's metadata.json is missing" 3 "$r"; has "...reason is a code" "metadata.json:missing" "$(cat "$SC/step.out")"
+newsim; o=$(IDP_CIDR=192.0.2.0/24 S stub-exec 1128-1200 pre 2>&1); chk "pre refuses an up-front IDP_CIDR (must be measured pod-side)" 3 "$?"
+newsim; runstep pre >/dev/null; runstep apply >/dev/null; has "apply applies the gateway ConfigMap" "apply -f $HXD/run/1128-1200/e/rendered/gateway-config.yaml" "$(cat "$SIM/kubectl-calls")"
+chk "obs keeps the validation record (hashes and booleans)" 1 "$(grep -c '^ca_sha256=' "$HXD/run/1128-1200/e/obs/gateway-config.txt")"
+rm -f "$SIM/cm-exists"; r=$(runstep herdr); chk "herdr STOPs when the ConfigMap is missing" 3 "$r"; has "...names it" "ConfigMap exp008d-gateway-config is not present" "$(cat "$SC/step.out")"; hasnt "...before the StatefulSet is applied" "herdr-statefulset.yaml" "$(cat "$SIM/kubectl-calls")"
+newsim; runstep pre >/dev/null; runstep apply >/dev/null; r=$(runstep herdr); chk "herdr passes with the validated metadata + CA mounted" 0 "$r"; has "...recorded" "ok metadata+ca match the validated inputs" "$(cat "$HXD/run/1128-1200/e/obs/gateway-bootstrap.txt")"
+gwbad() { # gwbad <name> <sed expression on the default gwcfg output> <expected reason>
+  newsim; runstep pre >/dev/null; runstep apply >/dev/null
+  EI stub-exec bash -c "'$T/stubs/kubectl' -n x exec herdr-0 -- sh -c env_sgd=" | sed "$2" >"$SIM/gwcfg.new"; mv "$SIM/gwcfg.new" "$SIM/gwcfg"
+  r=$(runstep herdr); chk "herdr STOPs: $1" 3 "$r"; has "...$1: reason" "$3" "$(cat "$SC/step.out")"; }
+gwbad "metadata not at the expected mount path" 's/^meta_sha256=.*/meta_sha256=missing/' "mounted meta does not match"
+gwbad "CA not at the expected mount path" 's/^ca_sha256=.*/ca_sha256=missing/' "mounted ca does not match"
+gwbad "mounted metadata differs from the validated input" 's/^meta_sha256=./meta_sha256=0/' "mounted meta does not match"
+gwbad "HN_ATTACH_MTLS_DIR points elsewhere" 's/^env_mtls=.*/env_mtls=mismatch/' "expected env_mtls=match"
+gwbad "OPENSHELL_SYSTEM_GATEWAY_DIR points elsewhere" 's/^env_sgd=.*/env_sgd=mismatch/' "expected env_sgd=match"
+gwbad "a client key next to the CA" 's/^mtls=.*/mtls=ca.crt,tls.key,/' "expected mtls=ca.crt,"
+gwbad "metadata writable in the pod" 's/^meta_writable=.*/meta_writable=yes/' "expected meta_writable=no"
+gwbad "credential selects another gateway" 's/^cred_gw=.*/cred_gw=mismatch/' "expected cred_gw=match"
+gwbad "credential has no gateway" 's/^cred_gw=.*/cred_gw=missing/' "expected cred_gw=match"
+gwbad "credential names another system gateway dir" 's/^cred_sgd=.*/cred_sgd=mismatch/' "names another OPENSHELL_SYSTEM_GATEWAY_DIR"
+gwbad "credential carries an unexpected key (e.g. OPENSHELL_GATEWAY_INSECURE)" 's/^cred_unexpected=.*/cred_unexpected=1/' "expected cred_unexpected=0"
+gwbad "a second gateway in the registry" 's/^gws=.*/gws=a,b,/' "does not hold exactly one gateway"
+gwbad "an active_gateway file in the registry root" 's/^top=.*/top=active_gateway,gateways,/' "expected top=gateways,"
+gwbad "no output (exec failed)" 'd' "gateway bootstrap check failed"
+
+echo "-- 15d. bounded network preflight (stub-exec; no pod is ever created by these tests)"
+newsim; runstep pre >/dev/null; runstep apply >/dev/null
+r=$(runstep net:dns); chk "net dns passes (pod DNS answer, gateway ok, IdP and external blocked)" 0 "$r"
+chk "net dns: pod-resolved address recorded" "idp_dns 192.0.2.10" "$(grep '^idp_dns' "$HXD/run/1128-1200/e/obs/net-dns.txt")"
+a=$(firstline "$SIM/kubectl-calls" "apply -f $HXD/run/1128-1200/e/rendered/netcheck-pod.yaml"); b=$(firstline "$SIM/kubectl-calls" "logs netcheck"); c=$(firstline "$SIM/kubectl-calls" "delete pod netcheck")
+[ -n "$a" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] && ok "net: apply, then logs, then delete" || bad "net order [$a $b $c]"
+[ ! -e "$SIM/netcheck-exists" ] && ok "net: the netcheck pod is gone afterwards" || bad "netcheck pod left behind"
+r=$(runstep net:dns); chk "net dns is single-attempt" 4 "$r"
+r=$(runstep net:verify); chk "net verify before the idp step is refused" 4 "$r"
+r=$(IDP_CIDR=192.0.2.0/24 runstep idp); chk "idp applies a /24 covering the measured address" 0 "$r"; has "...the IdP policy was applied" "networkpolicy-idp.yaml" "$(cat "$SIM/kubectl-calls")"
+r=$(runstep net:verify); chk "net verify passes (IdP 443 now ok, external still blocked)" 0 "$r"
+r=$(D1_REQUIRE_NET=1 runstep herdr); chk "herdr with the network gate required passes after net verify" 0 "$r"
+newsim; runstep pre >/dev/null; runstep apply >/dev/null; r=$(D1_REQUIRE_NET=1 runstep herdr); chk "herdr STOPs when the network gate is required and net verify has not passed" 3 "$r"
+for c in "0.0.0.0/0|prefix must be" "192.0.0.0/16|prefix must be" "198.51.100.0/24|does not cover" "192.0.2.10/33|prefix must be" "192.0.2/24|not an IPv4 CIDR" "192.0.2.10/32|ok"; do
+  newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep net:dns >/dev/null; r=$(IDP_CIDR=${c%%|*} runstep idp)
+  if [ "${c#*|}" = ok ]; then chk "idp accepts ${c%%|*} (exactly the pod-resolved address)" 0 "$r"; else chk "idp refuses IDP_CIDR=${c%%|*}" 3 "$r"; has "...reason (${c%%|*})" "${c#*|}" "$(cat "$SC/step.out")"; hasnt "...and applies nothing (${c%%|*})" "networkpolicy-idp" "$(cat "$SIM/kubectl-calls")"; fi; done
+netbad() { newsim; runstep pre >/dev/null; runstep apply >/dev/null; printf '%b' "$2" >"$SIM/netlog"; r=$(runstep net:dns); chk "net dns STOPs: $1" 3 "$r"; has "...$1: reason" "$3" "$(cat "$SC/step.out")"; [ ! -e "$SIM/netcheck-exists" ] && ok "...$1: pod deleted before the verdict" || bad "...$1: pod left"; }
+netbad "external probe host unresolvable (a 'blocked' would prove nothing)" 'idp_dns 192.0.2.10\nidp_443=blocked\ngw_8080=ok\next_dns=none\next_443=blocked\n' "did not resolve pod-side"
+netbad "pod-resolved IdP address is link-local/metadata" 'idp_dns 169.254.169.254\nidp_443=blocked\ngw_8080=ok\next_dns=ok\next_443=blocked\n' "is reserved"
+netbad "external egress not blocked" 'idp_dns 192.0.2.10\nidp_443=blocked\ngw_8080=ok\next_dns=ok\next_443=UNEXPECTED\n' "NOT blocked"
+netbad "gateway unreachable" 'idp_dns 192.0.2.10\nidp_443=blocked\ngw_8080=blocked\next_dns=ok\next_443=blocked\n' "gateway Service not reachable"
+netbad "IdP reachable before its policy (default-deny not effective)" 'idp_dns 192.0.2.10\nidp_443=ok\ngw_8080=ok\next_dns=ok\next_443=blocked\n' "IdP 443 expected blocked"
+netbad "pod DNS returns nothing" 'idp_dns_none\nidp_443=blocked\ngw_8080=ok\next_dns=ok\next_443=blocked\n' "returned no IdP address"
+netbad "no output at all (pod failed or timed out)" '' "returned no IdP address"
+newsim; runstep pre >/dev/null; runstep apply >/dev/null; touch "$SIM/netcheck-exists"; : >"$SIM/kubectl-calls"; r=$(runstep net:dns); chk "net STOPs if a netcheck pod already exists" 3 "$r"; hasnt "...and applies nothing" "netcheck-pod.yaml" "$(cat "$SIM/kubectl-calls")"
+newsim; echo absent >"$SIM/phase"; runstep pre >/dev/null; runstep apply >/dev/null; touch "$SIM/fail-delete-netcheck"; r=$(runstep net:dns); chk "net STOPs when the pod cannot be deleted" 3 "$r"
+rm -f "$SIM/fail-delete-netcheck"; : >"$SIM/kubectl-calls"; runstep cleanup >/dev/null; has "cleanup deletes a leftover netcheck pod" "delete pod netcheck --wait=true --timeout=60s" "$(cat "$SIM/kubectl-calls")"
+a=$(firstline "$SIM/kubectl-calls" "delete pod netcheck"); b=$(firstline "$SIM/kubectl-calls" "delete namespace"); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && ok "...before the namespace" || bad "netcheck/namespace cleanup order [$a $b]"
+newsim; runstep pre >/dev/null; runstep apply >/dev/null; touch "$SIM/netcheck-sticky"; r=$(runstep net:dns); chk "net STOPs when the pod is still present after delete" 3 "$r"; has "...reason" "still present" "$(cat "$SC/step.out")"
+r=$(L dry-run 'printf "idp_dns 169.254.169.254\n" >"$E/nd.txt"; idp_cidr_ok 169.254.169.254/32 "$E/nd.txt"' 2>&1); has "unit: idp_cidr_ok refuses a reserved (metadata) range (defence in depth behind net dns)" "reserved range" "$r"
+newsim; runstep pre >/dev/null; runstep apply >/dev/null; printf 'idp_dns 100.64.0.20\nidp_443=blocked\ngw_8080=ok\next_dns=ok\next_443=blocked\n' >"$SIM/netlog"; runstep net:dns >/dev/null; r=$(IDP_CIDR=100.64.0.20/32 runstep idp); chk "idp refuses an RFC1918 address without the owner override" 3 "$r"; has "...reason" "IDP_CIDR_PRIVATE_OK=1" "$(cat "$SC/step.out")"
+newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep net:dns >/dev/null; IDP_CIDR=192.0.2.0/24 runstep idp >/dev/null; printf 'idp_dns 192.0.2.10\nidp_dns 198.51.100.7\nidp_443=ok\ngw_8080=ok\next_dns=ok\next_443=blocked\n' >"$SIM/netlog"; r=$(runstep net:verify); chk "net verify STOPs when DNS now returns an address outside the applied IDP_CIDR" 3 "$r"; has "...reason" "outside the applied IDP_CIDR" "$(cat "$SC/step.out")"
+chk "unit: ip4_in_cidr inside" 0 "$(L dry-run 'ip4_in_cidr 192.0.2.77 192.0.2.0/24; echo $?' 2>/dev/null)"
+chk "unit: ip4_in_cidr outside" 1 "$(L dry-run 'ip4_in_cidr 192.0.3.1 192.0.2.0/24; echo $?' 2>/dev/null)"
+chk "unit: ip4_ok rejects 256" 1 "$(L dry-run 'ip4_ok 192.0.2.256; echo $?' 2>/dev/null)"
+
+echo "-- 15e. Kata early-stop gate after create (kata-compat.md 5)"
+kprep() { newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; }
+kprep; r=$(runstep create); chk "Kata selected: create passes (exit 0)" 0 "$r"
+KG=$HXD/run/1128-1200/e/obs/kata-gate.txt
+for k in runtimeClassName=kata workload_pod_uid=wuid-1 sandbox_id=sid-1 boundary_role=workload baseline_identity=captured "ptysize=30 100" verdict=pass; do chk "kata-gate.txt: $k" 1 "$(grep -cxF "$k" "$KG")"; done
+chk "kata-gate.txt records nothing else (non-secret identity only)" 7 "$(grep -c . "$KG")"
+r=$(runstep t1); [ "$r" != 4 ] || ! grep -q 'Kata gate has not passed' "$SC/step.out" && ok "t1 is not blocked once the gate passed" || bad "t1 blocked after a passing gate"
+katabad() { # katabad <name> <setup> <reason>
+  kprep; eval "$2"; : >"$SIM/openshell-calls"; r=$(runstep create); chk "Kata gate STOPs: $1" 3 "$r"; has "...$1: reason" "$3" "$(cat "$SC/step.out")"
+  chk "...$1: sandbox still tracked (verified id recorded)" sid-1 "$(cat "$HXD/run/1128-1200/e/created-sandbox-id")"
+  r=$(runstep ctl); chk "...$1: ctl does not run" 4 "$r"
+  : >"$SIM/kubectl-calls"; : >"$SIM/openshell-calls"; r=$(runstep cleanup); chk "...$1: cleanup rc 0" 0 "$r"
+  has "...$1: cleanup deletes the sandbox through the guard" "sandbox delete --workspace exp008d exp008d-1128-1200" "$(cat "$SIM/openshell-calls")"
+  hasnt "...$1: no workload pod is ever deleted directly" "-n openshell delete" "$(cat "$SIM/kubectl-calls")"
+  chk "...$1: create-state=deleted" deleted "$(cat "$HXD/run/1128-1200/e/create-state")"; }
+katabad "wrong RuntimeClass" 'echo "wuid-1|sid-1|workload|gvisor" >"$SIM/kata"' "runtimeClassName is 'gvisor', not 'kata'"
+katabad "missing RuntimeClass (runc)" 'echo "wuid-1|sid-1|workload|" >"$SIM/kata"' "has no runtimeClassName"
+katabad "workload pod UID changed" 'echo "wuid-OTHER|sid-1|workload|kata" >"$SIM/kata"' "identity changed or ambiguous"
+katabad "workload pod belongs to another sandbox" 'echo "wuid-1|sid-OTHER|workload|kata" >"$SIM/kata"' "identity changed or ambiguous"
+katabad "pod is the supervisor, not the workload" 'echo "wuid-1|sid-1|supervisor|kata" >"$SIM/kata"' "identity changed or ambiguous"
+katabad "workload pod unreadable" 'touch "$SIM/fail-kata-read"' "workload pod unreadable"
+katabad "two workload pods (ambiguous identity)" 'printf "wpod-1 wuid-1 main\nwpod-2 wuid-2 main\n" >"$SIM/wpods"' "expected exactly one workload pod"
+katabad "PTY size observation fails" 'touch "$SIM/fail-ptysize"' "PTY size observation failed"
+katabad "PTY size output malformed" 'echo "0 0" >"$SIM/ptysize"' "PTY size observation failed"
+katabad "baseline identity not capturable" 'printf "pid=100\n" >"$SIM/ident"' "baseline identity not capturable"
+kprep; echo "wuid-1|sid-1|workload|gvisor" >"$SIM/kata"; runstep create >/dev/null; chk "kata wrong-class: runtime evidence recorded" "runtimeClassName=gvisor" "$(grep '^runtimeClassName' "$HXD/run/1128-1200/e/obs/kata-runtime.txt")"
+kprep; runstep create >/dev/null; rm -f "$HXD/run/1128-1200/e/obs/kata-gate.txt"; r=$(runstep t1); chk "no step after create runs without a passing gate record" 4 "$r"; has "...reason" "Kata gate has not passed" "$(cat "$SC/step.out")"
+kprep; touch "$SIM/fail-kata-read"; touch "$SIM/get-fail"; runstep create >/dev/null; : >"$SIM/openshell-calls"; runstep cleanup >/dev/null
+hasnt "gate failure + ambiguous discovery: nothing deleted" "sandbox delete" "$(cat "$SIM/openshell-calls")"; has "...owner residue recorded" "discovery=ambiguous" "$(cat "$HXD/run/1128-1200/e/obs/residue-owner.txt")"
+chk "dry-run: Kata gate marked not measured" "verdict=DRY-RUN-not-measured" "$(cat "$SC/hx1/run/1128-1200/e/obs/kata-gate.txt")"
+
+echo "-- 15f. image compatibility without a rebuild (committed entrypoint.sh, host bash; no container is run)"
+EP=$(mktemp -d "$SC/ep.XXXX"); o=$(env -i PATH=/usr/bin:/bin HOME="$EP/home" HN_ENTRYPOINT_DRYRUN=1 HERDR_CONFIG_PATH="$EP/cfg.toml" XDG_STATE_HOME="$EP/st" XDG_CACHE_HOME="$EP/ca" HN_ATTACH_STATE_DIR="$EP/run" OPENSHELL_SYSTEM_GATEWAY_DIR=/etc/openshell-d1 HN_ATTACH_MTLS_DIR=/etc/openshell-d1/gateways/gwx/mtls bash -c "mkdir -p '$EP/home'; bash '$D/image/entrypoint.sh'" 2>&1)
+has "entrypoint passes OPENSHELL_SYSTEM_GATEWAY_DIR to the Herdr server env" "ENV OPENSHELL_SYSTEM_GATEWAY_DIR" "$o"; has "entrypoint passes HN_ATTACH_MTLS_DIR to the Herdr server env" "ENV HN_ATTACH_MTLS_DIR" "$o"
+chk "image inputs unchanged by this PR: hn-attach sha256 (b4ecc6af..., in all three D-5 images)" b4ecc6afd3aec93c07398fa0d39c71b97083582406a2ec2936c307bf1a8a4bd1 "$(sha256sum <"$D/image/hn-attach" | cut -d' ' -f1)"
+
 echo "-- hygiene: no secrets, tokens, internal hostnames, or untracked placeholders"
 files=$(ls "$D"/k8s/* "$D"/d1/* "$T"/run.sh "$T"/stubs/* "$T"/golden/* 2>/dev/null)
 n1=$(grep -E -l 'sk-ant-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}' $files 2>/dev/null | wc -l); chk "no secret-shaped strings in k8s/, d1/, tests/d1" 0 "$n1"
@@ -713,7 +935,7 @@ n6=$(grep -n -E '(^|[^A-Za-z_])(kubectl|openshell) [a-z]' "$D/d1/staged1.sh" | g
 chk "counter image digest pinned in sandbox-counter.env" 1 "$(grep -c 'herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16$' "$D/k8s/sandbox-counter.env")"
 chk "counter digest matches the one recorded by Stage B" 1 "$(grep -c '9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16' "$X/k8s/stageb.sh")"
 SCB=$(command -v shellcheck || true); [ -n "$SCB" ] || bad "shellcheck is not on PATH (required)"
-EXE=$(PATH="$PATH:$(dirname -- "${SCB:-/nonexistent/x}")" EI dry-run env PATH="$UVBIN:/usr/bin:/bin:$(dirname -- "${SCB:-/nonexistent/x}")" shellcheck -S error "$D/d1/lib.sh" "$D/d1/staged1.sh" "$D/d1/owner-identity-check.sh" "$D/k8s/render.sh" "$T/run.sh" "$T/stubs/kubectl" "$T/stubs/openshell" "$T/stubs/openshell-owner" 2>&1); [ -z "$EXE" ] && ok "shellcheck -S error clean" || { bad "shellcheck: $(head -n 5 <<<"$EXE")"; }
+EXE=$(PATH="$PATH:$(dirname -- "${SCB:-/nonexistent/x}")" EI dry-run env PATH="$UVBIN:/usr/bin:/bin:$(dirname -- "${SCB:-/nonexistent/x}")" shellcheck -S error "$D/d1/lib.sh" "$D/d1/staged1.sh" "$D/d1/owner-identity-check.sh" "$D/k8s/render.sh" "$T/run.sh" "$T/stubs/kubectl" "$T/stubs/openshell" "$T/stubs/openshell-owner" "$T/gwfixture.sh" 2>&1); [ -z "$EXE" ] && ok "shellcheck -S error clean" || { bad "shellcheck: $(head -n 5 <<<"$EXE")"; }
 for f in "$D/d1/lib.sh" "$D/d1/staged1.sh" "$D/d1/owner-identity-check.sh" "$D/k8s/render.sh" "$T/run.sh"; do bash -n "$f" && ok "bash -n $(basename -- "$f")" || bad "bash -n $f"; done
 
 if [ "${RUN_EXISTING:-0}" = 1 ]; then

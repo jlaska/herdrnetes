@@ -106,6 +106,15 @@ spec:
               value: /run/hn-attach
             - name: HN_GATEWAY_ENDPOINT
               value: ${GATEWAY_ENDPOINT}
+            # Non-secret gateway bootstrap (d1-preflight.md 3.1): the read-only OpenShell system gateway registry holding
+            # gateways/<gw>/metadata.json (endpoint, issuer, client id, audience, scopes incl. groups), and the CA directory that
+            # hn-attach symlinks into its tmpfs XDG config as gateways/<gw>/mtls (the CLI trusts <that dir>/ca.crt; with OIDC no
+            # client certificate is used: OS/crates/openshell-cli/src/tls.rs sdk_client_config). Both come from the run-scoped
+            # ConfigMap exp008d-gateway-config; openshell-client-tls and every private key are deliberately absent.
+            - name: OPENSHELL_SYSTEM_GATEWAY_DIR
+              value: /etc/openshell-d1
+            - name: HN_ATTACH_MTLS_DIR
+              value: /etc/openshell-d1/gateways/${POD_GATEWAY_NAME}/mtls
           securityContext:
             allowPrivilegeEscalation: false
             privileged: false
@@ -145,6 +154,9 @@ spec:
             - name: gateway-credential
               mountPath: /var/run/hn-attach/credential
               readOnly: true
+            - name: gateway-config
+              mountPath: /etc/openshell-d1
+              readOnly: true
       volumes:
         - name: run
           emptyDir:
@@ -161,6 +173,19 @@ spec:
           secret:
             secretName: ${CRED_SECRET}
             defaultMode: 0400
+        # Run-scoped, NON-secret: gateway metadata + public CA, validated from owner inputs at `pre` (k8s/gateway-config.py)
+        # and applied by `apply`. Only these two keys are projected, at fixed paths; optional: false makes a missing
+        # ConfigMap or key block the pod instead of starting it without metadata.
+        - name: gateway-config
+          configMap:
+            name: exp008d-gateway-config
+            optional: false
+            defaultMode: 0444
+            items:
+              - key: metadata.json
+                path: gateways/${POD_GATEWAY_NAME}/metadata.json
+              - key: ca.crt
+                path: gateways/${POD_GATEWAY_NAME}/mtls/ca.crt
   volumeClaimTemplates:
     - metadata:
         name: home

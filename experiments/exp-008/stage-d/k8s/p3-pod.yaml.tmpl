@@ -43,6 +43,11 @@ spec:
           value: /var/run/hn-attach/credential/env
         - name: HN_ATTACH_STATE_DIR
           value: /run/hn-attach
+        # Same non-secret gateway bootstrap as the Herdr pod (same ConfigMap, same paths).
+        - name: OPENSHELL_SYSTEM_GATEWAY_DIR
+          value: /etc/openshell-d1
+        - name: HN_ATTACH_MTLS_DIR
+          value: /etc/openshell-d1/gateways/${POD_GATEWAY_NAME}/mtls
         - name: TERM
           value: xterm-256color
       securityContext:
@@ -67,6 +72,9 @@ spec:
         - name: gateway-credential
           mountPath: /var/run/hn-attach/credential
           readOnly: true
+        - name: gateway-config
+          mountPath: /etc/openshell-d1
+          readOnly: true
   volumes:
     - name: hn-attach-run
       emptyDir:
@@ -79,3 +87,13 @@ spec:
       secret:
         secretName: ${CRED_SECRET}
         defaultMode: 0400
+    - name: gateway-config
+      configMap:
+        name: exp008d-gateway-config
+        optional: false
+        defaultMode: 0444
+        items:
+          - key: metadata.json
+            path: gateways/${POD_GATEWAY_NAME}/metadata.json
+          - key: ca.crt
+            path: gateways/${POD_GATEWAY_NAME}/mtls/ca.crt
