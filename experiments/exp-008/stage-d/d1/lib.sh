@@ -21,6 +21,8 @@ D_ROOT=$(cd "$D1_HERE/.." && pwd)               # stage-d
 X008=$(cd "$D_ROOT/.." && pwd)                  # experiments/exp-008
 LIVE_NS=herdrnetes-exp                          # the LIVE Herdr namespace: never touched
 HPOD=herdr-0 HCTR=herdr HSTS=herdr
+# Non-secret gateway bootstrap (d1-preflight.md 3.1): the run-scoped ConfigMap and the fixed in-pod registry root.
+GW_CM=exp008d-gateway-config GW_CFG_DIR=/etc/openshell-d1
 # ---- OpenShell logical workspace (FIND/defect: D0 harness called the operator CLI with no --workspace, so v0.1.9 fell
 # back to `default` silently: OS/crates/openshell-cli/src/main.rs:466-477 `default_value = "default"`, env OPENSHELL_WORKSPACE).
 # The ONLY workspace this harness may target. Not overridable from the environment; a different name is a reviewed code change.
@@ -173,6 +175,7 @@ KW() {
   "$nsx rollout status statefulset/$HSTS --timeout="[0-9]*s) ;;
   "$nsx delete pvc -l herdrnetes.io/run-id=$RUN") ;;
   "$nsx delete pod p3 --wait=true --timeout=60s") ;;
+  "$nsx delete pod netcheck --wait=true --timeout=60s") ;;
   "delete namespace $NS --wait=false")
     lab=$(K get namespace "$NS" -o jsonpath='{.metadata.labels.herdrnetes\.io/run-id}' 2>/dev/null)
     dry || [ "$lab" = "$RUN" ] || { refuse "KW $f (namespace run label '$lab' != $RUN)"; return 97; } ;;
@@ -182,10 +185,10 @@ KW() {
   _exec KW k "$@"
 }
 _apply_scope_ok() { # rendered manifest: kinds allowlisted, namespaces, and no escape hatches anywhere in the objects
-  local out; out=$(uv run --no-project --offline --with pyyaml python -I - "$1" "$NS" "${CRED_SECRET:-}" <<'PY'
+  local out; out=$(uv run --no-project --offline --with pyyaml python -I - "$1" "$NS" "${CRED_SECRET:-}" "$GW_CM" <<'PY'
 import sys, yaml
-path, ns, cred = sys.argv[1], sys.argv[2], sys.argv[3]
-ok = {"Namespace", "Service", "StatefulSet", "NetworkPolicy", "Pod"}
+path, ns, cred, gwcm = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+ok = {"Namespace", "Service", "StatefulSet", "NetworkPolicy", "Pod", "ConfigMap"}
 def walk(o, why):
     if isinstance(o, dict):
         for k, v in o.items():
@@ -196,18 +199,32 @@ def walk(o, why):
             if k == "secretName" and v != cred: why.append("secret-volume:" + str(v))
             if k in ("secretKeyRef", "secretRef") and (not isinstance(v, dict) or v.get("name") != cred): why.append(k)
             if k == "secret" and isinstance(v, dict) and "secretName" not in v and v.get("name") != cred: why.append("projected-secret")
+            # the ONLY ConfigMap a rendered pod may mount is the run-scoped gateway config, and only its two keys
+            if k == "configMap" and isinstance(v, dict):
+                if v.get("name") != gwcm: why.append("configmap-volume:" + str(v.get("name")))
+                elif sorted(i.get("key") for i in v.get("items") or []) != ["ca.crt", "metadata.json"]: why.append("configmap-items")
+            if k == "configMapKeyRef" or k == "configMapRef": why.append(k)
+            if k == "projected": why.append("projected-volume")
             walk(v, why)
     elif isinstance(o, list):
         for v in o: walk(v, why)
+n = 0
 for d in yaml.safe_load_all(open(path)):
     if not d: continue
+    n += 1
     k, m = d.get("kind"), d.get("metadata", {})
     if k not in ok: print("kind", k); sys.exit(1)
+    if k == "ConfigMap":
+        data = d.get("data") or {}
+        if m.get("name") != gwcm or sorted(data) != ["ca.crt", "metadata.json"] or d.get("binaryData") or d.get("immutable") is not True:
+            print("configmap-shape"); sys.exit(1)
+        if any("PRIVATE KEY" in str(x) for x in data.values()): print("configmap-private-key"); sys.exit(1)
     if k == "Namespace":
         if m.get("name") != ns: print("ns-name"); sys.exit(1)
     elif m.get("namespace") != ns: print("object-ns", m.get("name")); sys.exit(1)
     why = []; walk(d, why)
     if why: print("forbidden", ",".join(why)); sys.exit(1)
+if n == 0: print("empty"); sys.exit(1)
 print("ok")
 PY
   ) 2>/dev/null; [ "$out" = ok ]
@@ -227,9 +244,32 @@ declare -A HXS=(
   # Herdr-side workspace selection, checked independently of the operator side. Reads ONE non-secret key of the credential
   # file (count + exact-line match only; nothing is printed from the file) and the container env. @WS@ = the approved name.
   [credws]='f=${HN_ATTACH_CRED_FILE:-/var/run/hn-attach/credential/env}; if ! (: <"$f") 2>/dev/null; then echo cred_ws=unreadable; else n=$(grep -c "^OPENSHELL_WORKSPACE=" -- "$f"); if [ "$n" = 0 ]; then echo cred_ws=missing; elif [ "$n" != 1 ]; then echo cred_ws=multiple; elif grep -qx "OPENSHELL_WORKSPACE=@WS@" -- "$f"; then echo cred_ws=match; else echo cred_ws=mismatch; fi; fi; if [ -z "${OPENSHELL_WORKSPACE+x}" ]; then echo env_ws=unset; elif [ "$OPENSHELL_WORKSPACE" = @WS@ ]; then echo env_ws=match; else echo env_ws=mismatch; fi'
+  # Gateway bootstrap preflight (booleans and PUBLIC-file hashes only; the credential file is read for two non-secret
+  # keys by exact-line match and a count of unexpected key NAMES; nothing from it is printed). @GW@ = the rendered name.
+  [gwcfg]='d=@DIR@; g=@GW@; f=${HN_ATTACH_CRED_FILE:-/var/run/hn-attach/credential/env}; m=$d/gateways/$g/metadata.json; c=$d/gateways/$g/mtls/ca.crt; [ "${OPENSHELL_SYSTEM_GATEWAY_DIR-}" = "$d" ] && echo env_sgd=match || echo env_sgd=mismatch; [ "${HN_ATTACH_MTLS_DIR-}" = "$d/gateways/$g/mtls" ] && echo env_mtls=match || echo env_mtls=mismatch; for x in meta:$m ca:$c; do k=${x%%:*}; p=${x#*:}; if [ -f "$p" ]; then echo "${k}_sha256=$(sha256sum <"$p" | cut -d" " -f1)"; [ -w "$p" ] && echo "${k}_writable=yes" || echo "${k}_writable=no"; else echo "${k}_sha256=missing"; fi; done; echo "top=$(ls -A -- "$d" 2>/dev/null | grep -v "^\.\." | tr "\n" ,)"; echo "gws=$(ls -A -- "$d/gateways" 2>/dev/null | tr "\n" ,)"; echo "mtls=$(ls -A -- "$d/gateways/$g/mtls" 2>/dev/null | tr "\n" ,)"; if ! (: <"$f") 2>/dev/null; then echo cred_gw=unreadable; else n=$(grep -c "^OPENSHELL_GATEWAY=" -- "$f"); if [ "$n" = 0 ]; then echo cred_gw=missing; elif [ "$n" != 1 ]; then echo cred_gw=multiple; elif grep -qxF "OPENSHELL_GATEWAY=$g" -- "$f"; then echo cred_gw=match; else echo cred_gw=mismatch; fi; n=$(grep -c "^OPENSHELL_SYSTEM_GATEWAY_DIR=" -- "$f"); if [ "$n" = 0 ]; then echo cred_sgd=absent; elif [ "$n" = 1 ] && grep -qxF "OPENSHELL_SYSTEM_GATEWAY_DIR=$d" -- "$f"; then echo cred_sgd=match; else echo cred_sgd=mismatch; fi; echo "cred_unexpected=$(grep -cvE "^(OPENSHELL_OIDC_CLIENT_SECRET|OPENSHELL_GATEWAY|OPENSHELL_WORKSPACE|OPENSHELL_SYSTEM_GATEWAY_DIR)=|^$" -- "$f")"; fi'
   [scan]='n=0; for p in /home/herdr /run/herdr /tmp; do c=$(grep -rIlE "sk-ant-|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+" -- $p 2>/dev/null | wc -l); echo "files_with_key_or_jwt $p $c"; done; echo "oidc_token_json $(find /home/herdr /run/herdr /tmp -name oidc_token.json 2>/dev/null | wc -l)"; e=0; for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline; do tr "\0" "\n" <$f 2>/dev/null | grep -qE "sk-ant-|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+" && e=$((e+1)); done; echo "proc_hits $e"'
 )
 HXS[credws]=${HXS[credws]//@WS@/$D1_APPROVED_WORKSPACE}
+HXS[gwcfg]=${HXS[gwcfg]//@DIR@/$GW_CFG_DIR}   # @GW@ is bound by gwcfg_bind once the site's POD_GATEWAY_NAME is validated
+gw_name_ok() { [[ ${1:-} =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,62}$ ]] && [ "$1" != . ] && [ "$1" != .. ]; }
+gwcfg_bind() { gw_name_ok "${1:-}" || return 1; case ${HXS[gwcfg]} in *@GW@*) HXS[gwcfg]=${HXS[gwcfg]//@GW@/$1} ;; esac; }
+# gwcfg_ok <gwcfg output> <render record>: the pod sees exactly the validated metadata.json and ca.crt (same sha256, not
+# writable), at the fixed paths, with nothing else in the registry (no tls.crt/tls.key, no second gateway, no
+# active_gateway), the env points at them, and the credential file selects the same gateway, names no other system
+# gateway dir and carries no unexpected key. Prints the reason.
+gwcfg_ok() {
+  local f=$1 r=$2 want k
+  for k in env_sgd=match env_mtls=match meta_writable=no ca_writable=no top=gateways, mtls=ca.crt, cred_gw=match cred_unexpected=0; do
+    grep -qxF "$k" "$f" || { echo "gateway bootstrap check failed: expected $k, got '$(grep -o "^${k%%=*}=.*" "$f" | head -n 1)'"; return 1; }
+  done
+  grep -qxE 'cred_sgd=(absent|match)' "$f" || { echo "credential file names another OPENSHELL_SYSTEM_GATEWAY_DIR ($(grep -o '^cred_sgd=.*' "$f"))"; return 1; }
+  grep -qxE 'gws=[A-Za-z0-9_][A-Za-z0-9._-]*,' "$f" || { echo "the system gateway registry does not hold exactly one gateway"; return 1; }
+  for k in meta ca; do
+    want=$(sed -n "s/^${k/meta/metadata}_sha256=//p" "$r")
+    [[ $want =~ ^[0-9a-f]{64}$ ]] && grep -qxF "${k}_sha256=$want" "$f" || { echo "mounted $k does not match the validated input (sha256)"; return 1; }
+  done
+  echo "ok metadata+ca match the validated inputs; credential selects the same gateway; no client certificate or key mounted"
+}
 # credws_ok <credws output>: the credential file names exactly the approved workspace once, and the container env does not
 # name a different one (hn-attach also refuses a conflict itself). Prints the reason.
 credws_ok() {
@@ -270,6 +310,39 @@ KXP() { # KXP <host>: external egress probe from the Herdr pod (D-T8 vi); host i
   [[ ${1:-} =~ ^[A-Za-z0-9.-]{1,100}$ ]] && ! loopback_ref "$1" && ! [[ $1 =~ ^[0-9.]+$ ]] || { refuse "KXP ${1:-} (host: a DNS name is required; IP literals and loopback are refused, as in endpoint_ok)"; return 97; }
   _exec KXP k -n "$NS" exec "$HPOD" -c "$HCTR" -- sh -c "timeout 5 bash -c 'exec 3<>/dev/tcp/$1/443' && echo reachable || echo blocked"
 }
+# ---------------------------------------------------------------- bounded network preflight (d1-preflight.md 3.3)
+# ip4_in_cidr <a.b.c.d> <net/len>
+ip4_int() { local IFS=.; read -r a b c d <<<"$1"; echo $(( (a << 24) | (b << 16) | (c << 8) | d )); }
+ip4_ok() { [[ ${1:-} =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] && (( BASH_REMATCH[1] < 256 && BASH_REMATCH[2] < 256 && BASH_REMATCH[3] < 256 && BASH_REMATCH[4] < 256 )); }
+ip4_in_cidr() {
+  local n=${2%/*} l=${2#*/} m; ip4_ok "$1" && ip4_ok "$n" && [[ $l =~ ^[0-9]{1,2}$ ]] && [ "$l" -le 32 ] || return 1
+  m=$(( l == 0 ? 0 : (0xFFFFFFFF << (32 - l)) & 0xFFFFFFFF )); [ $(( $(ip4_int "$1") & m )) = $(( $(ip4_int "$n") & m )) ]
+}
+# idp_cidr_ok <cidr> <net-dns output>: a measured basis. At least /24 (never 0.0.0.0/0 or a wide block), and it covers
+# EVERY address the pod resolved for the IdP host. Prints the reason.
+idp_cidr_ok() {
+  local c=$1 f=$2 a n=0
+  local l=${c#*/}
+  [[ $c =~ ^[0-9.]+/[0-9]{1,2}$ ]] && ip4_ok "${c%/*}" || { echo "IDP_CIDR is not an IPv4 CIDR"; return 1; }
+  [ "$l" -ge 24 ] && [ "$l" -le 32 ] || { echo "IDP_CIDR prefix must be /24../32 (no wide egress)"; return 1; }
+  [ -s "$f" ] || { echo "no pod-side DNS measurement (run 'net dns' first)"; return 1; }
+  while read -r k a; do [ "$k" = idp_dns ] || continue; n=$((n + 1)); ip4_in_cidr "$a" "$c" || { echo "IDP_CIDR does not cover the pod-resolved address $a"; return 1; }; done <"$f"
+  [ "$n" -ge 1 ] || { echo "the pod resolved no IdP address"; return 1; }
+  echo "ok covers $n pod-resolved address(es)"
+}
+# net_verdict <dns|verify> <netcheck log> <idp-policy-applied 0|1>: prints pass or the STOP reason
+net_verdict() {
+  local ph=$1 f=$2 idp=$3 want a
+  grep -q '^idp_dns ' "$f" || { echo "pod-side DNS returned no IdP address"; return 1; }
+  while read -r k a; do [ "$k" = idp_dns ] || continue; ip4_ok "$a" || { echo "unparsable pod-side DNS answer"; return 1; }; done <"$f"
+  grep -qx 'gw_8080=ok' "$f" || { echo "gateway Service not reachable on 8080 under the D1 policy ($(grep -o '^gw_8080=.*' "$f" || echo no-output))"; return 1; }
+  grep -qx 'ext_443=blocked' "$f" || { echo "unrelated external egress is NOT blocked ($(grep -o '^ext_443=.*' "$f" || echo no-output)): default-deny not effective"; return 1; }
+  want=blocked; [ "$idp" = 1 ] && want=ok
+  [ "$ph" = verify ] && [ "$idp" != 1 ] && { echo "verify needs the IdP policy (run the idp step)"; return 1; }
+  grep -qx "idp_443=$want" "$f" || { echo "IdP 443 expected $want, got '$(grep -o '^idp_443=.*' "$f" || echo no-output)'"; return 1; }
+  echo pass
+}
+
 WPOD() { cat "$E/wpod" 2>/dev/null; }
 wpod_ok() { # the recorded workload pod still carries THIS sandbox's labels and the recorded UID
   dry && return 0
@@ -395,6 +468,26 @@ build_create() {
   LAUNCH_ARGV=("$COUNTER_CMD1" "$COUNTER_CMD2")
   local x; for x in "${CREATE_OPTS[@]}" "${LAUNCH_ARGV[@]}"; do [ "$(nbytes "$x")" -le "$ARG_ELEM_MAX" ] || return 1; done
 }
+
+# ---------------------------------------------------------------- Kata runtime early-stop gate (kata-compat.md 5)
+# kata_runtime_check: the ONE workload pod already identified for this run (name + UID recorded from the boundary-pair
+# label query) still carries THIS sandbox's id and the workload role, and its spec.runtimeClassName is exactly `kata`.
+# Records only the runtime class and non-secret identity (pod UID, sandbox id, role). Prints the reason on failure.
+kata_runtime_check() {
+  local w r uid pair role rc
+  w=$(WPOD); nz "$w" || { echo "no workload pod recorded"; return 1; }
+  r=$(K -n "$GW_NS" get pod "$w" -o jsonpath='{.metadata.uid}|{.metadata.labels.openshell\.ai/boundary-pair}|{.metadata.labels.openshell\.ai/boundary-role}|{.spec.runtimeClassName}' 2>/dev/null) || { echo "workload pod unreadable"; return 1; }
+  [ "$(grep -c . <<<"$r")" = 1 ] || { echo "workload pod read is not a single record"; return 1; }
+  IFS='|' read -r uid pair role rc <<<"$r"
+  [ "$uid" = "$(cat "$E/wuid" 2>/dev/null)" ] && [ "$pair" = "$(cat "$E/sbx_id" 2>/dev/null)" ] && [ "$role" = workload ] || { echo "workload pod identity changed or ambiguous (uid/boundary-pair/role)"; return 1; }
+  { echo "runtimeClassName=${rc:-<unset>}"; echo "workload_pod_uid=$uid"; echo "sandbox_id=$pair"; echo "boundary_role=$role"; } >"$E/obs/kata-runtime.txt"
+  nz "$rc" || { echo "workload pod has no runtimeClassName (runc): Kata not selected"; return 1; }
+  [ "$rc" = kata ] || { echo "workload pod runtimeClassName is '$rc', not 'kata'"; return 1; }
+  echo ok
+}
+# pty_size_ok <ptysize output>: exactly one "<rows> <cols>" line with positive integers
+pty_size_ok() { [ "$(grep -c . "$1")" = 1 ] && grep -qxE '[1-9][0-9]{0,3} [1-9][0-9]{0,3}' "$1"; }
+kata_gate_passed() { dry || grep -qx 'verdict=pass' "$E/obs/kata-gate.txt" 2>/dev/null; }
 
 # ---------------------------------------------------------------- identity and progress
 # ident_capture <label>: counter pid / start / nonce, /proc start time, workload pod UID, GetSandbox started time.
@@ -693,6 +786,7 @@ cleanup_all() {
   # run namespace: only when this run applied it (done-apply is written BEFORE the apply, so a partial apply is covered)
   if [ -e "$E/done-apply" ]; then
     K -n "$NS" get pod p3 -o name >/dev/null 2>&1 && { KW -n "$NS" delete pod p3 --wait=true --timeout=60s >/dev/null 2>&1 || log "cleanup: p3 pod delete failed"; }
+    K -n "$NS" get pod netcheck -o name >/dev/null 2>&1 && { KW -n "$NS" delete pod netcheck --wait=true --timeout=60s >/dev/null 2>&1 || log "cleanup: netcheck pod delete failed"; }
     KW -n "$NS" delete pvc -l "herdrnetes.io/run-id=$RUN" >/dev/null 2>&1 || log "cleanup: pvc delete by label failed or refused"
     if [ "$rc" = 0 ]; then
       if dry || K get namespace "$NS" -o name >/dev/null 2>&1; then

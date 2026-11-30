@@ -3,13 +3,16 @@
 echo "$*" >>"$SIM/kubectl-calls"
 a="$*"
 case $a in
-*"apply -f "*) b=$(basename -- "${a##* }"); [ -e "$SIM/fail-apply-$b" ] && { echo "apply failed (injected)" >&2; exit 1; }; [ "$b" = namespace.yaml ] && { touch "$SIM/ns-exists"; echo 1128-1200 >"$SIM/ns-label"; }; echo applied; exit 0 ;;
+*"apply -f "*) b=$(basename -- "${a##* }"); [ -e "$SIM/fail-apply-$b" ] && { echo "apply failed (injected)" >&2; exit 1; }; [ "$b" = namespace.yaml ] && { touch "$SIM/ns-exists"; echo 1128-1200 >"$SIM/ns-label"; }
+  case $b in gateway-config.yaml) touch "$SIM/cm-exists" ;; networkpolicy-idp.yaml) touch "$SIM/idp-applied" ;; netcheck-pod.yaml) touch "$SIM/netcheck-exists"; echo x >>"$SIM/netcheck-applies" ;; esac; echo applied; exit 0 ;;
+*"delete pod netcheck"*) [ -e "$SIM/fail-delete-netcheck" ] && exit 1; [ -e "$SIM/netcheck-sticky" ] || rm -f "$SIM/netcheck-exists"; exit 0 ;;
 *"delete namespace"*) [ -e "$SIM/fail-delete-ns" ] && exit 1; rm -f "$SIM/ns-exists"; exit 0 ;;
 *"delete pvc"*) exit 0 ;;
 *"delete pod"*) [ -e "$SIM/fail-delete-pod" ] && exit 1; exit 0 ;;
 *"set image"*) exit 0 ;;
 *"rollout status"*) [ -e "$SIM/dyn" ] && sleep 0.6; [ -e "$SIM/fail-rollout" ] && { echo "timed out (injected)" >&2; exit 1; }; exit 0 ;;
 *" wait "*) [ -e "$SIM/fail-wait" ] && exit 1; exit 0 ;;
+*" logs netcheck"*) if [ -e "$SIM/netlog" ]; then cat "$SIM/netlog"; else echo "idp_dns 192.0.2.10"; [ -e "$SIM/idp-applied" ] && echo idp_443=ok || echo idp_443=blocked; echo gw_8080=ok; echo ext_443=blocked; fi ;;
 *" logs "*) echo "p3 log: attached read-only" ;;
 version) exit 0 ;;
 *"get namespace kube-system"*) cat "$SIM/ks-uid" ;;
@@ -21,7 +24,10 @@ version) exit 0 ;;
 *"get pv "*) cat "$SIM/pvs" 2>/dev/null; exit 0 ;;
 *"get statefulset openshell"*) echo "gen=7" ;;
 *"get statefulset"*) echo "openshell gen=7" ;;
-*"get pods -l"*) echo "wpod-1 wuid-1 main" ;;
+*"get configmap exp008d-gateway-config"*) [ -e "$SIM/cm-exists" ] && { echo configmap/exp008d-gateway-config; exit 0; }; echo "Error from server (NotFound)" >&2; exit 1 ;;
+*"get pod netcheck"*) [ -e "$SIM/netcheck-exists" ] && { echo pod/netcheck; exit 0; }; echo "Error from server (NotFound)" >&2; exit 1 ;;
+*"get pods -l"*) if [ -e "$SIM/wpods" ]; then cat "$SIM/wpods"; else echo "wpod-1 wuid-1 main"; fi ;;
+*"get pod "*runtimeClassName*) [ -e "$SIM/fail-kata-read" ] && exit 1; if [ -e "$SIM/kata" ]; then cat "$SIM/kata"; else echo "wuid-1|sid-1|workload|kata"; fi ;;
 *"get pod "*labels*) echo "sid-1 workload wuid-1" ;;
 *"get pod p3"*) echo "p3uid ghcr.io/x/hb@sha256:bbbb" ;;
 *"get pod "*uid*) case $a in *"-n openshell"*) echo wuid-1 ;; *) cat "$SIM/pod-uid" 2>/dev/null || echo huid-1 ;; esac ;;
@@ -37,7 +43,10 @@ version) exit 0 ;;
   *sk-ant-*) cat "$SIM/scan" 2>/dev/null ;;
   *"tail -n 20000"*) cat "$SIM/counter.log" 2>/dev/null
     [ -e "$SIM/dyn" ] && awk -v now="$(date +%s.%N)" 'BEGIN {for (i = 0; i < 600; i++) printf "%.3f 2026-01-01T00:00:00 COUNT n=%d\n", now - 60 + i * 0.1, i + 1}' ;;
-  *"stty -F"*) echo "30 100" ;;
+  *"stty -F"*) [ -e "$SIM/fail-ptysize" ] && { echo "stty: /proc/100/fd/0: Inappropriate ioctl for device"; exit 1; }; if [ -e "$SIM/ptysize" ]; then cat "$SIM/ptysize"; else echo "30 100"; fi ;;
+  *env_sgd=*) if [ -e "$SIM/gwcfg" ]; then cat "$SIM/gwcfg"; else
+      printf 'env_sgd=match\nenv_mtls=match\nmeta_sha256=%s\nmeta_writable=no\nca_sha256=%s\nca_writable=no\ntop=gateways,\ngws=exp008d-gw,\nmtls=ca.crt,\ncred_gw=match\ncred_sgd=absent\ncred_unexpected=0\n' \
+        "$(sha256sum <"$HX_D1/d1-gateway/metadata.json" | cut -d' ' -f1)" "$(sha256sum <"$HX_D1/d1-gateway/ca.crt" | cut -d' ' -f1)"; fi ;;
   */sandbox/out/identity*) cat "$SIM/ident" ;;
   */dev/tcp*) cat "$SIM/egress" 2>/dev/null || echo blocked ;;
   esac ;;

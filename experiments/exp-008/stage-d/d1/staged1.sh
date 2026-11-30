@@ -6,10 +6,15 @@
 #
 #   steps (run in this order; each mutating step is single-attempt):
 #     pre      read-only guards, endpoint check, pre inventory, render manifests (Herdr image H_A)
-#     apply    M1  kubectl apply of the rendered Namespace and NetworkPolicy (run namespace only)
+#     apply    M1  kubectl apply of the rendered Namespace, NetworkPolicy and the run-scoped gateway ConfigMap (non-secret
+#              metadata.json + ca.crt validated at `pre` from the owner's $HX/d1-gateway; run namespace only)
+#     net dns  bounded network preflight pod (no credential): pod-side IdP DNS answer, gateway 8080, external egress blocked
+#     idp      apply the IdP egress policy for IDP_CIDR (must cover the pod-measured addresses; /24 or narrower)
+#     net verify   the same pod again: IdP 443 now reachable, gateway reachable, external egress still blocked
 #              OWNER STEP: create the credential Secret in the run namespace
 #     herdr    M1b apply the StatefulSet; wait for Herdr; read back and re-check the gateway endpoint; credential-file preflight
-#     create   M2  openshell sandbox create (the pinned Stage A/B counter; no provider, no policy, no model)
+#     create   M2  openshell sandbox create (the pinned Stage A/B counter; no provider, no policy, no model), then the Kata
+#              early-stop gate: workload pod runtimeClassName == kata, baseline identity, PTY size; any failure STOPs before ctl
 #     ctl      A' control: D-T1..D-T4a with MANUAL hn-attach after the restore (class: Recoverable with manual action)
 #     t1 t2 t3 t4a       A: attach, pane close, reattach, graceful Herdr pod replacement (restore must be AUTOMATIC)
 #     t5a      D-T5a control: digest-only H_B -> H_B2 (clean: identity + >=2 ticks + automatic reattach)
@@ -41,6 +46,7 @@ case ${1:-} in --dry-run) D1_MODE=dry-run; shift ;; --stub-exec) D1_MODE=stub-ex
 export D1_MODE
 [ "$#" -ge 2 ] || { echo "usage: staged1.sh [--dry-run|--stub-exec|--live] <RUN> <step> [arg]" >&2; exit 2; }
 RUN=$1 STEP=$2 ARG=${3:-}
+case $STEP in net:*) ARG=${STEP#net:}; STEP=net ;; esac
 [[ $ARG =~ ^[A-Za-z0-9_-]{0,32}$ ]] || { echo "bad arg" >&2; exit 2; }
 # shellcheck source=lib.sh
 . "$HERE/lib.sh" || exit 2
@@ -53,23 +59,33 @@ export STEP
 [ "${D1_WORKSPACE:-}" = "$WS" ] && ws_ok "$WS" || { echo "refusing: D1_WORKSPACE changed or unset after init ('${D1_WORKSPACE:-<unset>}' vs '$WS')" >&2; exit 2; }
 # live mode never runs on the placeholder defaults below: every site parameter must be set explicitly (site-d1.env or the environment)
 if [ "$D1_MODE" = live ]; then
-  for v in GATEWAY_SVC_DNS GATEWAY_NS GATEWAY_POD_LABEL_KEY GATEWAY_POD_LABEL_VALUE CRED_SECRET PROBE_HOST LIVE_HERDR_NS STORAGE_CLASS; do
+  for v in GATEWAY_SVC_DNS GATEWAY_NS GATEWAY_POD_LABEL_KEY GATEWAY_POD_LABEL_VALUE CRED_SECRET PROBE_HOST LIVE_HERDR_NS STORAGE_CLASS \
+           POD_GATEWAY_NAME OIDC_EXPECT_ISSUER OIDC_EXPECT_CLIENT_ID OIDC_EXPECT_AUDIENCE; do
     [ -n "${!v:-}" ] || { echo "live mode: $v must be set explicitly (no placeholder defaults)" >&2; exit 2; }
   done
   case $GATEWAY_SVC_DNS:$GATEWAY_NS:$CRED_SECRET:$PROBE_HOST in
   *openshell.gateway-ns.svc.cluster.local* | *:gateway-ns:* | *:exp008d-gateway-credential:* | *:example.com) echo "live mode: a site parameter still has its placeholder value" >&2; exit 2 ;;
   esac
+  case $OIDC_EXPECT_ISSUER in *.invalid/* | *.invalid) echo "live mode: OIDC_EXPECT_ISSUER still has its placeholder value" >&2; exit 2 ;; esac
+  GW_REQUIRE_SERVER_CERT=1   # live: the public server certificate chain + Service-name check is mandatory
 fi
 GATEWAY_SVC_DNS=${GATEWAY_SVC_DNS:-openshell.gateway-ns.svc.cluster.local}
 GATEWAY_NS=${GATEWAY_NS:-gateway-ns} GATEWAY_POD_LABEL_KEY=${GATEWAY_POD_LABEL_KEY:-app.kubernetes.io/name} GATEWAY_POD_LABEL_VALUE=${GATEWAY_POD_LABEL_VALUE:-openshell}
 CRED_SECRET=${CRED_SECRET:-exp008d-gateway-credential} PROBE_HOST=${PROBE_HOST:-example.com}
 LIVE_HERDR_NS=${LIVE_HERDR_NS:-herdrnetes-exp} STORAGE_CLASS=${STORAGE_CLASS:-longhorn}
+# gateway bootstrap inputs (non-secret; the files live in the owner's $HX, never in the repository); placeholders are dry-run/test only
+POD_GATEWAY_NAME=${POD_GATEWAY_NAME:-exp008d-gw} GW_CFG_SRC=${GW_CFG_SRC:-$HX/d1-gateway}
+OIDC_EXPECT_ISSUER=${OIDC_EXPECT_ISSUER:-https://idp.example.invalid/application/o/openshell/}
+OIDC_EXPECT_CLIENT_ID=${OIDC_EXPECT_CLIENT_ID:-openshell-cli} OIDC_EXPECT_AUDIENCE=${OIDC_EXPECT_AUDIENCE:-openshell}
+GW_REQUIRE_SERVER_CERT=${GW_REQUIRE_SERVER_CERT:-0}
+gwcfg_bind "$POD_GATEWAY_NAME" || { echo "refusing: bad POD_GATEWAY_NAME" >&2; exit 2; }
 WALL_MAX=${WALL_MAX:-5400}
 GW_ENDPOINT="https://${GATEWAY_SVC_DNS}:8080"
 if [ "$D1_MODE" != dry-run ]; then
   case $IMG_HA$IMG_HB$IMG_HB2 in *@sha256:0000000000000000000000000000000000000000000000000000000000000000*) echo "placeholder Herdr digests are dry-run only" >&2; [ "$D1_MODE" = stub-exec ] || exit 2 ;; esac
 fi
 export LIVE_HERDR_NS STORAGE_CLASS GATEWAY_SVC_DNS GATEWAY_NS GATEWAY_POD_LABEL_KEY GATEWAY_POD_LABEL_VALUE CRED_SECRET RUN
+export POD_GATEWAY_NAME GW_CFG_SRC OIDC_EXPECT_ISSUER OIDC_EXPECT_CLIENT_ID OIDC_EXPECT_AUDIENCE GW_REQUIRE_SERVER_CERT PROBE_HOST
 
 nap() { dry && return 0; sleep "$(awk -v n="$1" -v f="${NAP_FACTOR:-1}" 'BEGIN {print n * f}')"; } # NAP_FACTOR scales every harness wait (tests only)
 # ---------------------------------------------------------------- helpers shared by the steps
@@ -227,22 +243,69 @@ step_pre() {
     v=$(K get namespace kube-system -o jsonpath='{.metadata.uid}'); nz "$v" && [ "$v" = "${PIN_KUBE_SYSTEM_UID:-}" ] || stop "kube-system UID does not match the site pin (wrong cluster?)"
     K get namespace "$NS" -o name >/dev/null 2>&1 && stop "run namespace already exists"
   fi
+  # IDP_CIDR is never taken up front: it must be measured pod-side (`net dns`) and is applied by the `idp` step.
+  [ -z "${IDP_CIDR:-}" ] || stop "IDP_CIDR must not be set at pre: measure it with 'net dns', then apply it with the 'idp' step"
   inventory pre
-  RENDER_ALLOW_PLACEHOLDER=$([ "$D1_MODE" = live ] && echo 0 || echo 1) HERDR_IMAGE=$IMG_HB P3_IMAGE=$IMG_HB HOME_PVC_SIZE=${HOME_PVC_SIZE:-1Gi} \
-    bash "$D_ROOT/k8s/render.sh" "$E/rendered" >"$E/obs/render.txt" || stop "render failed: $(cat "$E/obs/render.txt")"
+  render_all "$E/rendered" || stop "render failed (gateway inputs are validated here; reasons are codes, never file content): $(tr '\n' ' ' <"$E/obs/render.txt")"
+  [ -s "$E/rendered/gateway-config.yaml" ] && [ -s "$E/rendered/netcheck-pod.yaml" ] || stop "gateway ConfigMap or netcheck manifest not rendered"
+  cp "$E/rendered/gateway-config.txt" "$E/obs/gateway-config.txt"
   echo "baseline=H_B H_A=$IMG_HA H_B=$IMG_HB H_B2=$IMG_HB2 counter=$COUNTER_IMG lease_lib=$LEASE_SRC mode=$D1_MODE" >"$E/refs.txt"
   log "pre done (mode=$D1_MODE)"
 }
-step_apply() { # namespace and NetworkPolicy only. The owner then creates the credential Secret, then `herdr` runs.
+# render_all <outdir> [IDP_CIDR]: the one render path (pre, idp). Gateway inputs are validated by k8s/gateway-config.py.
+render_all() {
+  RENDER_ALLOW_PLACEHOLDER=$([ "$D1_MODE" = live ] && echo 0 || echo 1) HERDR_IMAGE=$IMG_HB P3_IMAGE=$IMG_HB HOME_PVC_SIZE=${HOME_PVC_SIZE:-1Gi} IDP_CIDR=${2:-} \
+    bash "$D_ROOT/k8s/render.sh" "$1" >"$E/obs/render.txt" 2>&1
+}
+step_apply() { # namespace, NetworkPolicy and the gateway ConfigMap. Then `net dns`, `idp`, `net verify`; then the owner creates the Secret.
   once apply   # written BEFORE the first mutation so cleanup covers a partial apply
   local f
-  for f in namespace networkpolicy; do KW apply -f "$E/rendered/$f.yaml" || stop "apply $f failed"; done
-  [ ! -e "$E/rendered/networkpolicy-idp.yaml" ] || KW apply -f "$E/rendered/networkpolicy-idp.yaml" || stop "apply idp policy failed"
-  log "apply done. OWNER STEP: create Secret '$CRED_SECRET' in $NS (a read-only KEY=VALUE file 'env'), then run the 'herdr' step"
+  for f in namespace networkpolicy gateway-config; do KW apply -f "$E/rendered/$f.yaml" || stop "apply $f failed"; done
+  log "apply done. Next: 'net dns' (bounded network preflight), then 'idp' with a measured IDP_CIDR, then 'net verify'"
+}
+# idp: the IdP egress policy, only from a measured pod-side basis (net dns), /24 or narrower, never 0.0.0.0/0.
+step_idp() {
+  [ -e "$E/done-apply" ] || fail "run apply first"
+  [ -e "$E/done-net-dns" ] || fail "run 'net dns' first (IDP_CIDR must be measured pod-side)"
+  dry || grep -qx pass "$E/obs/net-dns.verdict" 2>/dev/null || fail "'net dns' did not pass"
+  local c=${IDP_CIDR:-} why
+  if [ -z "$c" ] && [ "$D1_MODE" != live ]; then c=192.0.2.0/24; fi   # TEST-NET-1 placeholder (dry-run/tests only)
+  nz "$c" || fail "IDP_CIDR is required for the idp step"
+  if ! dry; then why=$(idp_cidr_ok "$c" "$E/obs/net-dns.txt") || stop "IDP_CIDR refused: $why (smallest correction: an IDP_CIDR that covers exactly the pod-resolved address(es), or an owner decision if the IdP is reached through an in-cluster load balancer)"; echo "$why" >"$E/obs/idp-cidr.txt"; fi
+  once idp
+  render_all "$E/rendered-idp" "$c" || stop "render of the IdP policy failed: $(tr '\n' ' ' <"$E/obs/render.txt")"
+  cp "$E/rendered-idp/networkpolicy-idp.yaml" "$E/rendered/networkpolicy-idp.yaml"
+  KW apply -f "$E/rendered/networkpolicy-idp.yaml" || stop "apply idp policy failed"
+  echo "$c" >"$E/idp-applied"
+  log "idp done (IDP_CIDR=$c). Next: 'net verify'"
+}
+# net <dns|verify>: ONE disposable pod, no credential, fixed 60 s deadline, deleted and verified gone before the verdict.
+step_net() {
+  local ph=${ARG:-} idp=0 v
+  case $ph in dns | verify) ;; *) fail "net needs 'dns' or 'verify'" ;; esac
+  [ -e "$E/done-apply" ] || fail "run apply first"
+  [ "$ph" = dns ] || [ -e "$E/done-idp" ] || fail "run the idp step before 'net verify'"
+  once "net-$ph"
+  [ -e "$E/idp-applied" ] && idp=1
+  [ -s "$E/rendered/netcheck-pod.yaml" ] || stop "netcheck manifest missing"
+  if ! dry && K -n "$NS" get pod netcheck -o name >/dev/null 2>&1; then stop "a netcheck pod already exists"; fi
+  KW apply -f "$E/rendered/netcheck-pod.yaml" || stop "apply netcheck failed"
+  K -n "$NS" wait pod/netcheck --for=jsonpath='{.status.phase}'=Succeeded --timeout=90s >/dev/null 2>&1 || log "netcheck did not report Succeeded within 90 s (reading logs anyway)"
+  K -n "$NS" logs netcheck >"$E/obs/net-$ph.txt" 2>"$E/obs/net-$ph.err"
+  KW -n "$NS" delete pod netcheck --wait=true --timeout=60s >/dev/null 2>&1 || stop "netcheck pod delete failed (cleanup will retry)"
+  if ! dry && K -n "$NS" get pod netcheck -o name >/dev/null 2>&1; then stop "netcheck pod still present after delete"; fi
+  if dry; then echo DRY-RUN >"$E/obs/net-$ph.verdict"; log "net $ph: dry-run (not measured)"; return 0; fi
+  v=$(net_verdict "$ph" "$E/obs/net-$ph.txt" "$idp"); echo "$v" >"$E/obs/net-$ph.verdict"
+  [ "$v" = pass ] || stop "network preflight ($ph) failed: $v"
+  log "net $ph: pass ($(grep -c '^idp_dns ' "$E/obs/net-$ph.txt") pod-resolved IdP address(es) recorded in obs/net-$ph.txt)"
+  if [ "$ph" = verify ]; then log "OWNER STEP: create Secret '$CRED_SECRET' in $NS (a read-only KEY=VALUE file 'env'), then run the 'herdr' step"; fi
 }
 step_herdr() { # the StatefulSet: needs the owner's Secret (checked by NAME only; its content is never read)
   once herdr
+  # live: the network preflight must have passed in this run (protocol order); tests can require it with D1_REQUIRE_NET=1
+  if [ "$D1_MODE" = live ] || [ "${D1_REQUIRE_NET:-0}" = 1 ]; then grep -qx pass "$E/obs/net-verify.verdict" 2>/dev/null || stop "network preflight 'net verify' has not passed in this run"; fi
   if ! dry; then K -n "$NS" get secret "$CRED_SECRET" -o name >/dev/null 2>&1 || stop "Secret $CRED_SECRET is not present in $NS (owner step)"; else K -n "$NS" get secret "$CRED_SECRET" -o name >/dev/null; fi
+  if ! dry; then K -n "$NS" get configmap "$GW_CM" -o name >/dev/null 2>&1 || stop "ConfigMap $GW_CM is not present in $NS (apply step)"; else K -n "$NS" get configmap "$GW_CM" -o name >/dev/null; fi
   KW apply -f "$E/rendered/herdr-statefulset.yaml" || stop "apply herdr-statefulset failed"
   KW -n "$NS" rollout status "statefulset/$HSTS" --timeout=240s || stop "Herdr StatefulSet not rolled out"
   K -n "$NS" wait --for=condition=Ready "pod/$HPOD" --timeout=240s || stop "Herdr pod not Ready (Kubernetes readiness is not session recovery)"
@@ -255,6 +318,9 @@ step_herdr() { # the StatefulSet: needs the owner's Secret (checked by NAME only
   # Herdr-side workspace selection (independent of the operator-side --workspace): booleans only, never file content.
   KXH credws >"$E/obs/cred-workspace.txt" 2>&1
   if ! dry; then local wwhy; wwhy=$(credws_ok "$E/obs/cred-workspace.txt") || stop "Herdr workspace preflight failed: $wwhy"; echo "$wwhy" >>"$E/obs/cred-workspace.txt"; fi
+  # Gateway bootstrap preflight: the pod sees exactly the validated metadata + CA, and the credential selects that gateway.
+  KXH gwcfg >"$E/obs/gateway-bootstrap.txt" 2>&1
+  if ! dry; then local gwhy; gwhy=$(gwcfg_ok "$E/obs/gateway-bootstrap.txt" "$E/obs/gateway-config.txt") || stop "$gwhy"; echo "$gwhy" >>"$E/obs/gateway-bootstrap.txt"; fi
   KXH hnlog >/dev/null 2>&1
   client_start
   log "herdr done"
@@ -285,9 +351,16 @@ step_create() {
     read -r a b c <"$E/obs/wpods.txt"; echo "$a" >"$E/wpod"; echo "$b" >"$E/wuid"; echo "$c" >"$E/wctr"
     policy_hash "$E/obs/create-sbx.json" >"$E/obs/policy-hash-base.txt"
   else K -n "$GW_NS" get pods -l "openshell.ai/boundary-pair=sid-dry,openshell.ai/boundary-role=workload" -o jsonpath='{range .items[*]}{.metadata.name}{end}' >/dev/null; fi
-  ident_capture base || stop "baseline identity not capturable"
+  # Kata early-stop gate (kata-compat.md 5). The sandbox id is verified and recorded above, so a STOP here leaves it
+  # tracked: cleanup deletes it only through the unchanged name+label+workspace+id guard. Workload pods are never deleted directly.
+  local kwhy; kwhy=$(kata_runtime_check); if ! dry; then [ "$kwhy" = ok ] || stop "Kata gate: $kwhy"; fi
+  ident_capture base || stop "Kata gate: baseline identity not capturable"
   [ ! -s "$E/obs/base-ident.txt" ] || cp "$E/obs/base-ident.txt" "$E/obs/base-ident.txt.keep"
-  log "create done"
+  KXW ptysize >"$E/obs/create-ptysize.txt" 2>&1; local prc=$?
+  if ! dry; then [ "$prc" = 0 ] && pty_size_ok "$E/obs/create-ptysize.txt" || stop "Kata gate: PTY size observation failed (rc=$prc)"; fi
+  if dry; then echo "verdict=DRY-RUN-not-measured" >"$E/obs/kata-gate.txt"
+  else { cat "$E/obs/kata-runtime.txt"; echo "baseline_identity=captured"; echo "ptysize=$(cat "$E/obs/create-ptysize.txt")"; echo "verdict=pass"; } >"$E/obs/kata-gate.txt"; fi
+  log "create done (Kata gate: $(sed -n 's/^verdict=//p' "$E/obs/kata-gate.txt"))"
 }
 step_t1() { # D-T1 attach
   need_id; local w1=t1w$$ p; P1=$(pane_new p1)
@@ -419,8 +492,10 @@ step_report() {
 run_step() {
   STEP=$1
   case $1 in cleanup | report) ;; *) [ ! -e "$E/STOPPED" ] || fail "a previous step stopped: $(cat "$E/STOPPED")" ;; esac
+  # nothing past create runs unless the Kata early-stop gate passed in this run
+  case $1 in ctl | t1 | t2 | t3 | t4a | t5a | t6 | t5b | t7a | t7b | t4b | t8) kata_gate_passed || fail "the Kata gate has not passed in this run (create)" ;; esac
   case $1 in
-  pre) step_pre ;; apply) step_apply ;; herdr) step_herdr ;; create) step_create ;;
+  pre) step_pre ;; apply) step_apply ;; net) step_net ;; idp) step_idp ;; herdr) step_herdr ;; create) step_create ;;
   ctl) step_ctl ;; t1) step_t1 D-T1 ;; t2) step_t2 D-T2 ;; t3) step_t3 D-T3 ;; t4a) step_t4a ;; t5a) step_t5a ;; t6) step_t6 ;; t5b) step_t5b ;;
   t7a) step_t7a ;; t7b) step_t7b ;; t4b) step_t4b ;; t8) step_t8 ;; cleanup) step_cleanup ;; report) step_report ;;
   *) echo "unknown step $1" >&2; exit 2 ;;
@@ -428,5 +503,6 @@ run_step() {
 }
 if [ "$STEP" = all ]; then
   [ "$D1_MODE" != live ] || { echo "'all' is not available in live mode" >&2; exit 2; }
-  for s in pre apply herdr create ctl t1 t2 t3 t4a t5a t6 t5b t7a t7b t4b t8 cleanup report; do run_step "$s"; done
+  for s in pre apply net:dns idp net:verify herdr create ctl t1 t2 t3 t4a t5a t6 t5b t7a t7b t4b t8 cleanup report; do
+    case $s in net:*) ARG=${s#net:}; run_step net ;; *) run_step "$s" ;; esac; done
 else run_step "$STEP"; fi

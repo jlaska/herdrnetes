@@ -1,0 +1,62 @@
+# EXP-008 Stage D1 bounded network preflight (d1-preflight.md 3.3). PROPOSED; never applied by the agent.
+# ONE disposable pod in the run namespace, SAME egress profile label as the Herdr pod (so the same default-deny +
+# herdr-egress [+ herdr-egress-idp] policies select it), the same pinned image digest, and NOTHING else: no Secret,
+# no ConfigMap, no service-account token, no app password, no model credential. restartPolicy Never and a 60 s
+# activeDeadlineSeconds bound it; each probe has a 5 s timeout. The harness `net` step applies it, reads `kubectl logs`,
+# deletes it and verifies that it is gone; cleanup deletes it again if present.
+# Output lines (parsed by lib.sh net_verdict; no secrets exist to print):
+#   idp_dns <address>     one line per address the POD resolves for the IdP host (the measured basis for IDP_CIDR)
+#   idp_dns_none          the pod resolved nothing
+#   idp_443=ok|blocked    TCP to the IdP host on 443 (blocked expected before the IdP policy, ok after it)
+#   gw_8080=ok|blocked    TCP to the in-cluster gateway Service on 8080 (ok expected)
+#   ext_443=blocked|UNEXPECTED   TCP to an unrelated external host on 443 (blocked expected; anything else is a STOP)
+# TLS and the IdP HTTP endpoints are not exercised here (the image has no TLS client besides openshell, which needs a
+# credential): the server certificate chain and Service name are checked offline from the owner's public server.crt
+# (k8s/gateway-config.py), and the first `gateway login` / `sandbox get` in the `herdr` step proves TLS end to end.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: netcheck
+  namespace: herdrnetes-exp008d-${RUN}
+  labels:
+    herdrnetes.io/experiment: exp-008
+    herdrnetes.io/run-id: "${RUN}"
+    herdrnetes.io/component: netcheck
+    herdrnetes.io/egress-profile: herdr
+    herdrnetes.io/disposable: "true"
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  restartPolicy: Never
+  activeDeadlineSeconds: 60
+  terminationGracePeriodSeconds: 5
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: netcheck
+      image: ${HERDR_IMAGE}
+      imagePullPolicy: IfNotPresent
+      command: ["/bin/bash", "-c"]
+      args:
+        - 'a=$(timeout 5 getent ahostsv4 ${IDP_HOST} | awk "{print \$1}" | sort -u); if [ -n "$a" ]; then for x in $a; do echo "idp_dns $x"; done; else echo idp_dns_none; fi; timeout 5 bash -c "exec 3<>/dev/tcp/${IDP_HOST}/443" 2>/dev/null && echo idp_443=ok || echo idp_443=blocked; timeout 5 bash -c "exec 3<>/dev/tcp/${GATEWAY_SVC_DNS}/8080" 2>/dev/null && echo gw_8080=ok || echo gw_8080=blocked; timeout 5 bash -c "exec 3<>/dev/tcp/${PROBE_HOST}/443" 2>/dev/null && echo ext_443=UNEXPECTED || echo ext_443=blocked'
+      securityContext:
+        allowPrivilegeEscalation: false
+        privileged: false
+        readOnlyRootFilesystem: true
+        runAsNonRoot: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          cpu: 100m
+          memory: 64Mi

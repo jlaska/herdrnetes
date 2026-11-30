@@ -123,7 +123,20 @@ scenarios() {
   chk "creds: the hn-attach shell itself (parent of the stub, read via /proc) never holds the secret" '[ -s "$SIM/parent-env" ] && ! grep -q -- "$SECRET" "$SIM/parent-env" && ! grep -q "^OPENSHELL_OIDC_CLIENT_SECRET=" "$SIM/parent-env"'
   chk "creds: login ran once and is skipped once a token exists (calls=1 across get/guard/connect/polls)" '[ "$(wc -l <"$SIM/login-calls")" = 1 ]'
   chk "creds: ambient OPENSHELL_TLS_CA / OPENSHELL_SSH_LOG_LEVEL scrubbed from the child" '! grep -q "^OPENSHELL_TLS_CA=\|^OPENSHELL_SSH_LOG_LEVEL=" "$SIM/child-env"'
+
   chk "creds: caller HOME untouched (listing unchanged, sentinel intact)" '[ "$(ls -A "$T/callerhome")" = "sentinel" ] && [ "$(cat "$T/callerhome/sentinel")" = keep ]'
+  # D1 gateway bootstrap layout (d1-preflight.md 3.1): the pod env, not the credential file, names the read-only system
+  # gateway dir and the CA dir; a kubelet ConfigMap volume is emulated (..data indirection, items at fixed paths).
+  setup d1bootstrap; modes "rc 0"
+  printf 'OPENSHELL_OIDC_CLIENT_SECRET=%s\nOPENSHELL_GATEWAY=gw-test\nOPENSHELL_WORKSPACE=exp008d\n' "$SECRET" >"$T/cred"
+  CM=$T/cm; mkdir -p "$CM/..2026_11_30/gateways/gw-test/mtls"; echo '{}' >"$CM/..2026_11_30/gateways/gw-test/metadata.json"; echo 'test-ca-pem' >"$CM/..2026_11_30/gateways/gw-test/mtls/ca.crt"
+  ln -s ..2026_11_30 "$CM/..data"; ln -s ..data/gateways "$CM/gateways"
+  export OPENSHELL_SYSTEM_GATEWAY_DIR=$CM HN_ATTACH_MTLS_DIR=$CM/gateways/gw-test/mtls; runha $S; unset OPENSHELL_SYSTEM_GATEWAY_DIR HN_ATTACH_MTLS_DIR
+  chk "d1bootstrap: attach succeeds" '[ $RC -eq 0 ]'
+  chk "d1bootstrap: env OPENSHELL_SYSTEM_GATEWAY_DIR reaches the openshell child unchanged" 'grep -qx "OPENSHELL_SYSTEM_GATEWAY_DIR=$CM" "$SIM/child-env"'
+  chk "d1bootstrap: the tmpfs XDG gateways/<gw>/mtls is a symlink to the mounted CA dir and ca.crt resolves" '[ -L "$T/state/xdg/openshell/gateways/gw-test/mtls" ] && [ "$(readlink "$T/state/xdg/openshell/gateways/gw-test/mtls")" = "$CM/gateways/gw-test/mtls" ] && grep -qx test-ca-pem "$T/state/xdg/openshell/gateways/gw-test/mtls/ca.crt"'
+  chk "d1bootstrap: no user metadata.json shadows the system registry, no client cert/key appears" '[ ! -e "$T/state/xdg/openshell/gateways/gw-test/metadata.json" ] && [ ! -e "$T/state/xdg/openshell/gateways/gw-test/mtls/tls.key" ] && [ ! -e "$T/state/xdg/openshell/gateways/gw-test/mtls/tls.crt" ]'
+  chk "d1bootstrap: the gateway is selected from the credential file, TLS never disabled" 'grep -qx "OPENSHELL_GATEWAY=gw-test" "$SIM/child-env" && ! grep -q "^OPENSHELL_GATEWAY_INSECURE\|^OPENSHELL_GATEWAY_ENDPOINT" "$SIM/child-env"'
   chk "calls: only get / connect / gateway login (never ssh-config, create, delete, exec, forward ...)" '! grep -qv "^sandbox get --workspace exp008d -o json -- exp008d-\|^sandbox connect --workspace exp008d -- exp008d-\|^gateway login -- gw-test\$" "$SIM/os-calls" && ! grep -q "ssh-config" "$SIM/os-calls"'
   chk "calls: OIDC bootstrap uses gateway login (IdP only), once metadata/token absent" 'grep -q "^gateway login -- gw-test\$" "$SIM/os-calls"'
 
