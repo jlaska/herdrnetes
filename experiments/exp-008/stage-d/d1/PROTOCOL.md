@@ -79,7 +79,7 @@ After a STOP (exit 3) only `cleanup` and `report` run.
 The three Herdr image transitions are kept **distinct** and follow the amended proposal order: the digest-only control (`t5a`), the rollback
 (`t6`), then the upgrade (`t5b`). The baseline is H_B; there is no unscored repositioning step.
 
-## 3a. hn-attach contract used by the harness (sha256 7058636f...9bcb; the final 7058636f...9bcb adds only the start-event `sigign` field and an ignored-signal warning)
+## 3a. hn-attach contract used by the harness (D1: sha256 b4ecc6af...4bd1, 283 lines, PR #56; it adds fail-closed workspace selection to the D0 contract of 7058636f...9bcb, which added the start-event `sigign` field and an ignored-signal warning)
 
 - Registered resume, at exactly `.workspaces[0].tabs[0].panes["<n>"].agent_resume` (`panes` is an object keyed by pane number; schema 3, Herdr 0.9.4 and 0.9.5):
   `{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","<S>","<main_process_started_ms>"]}`. Before every Herdr event the harness copies `session.json`

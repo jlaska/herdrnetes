@@ -1,0 +1,4 @@
+hn-attach: event=start sandbox=exp008d-p2 ppid=804415 tty=/dev/pts/11 pane=w1:p1 sigign=0000000000000004 pid=804438 ts=1796057275690
+hn-attach: event=baseline sandbox=exp008d-p2 started_time=1000 expected=none phase=Ready pid=804438 ts=1796057275706
+hn-attach: event=register sandbox=exp008d-p2 seq=1796057275707 rc=0 try=1 pid=804438 ts=1796057275711
+hn-attach: event=connect sandbox=exp008d-p2 n=1 pid=804438 ts=1796057275726

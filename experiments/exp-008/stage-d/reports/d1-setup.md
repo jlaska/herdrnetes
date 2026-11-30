@@ -225,3 +225,77 @@ sanitisation, and the weak test (replaced).
   near-miss NotFound and Unauthenticated, each with leak checks.
 - Mutation check: run against the previous script, the new tests fail on R3, R4 and W2 (19 failures), which reproduces the
   owner's result.
+
+## 6. Security closeout: owner verification of 2026-11-30 (accepted by the owner)
+
+Agent-generated record of **owner-accepted** results. Labels: **OWNER** = run and reported by the owner, accepted by the owner;
+**LIVE** = observed independently by the agent through read-only Kubernetes metadata and existing Prometheus/kube-state-metrics,
+2026-11-30. The agent did not run the identity script, use the app password, query the keyring, use cached tokens or log in.
+No credential, encoded secret, JWT or service-account subject is recorded here. The probes are **not** to be repeated.
+
+### 6.1 Identity and token claims (OWNER, accepted): PASS
+
+| Check | Result |
+|---|---|
+| Principal | Service account `herdrnetes-exp008d`, OIDC `client_credentials` grant |
+| `iss`, `aud`, client ID | Equal the gateway issuer, the gateway audience (`openshell-cli`) and the provider client ID |
+| Roles claim (`groups`) | Exactly `[OpenShell Users]`; `OpenShell Admins` absent |
+| Access-token lifetime | 3,600 s. This settles the §5.1 correction: the effective lifetime is 1 h, not 24 h |
+| Refresh token | None issued |
+
+### 6.2 Workspace membership (OWNER, accepted): PASS
+
+The principal is a member of exactly one workspace, `exp008d`, with role `user`. `default` has zero explicit members.
+
+### 6.3 Isolation probes (OWNER, accepted): all PASS
+
+| Probe | Expected | Result |
+|---|---|---|
+| R1 list sandboxes in `exp008d` | OK | OK |
+| R2 get positive control `exp008d-probe-pos` | OK | OK |
+| R3 list sandboxes in `default` | NOT_MEMBER | NOT_MEMBER |
+| R4 get negative control `exp008d-probe-neg` in `default` | masked NOT_FOUND, with the control verified to exist | masked NOT_FOUND (`OC_NEGCTL_VERIFIED=yes`) |
+| W1 workspace visibility | only `exp008d` | only `exp008d` |
+| W2 list `default` members | NOT_MEMBER | NOT_MEMBER |
+
+The owner independently confirmed, as admin, that both probe sandboxes existed before the negative-control test. The classifier
+correction of §5.5 is therefore verified against the live gateway: R3 and W2 produced the expected `NOT_MEMBER` lines.
+
+### 6.4 Independent corroboration (LIVE)
+
+The agent cannot observe R1–R4 or W1–W2 outcomes; those rest on the owner's report. It can corroborate the controls and cleanup:
+
+- `kube_pod_info` and `kube_pod_runtimeclass_name_info` show the workload pods `exp008d--exp008d-probe-pos` and
+  `default--exp008d-probe-neg` (owner kind `Sandbox`) present between about 16:28 and 16:31 UTC. Sandbox events show
+  `SandboxPodCreated` and `SandboxReady` for both. Both controls existed during the probe window.
+- `Killing` events for both workload pods and both `os-supervisor-*` pods at 16:31:01–16:31:06 UTC.
+- After cleanup: no `Sandbox` (agents.x-k8s.io) objects, no workspace PVCs, no probe PVs and no sandbox or supervisor pods remain
+  in the `openshell` namespace. The owner's `openshell sandbox list` for both workspaces returned `No sandboxes found` (OWNER).
+
+### 6.5 Cleanup: PASS
+
+Both probe sandboxes were deleted (OWNER), and Kubernetes shows no residue (LIVE, §6.4).
+
+### 6.6 B1–B8 after the owner verification (proposed status; the owner accepted the underlying results)
+
+| Gate | Status | Basis |
+|---|---|---|
+| B1 OIDC + RBAC roles | PASS | accepted earlier (pre-d1-readiness) |
+| B2 user role, not admin | **PASS** | §6.1 token claims; §5.1 Authentik metadata |
+| B3 exactly one scratch workspace | **PASS** | §6.2; W1, W2 |
+| B4 positive and negative probes | **PASS** | §6.3 |
+| B5 `scopes_claim` recorded | PASS | accepted earlier |
+| B5b cross-workspace sandbox get | **PASS** | §6.3 R2, R4 |
+| B6 client-credentials compatibility | **Token half PASS**; reachability from the Herdr pod **PENDING D1 PREFLIGHT** | §6.1; see `d1-preflight.md` |
+| B7 audit method (stdout OCSF) | PASS (accepted). The pre-run positive-control capture is part of D1 | `d1-preflight.md` §audit |
+| B8 P3 chosen | PASS | accepted earlier |
+
+These results hold for the gateway configuration under which they were measured: gateway config checksum unchanged since the
+gateway pod start at 2026-11-29T23:09Z, which is also when sandboxes started running under Kata (see `kata-compat.md`).
+Authorization is a gateway function and is not affected by the sandbox runtime.
+
+### 6.7 Remaining D1-specific prerequisites
+
+Listed in [d1-preflight.md](d1-preflight.md) with status and owner actions. In brief: gateway metadata and CA delivery to the Herdr
+pod (template gap), D-5 publication, the in-cluster IdP path and `IDP_CIDR`, credential renewal (the app password expires
+2026-12-04), the D1 Secret, and the Kata items marked PENDING D1 in [kata-compat.md](kata-compat.md).

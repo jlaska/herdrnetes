@@ -24,7 +24,7 @@ There is no Herdr or OpenShell source change.
 
 | Path | What | Owner of evidence |
 |---|---|---|
-| `image/hn-attach` | The wrapper: POSIX sh, 261 lines, sha256 `7058636fece941528620476c6ea4df2ba1eda518be6c9d7a659b916352369bcb` | [reports/hn-attach.md](reports/hn-attach.md) |
+| `image/hn-attach` | The wrapper: POSIX sh, 283 lines, sha256 `b4ecc6afd3aec93c07398fa0d39c71b97083582406a2ec2936c307bf1a8a4bd1` (D1; the D0 revision was `7058636f…9bcb`, 261 lines) | [reports/hn-attach.md](reports/hn-attach.md) |
 | `image/` (Containerfile, entrypoint, config, ssh_config, build.sh) | Pinned Herdr images H_A (0.9.4), H_B (0.9.5) and H_B2 (the 0.9.5 digest-only control). Claude Code and Codex are removed. | [VERSIONS.md](VERSIONS.md), [reports/image.md](reports/image.md) |
 | `local/` | Real local Herdr 0.9.4/0.9.5 plus a stub `openshell`: restore, SIGKILL, cross-version and lease trials. `lease.sh` is the shared wrap-aware input-lease classifier. | `local/evidence/1128-230946/` (lead's final run, complete). For the earlier runs only `records.txt` and `binaries.txt` are kept: `1128-211203` (initial), `1128-213803` (after the review fixes), `1128-223024` (pane signal check). See [local/evidence/README.md](local/evidence/README.md). |
 | `k8s/` | Scratch-only templates: namespace, Herdr StatefulSet with a persistent home PVC, tmpfs state, Secret-file reference, egress NetworkPolicy, P3 pod | [reports/d1.md](reports/d1.md) |
@@ -45,7 +45,7 @@ Closeout re-run, 2026-11-29, under `env -i` with a controlled PATH:
 |---|---|---|
 | hn-attach unit (dash 0.5.13.6 and `bash --posix`) | `DASH=<dash binary> tests/hn-attach/run.sh` | PASS 215 / 0 / 0 |
 | Lease classifier | `local/lease-selftest.sh` | PASS 21 / 0 |
-| Local Herdr integration | `local/run.sh --versions "0.9.5 0.9.4"` (about 6 min) | PASS 65 / 0 / 0. This re-run's evidence was archived off-repo; the committed evidence stays `1128-230946/`. |
+| Local Herdr integration | `local/run.sh --versions "0.9.5 0.9.4"` (about 6 min) | PASS 67 / 0 / 0 with the D1 `hn-attach` (`b4ecc6af…`), evidence `local/evidence/1130-114605/` (reports/d1-preflight.md §2.6a). Earlier runs used the D0 `hn-attach`. |
 | Image | `tests/image/run.sh` | PASS 71 / 0 / 1. The skip is the rebuild check. |
 | Image, **separate verified run** | `REBUILD_CHECK=1 tests/image/run.sh`, after building r1 with the same `OUT_DIR` | PASS 74 / 0 / 0. H_A, H_B and H_B2 are bit-identical, and the digests equal [VERSIONS.md](VERSIONS.md). |
 | D1 harness, plus the Stage C/C4 suites | `RUN_EXISTING=1 tests/d1/run.sh` (shellcheck required on PATH) | PASS 475 / 0 / 1. The skip is kubeconform. C4: 61 Python + 338 shell. C0-C3: 28 Python + 176 shell. |

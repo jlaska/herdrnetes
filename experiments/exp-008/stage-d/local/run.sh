@@ -45,7 +45,10 @@ newrun() { # newrun <ver> <scenario>: fresh dirs, config, stub bin; sets R, SENV
   echo "1000 Ready null" >"$SIM/state-now"; echo "interactive" >"$SIM/connect-seq"
   SENV=("HERDR_SOCKET_PATH=$SOCK" "HOME=$R/home" "XDG_CONFIG_HOME=$R/config" "XDG_RUNTIME_DIR=$R/run" "XDG_STATE_HOME=$R/state" "XDG_DATA_HOME=$R/data"
         "PATH=$R/bin:/usr/bin:/bin" "TERM=xterm-256color" "LANG=C.UTF-8" "SIM=$SIM" "OPENSHELL_BIN=$R/bin/openshell" "HN_ATTACH_STATE_DIR=$R/hnstate"
-        "HN_ATTACH_CRED_FILE=$R/none" "HN_ATTACH_SSH_CONFIG=$R/none" "HN_ATTACH_POLL_S=0" "HN_ATTACH_RETRY_TOTAL_S=10")
+        "HN_ATTACH_CRED_FILE=$R/cred" "HN_ATTACH_SSH_CONFIG=$R/none" "HN_ATTACH_POLL_S=0" "HN_ATTACH_RETRY_TOTAL_S=10")
+  # Workspace only (PR #56): hn-attach refuses (rc 2, reason=workspace) without exactly one OPENSHELL_WORKSPACE=exp008d.
+  # No secret and no OPENSHELL_GATEWAY, so os_run never attempts a login against the stub.
+  printf 'OPENSHELL_WORKSPACE=exp008d\n' >"$R/cred"
   : >"$R/harness-calls"; SPID=
 }
 hx() { echo "$*" >>"$R/harness-calls"; timeout -k 3 30 env -i "${SENV[@]}" "$R/bin/herdr" "$@"; }
@@ -108,6 +111,7 @@ sc_restart_clean() { # a,b,d: registration in session.json; clean stop; no typin
   local p; p=$(mkws "$R/work" w1); wait_for 5 pane_has "$p" '$' 
   hx pane run "$p" "echo PRIOR-CMD-RAN >>prior-ran" >/dev/null; wait_for 10 test -s "$R/work/prior-ran"
   run_attach "$p" 1 || { bad "initial attach"; return; }
+  chk "workspace: every stub openshell call carries --workspace exp008d" '[ -s "$SIM/os-calls" ] && ! grep -v -- "--workspace exp008d" "$SIM/os-calls" | grep -q .'
   sleep 7
   chk "a: session.json holds agent_resume [hn-attach $S 1000]" 'resume_json | grep -q "\"argv\":\[\"hn-attach\",\"$S\",\"1000\"\]"'
   cap "$p" pre; save; cp "$R/config/herdr/session.json" "$R/session-pre.json"

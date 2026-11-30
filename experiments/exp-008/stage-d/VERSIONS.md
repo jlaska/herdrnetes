@@ -103,7 +103,7 @@ ran on the host instead (bash --posix: `PASS 128 / FAIL 0 / SKIP 1`; dash is not
 | `resume_agents_on_restore` honoured | [S] | [S] same default and key |
 | State schema compatibility (forward) | [S] same binary | [S] v3 both; persist code identical |
 | State schema compatibility (rollback) | [S] same binary | [S] same; a loaded 0.9.5 file is v3, which 0.9.4 accepts. **No incompatibility found; it must still be measured, not assumed.** |
-| Local behavioural round trip: restore with hn-attach resume under H_A and H_B | [M] P2 agent (isolated HOME/XDG/socket) | [M] P2 agent: save under one binary, start the other on the same state dir, attach a scripted client, record whether the resume typed and the session-backups content |
+| Local behavioural round trip: restore with hn-attach resume under H_A and H_B | [O] host-run, same binary both sides (restart scenarios) | [O] 2026-11-30, D1 `hn-attach` `b4ecc6af…`, binaries extracted from hA-r2/hB-r2: 0.9.4→0.9.5 and 0.9.5→0.9.4 schema 3→3, resume typed and reattached, no session-backups (`local/evidence/1130-114605/`, PASS 67/0/0). In-image runs remain [D1] |
 | Real pod replacement, PVC, kubelet, Longhorn, gateway | [D1] control: replace the pod with the H_B2 digest, measure restore with an attached client | [D1] only if D1 is authorized: H_A → H_B → H_A |
 | Keep failures distinct | A control failure is a container-lifecycle failure (image replacement, PVC remount, SIGTERM save) | An upgrade failure is Herdr-version-specific; record schema/parse errors from `persist.restore` log events separately (`unsupported_version`, `parse_error`) and never fold them into the control result |
 
