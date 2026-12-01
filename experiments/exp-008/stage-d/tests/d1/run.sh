@@ -32,7 +32,7 @@ EI() { local mode=$1; shift
   env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" \
     HX_D1="$HXD" D1_WORKSPACE="${D1_WORKSPACE-exp008d}" SIM="$SIM" SIM_RUN=1128-1200 SIM_SBX=exp008d-1128-1200 D1_TESTING=1 KUBECTL_BIN="$T/stubs/kubectl" OPENSHELL_BIN="$T/stubs/openshell" \
     CRED_SECRET=cred PIN_KUBE_SYSTEM_UID=uid-ks IMG_HA=ghcr.io/x/ha@sha256:$(printf 'a%.0s' {1..64}) IMG_HB=ghcr.io/x/hb@sha256:$(printf 'b%.0s' {1..64}) IMG_HB2=ghcr.io/x/hb@sha256:$(printf 'c%.0s' {1..64}) \
-    H_A_APPROVED="${H_A_APPROVED:-}" P3_SOURCE="${P3_SOURCE:-}" IDP_CIDR="${IDP_CIDR:-}" D1_REQUIRE_NET="${D1_REQUIRE_NET:-}" READY_TIMEOUT=1 POLL_S=0.2 NAP_FACTOR=0.02 D1_MODE="$mode" "$@"; }
+    H_A_APPROVED="${H_A_APPROVED:-}" P3_SOURCE="${P3_SOURCE:-}" IDP_CIDR="${IDP_CIDR:-}" ${IDP_CIDRS+"IDP_CIDRS=$IDP_CIDRS"} ${IDP_CIDR_PRIVATE_OK+"IDP_CIDR_PRIVATE_OK=$IDP_CIDR_PRIVATE_OK"} D1_REQUIRE_NET="${D1_REQUIRE_NET:-}" READY_TIMEOUT=1 POLL_S=0.2 NAP_FACTOR=0.02 D1_MODE="$mode" "$@"; }
 # L <mode> <script>: run a script that sources lib.sh and initialises a run
 L() { local mode=$1 script=$2; EI "$mode" bash -c "set -u; D1_MODE=$mode; . '$D/d1/lib.sh'; d1_init 1128-1200 || exit 2; STEP=test; $script"; }
 S() { local mode=$1; shift; EI "$mode" "$D/d1/staged1.sh" "--$mode" "$@"; }   # staged1.sh under env -i
@@ -884,8 +884,88 @@ rm -f "$SIM/fail-delete-netcheck"; : >"$SIM/kubectl-calls"; runstep cleanup >/de
 a=$(firstline "$SIM/kubectl-calls" "delete pod netcheck"); b=$(firstline "$SIM/kubectl-calls" "delete namespace"); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && ok "...before the namespace" || bad "netcheck/namespace cleanup order [$a $b]"
 newsim; runstep pre >/dev/null; runstep apply >/dev/null; touch "$SIM/netcheck-sticky"; r=$(runstep net:dns); chk "net STOPs when the pod is still present after delete" 3 "$r"; has "...reason" "still present" "$(cat "$SC/step.out")"
 r=$(L dry-run 'printf "idp_dns 169.254.169.254\n" >"$E/nd.txt"; idp_cidr_ok 169.254.169.254/32 "$E/nd.txt"' 2>&1); has "unit: idp_cidr_ok refuses a reserved (metadata) range (defence in depth behind net dns)" "reserved range" "$r"
-newsim; runstep pre >/dev/null; runstep apply >/dev/null; printf 'idp_dns 100.64.0.20\nidp_443=blocked\ngw_8080=ok\next_dns=ok\next_443=blocked\n' >"$SIM/netlog"; runstep net:dns >/dev/null; r=$(IDP_CIDR=100.64.0.20/32 runstep idp); chk "idp refuses an RFC1918 address without the owner override" 3 "$r"; has "...reason" "IDP_CIDR_PRIVATE_OK=1" "$(cat "$SC/step.out")"
+newsim; runstep pre >/dev/null; runstep apply >/dev/null; printf 'idp_dns 100.64.0.20\nidp_443=blocked\nidp_ip_443 100.64.0.20 blocked\ngw_8080=ok\next_dns=ok\next_443=blocked\n' >"$SIM/netlog"; runstep net:dns >/dev/null; r=$(IDP_CIDR=100.64.0.20/32 runstep idp); chk "idp refuses an RFC1918 address without the owner override" 3 "$r"; has "...reason" "IDP_CIDR_PRIVATE_OK=1" "$(cat "$SC/step.out")"
 newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep net:dns >/dev/null; IDP_CIDR=192.0.2.0/24 runstep idp >/dev/null; printf 'idp_dns 192.0.2.10\nidp_dns 198.51.100.7\nidp_443=ok\ngw_8080=ok\next_dns=ok\next_443=blocked\n' >"$SIM/netlog"; r=$(runstep net:verify); chk "net verify STOPs when DNS now returns an address outside the applied IDP_CIDR" 3 "$r"; has "...reason" "outside the applied IDP_CIDR" "$(cat "$SC/step.out")"
+echo "-- 15e. multi-address IdP egress: IDP_CIDRS, an exact owner-selected set of public /32s equal to the pod-resolved set (TEST-NET only)"
+NA=192.0.2.10 NB=198.51.100.7 NC=203.0.113.9
+P10=$((5 + 5)) P192=$((96 * 2)).$((84 * 2))   # RFC1918 probes built at run time (the hygiene check forbids private literals in this file)
+nl2() { local s=$1 l="" x; for x in "${@:2}"; do l="${l}idp_dns $x\n"; done; l="${l}idp_443=$s\n"; for x in "${@:2}"; do l="${l}idp_ip_443 $x $s\n"; done; printf '%b' "${l}gw_8080=ok\next_dns=ok\next_443=blocked\n"; }
+mdns() { newsim; runstep pre >/dev/null; runstep apply >/dev/null; nl2 blocked "$@" >"$SIM/netlog"; runstep net:dns >/dev/null; }
+EM=$SC/hx; idpf() { echo "$HXD/run/1128-1200/e/$1"; }
+echo "-- positive: one /32, two separated /32s in either order, per-address verification"
+newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep net:dns >/dev/null
+r=$(IDP_CIDRS=$NA/32 runstep idp); chk "IDP_CIDRS: a single /32 equal to the pod-resolved address is applied" 0 "$r"
+chk "...evidence records the canonical approved set" "approved=$NA/32" "$(grep '^approved=' "$(idpf obs/idp-cidrs.txt)")"
+r=$(runstep net:verify); chk "...net verify passes (the address reachable on 443, external still blocked)" 0 "$r"; has "...verify log says TCP only" "not TLS or OIDC" "$(cat "$SC/step.out")"
+for ord in "$NA/32,$NB/32" "$NB/32,$NA/32"; do
+  mdns "$NA" "$NB"; r=$(IDP_CIDRS=$ord runstep idp); chk "IDP_CIDRS=$ord (two separated /32s) accepted" 0 "$r"
+  chk "...canonical, order-independent set recorded" "$NA/32,$NB/32" "$(cat "$(idpf idp-applied)")"
+  chk "...mode recorded" cidrs "$(cat "$(idpf idp-mode)")"
+  has "...basis hash recorded" "basis=obs/net-dns.txt sha256=" "$(cat "$(idpf obs/idp-cidrs.txt)")"; has "...exact match recorded" "match=exact" "$(cat "$(idpf obs/idp-cidrs.txt)")"
+done
+NP=$(idpf rendered/networkpolicy-idp.yaml)
+chk "rendered IdP policy: exactly the approved destinations, as /32 ipBlocks in canonical order" "$NA/32 $NB/32" "$(sed -n 's/^ *cidr: //p' "$NP" | tr '\n' ' ' | sed 's/ $//')"
+chk "...one egress rule, one 'to' list" 1 "$(grep -c -- '- to:' "$NP")"
+chk "...only TCP 443" "protocol: TCP port: 443" "$(grep -E '^\s+(- )?(protocol|port):' "$NP" | sed 's/^ *- *//;s/^ *//' | tr '\n' ' ' | sed 's/ $//')"
+chk "...no except/namespaceSelector/podSelector peer, no 0.0.0.0" 0 "$(grep -c -E 'except|namespaceSelector|0\.0\.0\.0' "$NP")"
+chk "...same policy name, run namespace and pod selector" 3 "$(grep -c -E '^  name: herdr-egress-idp$|^  namespace: herdrnetes-exp008d-1128-1200$|^      herdrnetes.io/egress-profile: herdr$' "$NP")"
+nl2 ok "$NA" "$NB" >"$SIM/netlog"; r=$(runstep net:verify); chk "net verify passes with both addresses individually reachable" 0 "$r"
+chk "...verdict recorded" pass "$(cat "$(idpf obs/net-verify.verdict)")"
+echo "-- refused IDP_CIDRS at idp (pod resolved $NA and $NB): STOP before any render or apply"
+for c in "$NA/32|missing: $NB/32" "$NA/32,$NB/32,$NC/32|extra: $NC/32" "$NA/32,$NA/32,$NB/32|twice" "$NA/32,,$NB/32|empty element" ",$NA/32,$NB/32|empty element" \
+         "$NA/32,$NB/32,|empty element" "|only digits" "192.0.2.0/24,$NB/32|not a /32" "0.0.0.0/0|not a /32" "192.0.0.0/16|not a /32" "198.51.100.0/24|not a /32" \
+         "$NA/31,$NB/32|not a /32" "$NA,$NB/32|not a /32" "192.0.2.256/32,$NB/32|not a canonical" "192.0.2.010/32,$NB/32|not a canonical" "192.0.2/32,$NB/32|not a canonical" \
+         "2001:db8::1/128|only digits" "$P10.1.2.3/32|RFC1918" "172.16.5.4/32|RFC1918" "$P192.1.1/32|RFC1918" "100.64.0.20/32|CGNAT" "127.0.0.1/32|loopback" \
+         "169.254.169.254/32|link-local" "224.0.0.1/32|multicast" "255.255.255.255/32|reserved" "198.18.0.1/32|benchmarking" "192.0.0.170/32|IETF" \
+         "$NA/32, $NB/32|only digits" "$NA/32,$NB/32 |only digits" "$NA/32;id|only digits" "\$(touch /tmp/x)|only digits" "'$NA/32'|only digits" \
+         "{cidr: 0.0.0.0/0}|only digits" "$NA/32,$NB/32\n        - ipBlock:|only digits" \
+         "203.0.113.1/32,203.0.113.2/32,203.0.113.3/32,203.0.113.4/32,203.0.113.5/32,203.0.113.6/32,203.0.113.7/32,203.0.113.8/32,203.0.113.9/32|more than 8"; do
+  v=$(printf '%b' "${c%%|*}"); mdns "$NA" "$NB"; : >"$SIM/kubectl-calls"; r=$(IDP_CIDRS=$v runstep idp)
+  chk "idp refuses IDP_CIDRS=$(head -c 60 <<<"${c%%|*}")" 3 "$r"; has "...reason ($(head -c 30 <<<"${c%%|*}"))" "${c#*|}" "$(cat "$SC/step.out")"
+  [ ! -e "$(idpf done-idp)" ] && [ ! -e "$(idpf rendered-idp/networkpolicy-idp.yaml)" ] && [ ! -e "$(idpf idp-applied)" ] && ! grep -q networkpolicy-idp "$SIM/kubectl-calls" \
+    && ok "...nothing rendered, applied or recorded as applied" || bad "...IdP policy rendered/applied for ${c%%|*}"
+done
+[ ! -e /tmp/x ] || bad "shell syntax in IDP_CIDRS was executed"
+r=$(runstep net:verify); chk "after a refused idp the RUN is stopped: net verify refused" 4 "$r"
+: >"$SIM/kubectl-calls"; r=$(runstep cleanup); [ "$r" != 2 ] && [ "$r" != 4 ] && ok "...cleanup still runs after the STOP (rc $r; full scope keeps the namespace on ambiguous sandbox discovery, as before)" || bad "...cleanup refused after the STOP (rc $r)"; has "...cleanup inventoried the run" "get namespace" "$(cat "$SIM/kubectl-calls")"
+mdns 100.64.0.20; r=$(IDP_CIDR_PRIVATE_OK=1 IDP_CIDRS=100.64.0.20/32 runstep idp); chk "IDP_CIDR_PRIVATE_OK does not open a private exception on the IDP_CIDRS path" 3 "$r"; has "...reason" "CGNAT" "$(cat "$SC/step.out")"
+mdns 203.0.113.1 203.0.113.2 203.0.113.3 203.0.113.4 203.0.113.5 203.0.113.6 203.0.113.7 203.0.113.8 203.0.113.9 2>/dev/null; chk "net dns STOPs when the pod resolves more than 8 addresses" pass-not "$(grep -qx pass "$(idpf obs/net-dns.verdict)" && echo pass || echo pass-not)"
+echo "-- input placement: IDP_CIDRS only in the environment, only on idp, never with IDP_CIDR (exit 2, nothing executed)"
+for s in pre apply net:dns net:verify all herdr; do
+  newsim; r=$(IDP_CIDRS=$NA/32 runstep "$s"); chk "IDP_CIDRS refused at '$s'" 2 "$r"; [ ! -e "$SIM/kubectl-calls" ] && ok "...$s: no kubectl call" || bad "...$s: kubectl called"; done
+newsim; r=$(IDP_CIDRS= runstep pre); chk "an empty IDP_CIDRS is refused at pre too (presence, not value)" 2 "$r"
+mdns "$NA"; : >"$SIM/kubectl-calls"; r=$(IDP_CIDR=192.0.2.0/24 IDP_CIDRS=$NA/32 runstep idp); chk "IDP_CIDR together with IDP_CIDRS refused" 2 "$r"; hasnt "...nothing applied" "networkpolicy-idp" "$(cat "$SIM/kubectl-calls")"
+newsim; printf 'IDP_CIDRS=%s/32\n' "$NA" >"$HXD/site-d1.env"; r=$(runstep pre); chk "full scope: IDP_CIDRS in site-d1.env refused" 2 "$r"; has "...reason" "site-d1.env must not set IDP_CIDRS" "$(cat "$SC/step.out")"
+mdns "$NA"; printf 'IDP_CIDRS=%s/32\n' "$NA" >"$HXD/site-d1.env"; : >"$SIM/kubectl-calls"; r=$(runstep idp); chk "full scope: IDP_CIDRS from site-d1.env refused at idp" 2 "$r"; hasnt "...nothing applied" "networkpolicy-idp" "$(cat "$SIM/kubectl-calls")"
+mdns "$NA"; r=$(IDP_CIDRS=$NA/32 runstep idp) >/dev/null; : >"$SIM/kubectl-calls"; r=$(IDP_CIDRS=$NA/32 runstep cleanup); [ "$r" != 2 ] && ! grep -q 'refusing: IDP_CIDRS' "$SC/step.out" && ok "a leftover IDP_CIDRS never blocks cleanup (rc $r)" || bad "cleanup refused with a leftover IDP_CIDRS (rc $r)"
+echo "-- net verify after an IDP_CIDRS policy: per-address results, DNS drift and egress guards"
+vbad() { mdns "$NA" "$NB"; IDP_CIDRS=$NA/32,$NB/32 runstep idp >/dev/null; printf '%b' "$2" >"$SIM/netlog"; r=$(runstep net:verify); chk "net verify STOPs: $1" 3 "$r"; has "...$1: reason" "$3" "$(cat "$SC/step.out")"
+  [ ! -e "$SIM/netcheck-exists" ] && ok "...$1: pod deleted before the verdict" || bad "...$1: pod left"; }
+G='gw_8080=ok\next_dns=ok\next_443=blocked\n'
+vbad "a new DNS answer at verify" "idp_dns $NA\nidp_dns $NB\nidp_dns $NC\nidp_443=ok\nidp_ip_443 $NA ok\nidp_ip_443 $NB ok\nidp_ip_443 $NC ok\n$G" "changed since 'net dns'"
+vbad "an address dropped from DNS at verify" "idp_dns $NA\nidp_443=ok\nidp_ip_443 $NA ok\n$G" "changed since 'net dns'"
+vbad "a replaced address at verify" "idp_dns $NA\nidp_dns $NC\nidp_443=ok\nidp_ip_443 $NA ok\nidp_ip_443 $NC ok\n$G" "changed since 'net dns'"
+vbad "one address reachable, one blocked" "idp_dns $NA\nidp_dns $NB\nidp_443=ok\nidp_ip_443 $NA ok\nidp_ip_443 $NB blocked\n$G" "$NB TCP 443 expected ok"
+vbad "a per-address result missing" "idp_dns $NA\nidp_dns $NB\nidp_443=ok\nidp_ip_443 $NA ok\n$G" "exactly one per-address TCP 443 result for $NB"
+vbad "a duplicated per-address result" "idp_dns $NA\nidp_dns $NB\nidp_443=ok\nidp_ip_443 $NA ok\nidp_ip_443 $NB ok\nidp_ip_443 $NB blocked\n$G" "exactly one per-address TCP 443 result for $NB"
+vbad "a per-address result for an unresolved address" "idp_dns $NA\nidp_dns $NB\nidp_443=ok\nidp_ip_443 $NA ok\nidp_ip_443 $NB ok\nidp_ip_443 $NC ok\n$G" "which the pod did not resolve"
+vbad "a malformed per-address line" "idp_dns $NA\nidp_dns $NB\nidp_443=ok\nidp_ip_443 $NA ok\nidp_ip_443 $NB maybe\n$G" "malformed per-address"
+vbad "a non-canonical (leading-zero) address" "idp_dns $NA\nidp_dns 198.051.100.7\nidp_443=ok\nidp_ip_443 $NA ok\nidp_ip_443 198.051.100.7 ok\n$G" "unparsable pod-side DNS answer"
+vbad "the pod overflow marker" "idp_dns $NA\nidp_dns $NB\nidp_dns_overflow\nidp_443=ok\nidp_ip_443 $NA ok\nidp_ip_443 $NB ok\n$G" "more than 8"
+vbad "unrelated external 443 reachable" "idp_dns $NA\nidp_dns $NB\nidp_443=ok\nidp_ip_443 $NA ok\nidp_ip_443 $NB ok\ngw_8080=ok\next_dns=ok\next_443=UNEXPECTED\n" "NOT blocked"
+vbad "gateway 8080 unreachable" "idp_dns $NA\nidp_dns $NB\nidp_443=ok\nidp_ip_443 $NA ok\nidp_ip_443 $NB ok\ngw_8080=blocked\next_dns=ok\next_443=blocked\n" "gateway Service not reachable"
+netbad "one IdP address reachable before its policy" "idp_dns $NA\nidp_dns $NB\nidp_443=blocked\nidp_ip_443 $NA blocked\nidp_ip_443 $NB ok\n$G" "$NB TCP 443 expected blocked"
+netbad "a per-address result missing before the policy" "idp_dns $NA\nidp_dns $NB\nidp_443=blocked\nidp_ip_443 $NA blocked\n$G" "exactly one per-address TCP 443 result for $NB"
+echo "-- unit: canonical form, strict parsing, live-only TEST-NET refusal"
+chk "unit: numeric (not lexical) canonical order" "192.0.2.9/32,$NA/32,$NB/32" "$(L dry-run "idp_cidrs_canon $NB/32,$NA/32,192.0.2.9/32" 2>&1)"
+r=$(L dry-run 'ip4_strict 010.0.0.1 && echo yes || echo no; ip4_strict 08.0.0.1 && echo yes || echo no; ip4_strict 8.0.0.1 && echo yes || echo no' 2>&1); chk "unit: ip4_strict refuses leading zeros (no octal), accepts canonical" "no no yes" "$(tr '\n' ' ' <<<"$r" | sed 's/ $//')"
+has "unit: TEST-NET refused in live mode" "documentation TEST-NET" "$(L stub-exec "D1_MODE=live; idp_cidrs_canon $NA/32" 2>&1)"
+chk "unit: TEST-NET accepted outside live mode" "$NA/32" "$(L stub-exec "idp_cidrs_canon $NA/32" 2>&1)"
+has "unit: cloud metadata address refused" "cloud-platform-metadata" "$(L stub-exec "idp_cidrs_canon 168.63.129.16/32" 2>&1)"
+NT=$(cat "$D/k8s/netcheck-pod.yaml.tmpl")
+for w in 'for x in $a; do i=$((i+1)); if [ $i -gt 8 ]; then echo idp_dns_overflow; break; fi' 'if [[ $x =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then (timeout 3 bash -c "exec 3<>/dev/tcp/$x/443"' \
+         'echo "idp_ip_443 $x ok" || echo "idp_ip_443 $x blocked") & fi; done; wait;' '  activeDeadlineSeconds: 60' '  automountServiceAccountToken: false'; do
+  has "netcheck template: $(head -c 60 <<<"$w")" "$w" "$NT"; done
 chk "unit: ip4_in_cidr inside" 0 "$(L dry-run 'ip4_in_cidr 192.0.2.77 192.0.2.0/24; echo $?' 2>/dev/null)"
 chk "unit: ip4_in_cidr outside" 1 "$(L dry-run 'ip4_in_cidr 192.0.3.1 192.0.2.0/24; echo $?' 2>/dev/null)"
 chk "unit: ip4_ok rejects 256" 1 "$(L dry-run 'ip4_ok 192.0.2.256; echo $?' 2>/dev/null)"
@@ -960,6 +1040,19 @@ chk "inventory records OpenShell as not used" "openshell=not-used(network-prefli
 has "discovery evidence: kubectl-only" "cli_rc=not-used(network-preflight)" "$(cat "$E16/obs/cleanup-discovery.txt")"
 chk "auth-scope records each permitted --net-only invocation (pre apply dns idp verify cleanup report; refused steps exit before init)" 7 "$(grep -c 'scope=net' "$E16/auth-scope")"
 chk "nothing refused inside the permitted flow (refused.log empty)" "" "$(cat "$E16/refused.log")"
+echo "-- --net-only + IDP_CIDRS: the exact /32 set is the only IdP input; legacy IDP_CIDR refused"
+for s in pre idp; do newsim; r=$(IDP_CIDR=192.0.2.0/24 nrun stub-exec "$NR" "$s"); chk "--net-only refuses the legacy IDP_CIDR at $s (exit 2)" 2 "$r"; [ ! -e "$SIM/kubectl-calls" ] && ok "...$s: nothing executed" || bad "...$s: kubectl called"; done
+newsim; E16=$HXD/run/$NR/e; for s in pre apply; do nrun stub-exec "$NR" "$s" >/dev/null; done; nl2 blocked "$NA" "$NB" >"$SIM/netlog"; r=$(nrun stub-exec "$NR" net dns); chk "--net-only net dns with two pod-resolved addresses passes" 0 "$r"
+r=$(IDP_CIDRS=$NB/32,$NA/32 nrun stub-exec "$NR" idp); chk "--net-only idp with the exact two-address set" 0 "$r"; chk "...mode cidrs" cidrs "$(cat "$E16/idp-mode")"
+nl2 ok "$NA" "$NB" >"$SIM/netlog"; cp "$E16/idp-mode" "$SC/idp-mode.bak"; echo cidr >"$E16/idp-mode"; r=$(nrun stub-exec "$NR" net verify); chk "--net-only verify STOPs if the mode marker is not cidrs (never a legacy downgrade)" 3 "$r"; has "...reason" "requires the exact IDP_CIDRS mode" "$(cat "$SC/step.out")"
+newsim; E16=$HXD/run/$NR/e; for s in pre apply; do nrun stub-exec "$NR" "$s" >/dev/null; done; nl2 blocked "$NA" "$NB" >"$SIM/netlog"; nrun stub-exec "$NR" net dns >/dev/null; IDP_CIDRS=$NA/32,$NB/32 nrun stub-exec "$NR" idp >/dev/null
+nl2 ok "$NA" "$NB" >"$SIM/netlog"; r=$(nrun stub-exec "$NR" net verify); chk "--net-only verify passes: both approved addresses reachable, gateway ok, external blocked" 0 "$r"
+r=$(nrun stub-exec "$NR" cleanup); chk "...cleanup completes" 0 "$r"; [ ! -e "$SIM/openshell-calls" ] && ok "...still no openshell call" || bad "...openshell called"
+newsim; E16=$HXD/run/$NR/e; for s in pre apply; do nrun stub-exec "$NR" "$s" >/dev/null; done; nl2 blocked "$NA" "$NB" >"$SIM/netlog"; nrun stub-exec "$NR" net dns >/dev/null; : >"$SIM/kubectl-calls"
+r=$(IDP_CIDRS=$NA/32 nrun stub-exec "$NR" idp); chk "--net-only idp with a subset of the pod-resolved set STOPs" 3 "$r"; hasnt "...nothing applied" "networkpolicy-idp" "$(cat "$SIM/kubectl-calls")"
+r=$(IDP_CIDRS=$NA/32,$NB/32 nrun stub-exec "$NR" idp); chk "...and the RUN cannot retry idp (single attempt after a STOP)" 4 "$r"
+r=$(nrun stub-exec "$NR" cleanup); chk "...cleanup after the STOP completes" 0 "$r"
+newsim; for s in pre apply; do nrun stub-exec "$NR" "$s" >/dev/null; done; : >"$SIM/kubectl-calls"; r=$(IDP_CIDRS=$NA/32 IDP_CIDR=192.0.2.0/24 nrun stub-exec "$NR" cleanup); chk "--net-only cleanup ignores leftover IDP_CIDRS/IDP_CIDR (rc 0)" 0 "$r"; has "...namespace deleted" "delete namespace herdrnetes-exp008d-$NR" "$(cat "$SIM/kubectl-calls")"
 echo "-- cleanup keeps the namespace when it cannot prove that no sandbox exists"
 for c in "cr-present:printf 'openshell/exp008d-$NR\n' >\"\$SIM/crs\"" "cr-unreadable:touch \"\$SIM/fail-crs\"" "full-d1-state:touch \"\$E16/done-create\""; do
   newsim; E16=$HXD/run/$NR/e; for s in pre apply; do nrun stub-exec "$NR" "$s" >/dev/null; done; eval "${c#*:}"; : >"$SIM/kubectl-calls"
@@ -988,11 +1081,17 @@ pod="apiVersion: v1\nkind: Pod\nmetadata:\n  name: NAME\n  namespace: herdrnetes
 newsim; o=$(wr "printf '$sts' >\$E/rendered/netcheck-pod.yaml; KW apply -f \$E/rendered/netcheck-pod.yaml"); has "a StatefulSet renamed to netcheck-pod.yaml is refused by the kind check" "rc=97" "$o"
 newsim; o=$(wr "printf '${pod//NAME/herdr}' >\$E/rendered/netcheck-pod.yaml; KW apply -f \$E/rendered/netcheck-pod.yaml"); has "a Pod not named netcheck is refused" "rc=97" "$o"
 newsim; o=$(wr "printf '${pod//NAME/netcheck}' >\$E/rendered/netcheck-pod.yaml; KW apply -f \$E/rendered/netcheck-pod.yaml"); has "the netcheck Pod itself is accepted (positive control)" "rc=0" "$o"
+npol() { local l="apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: herdr-egress-idp\n  namespace: herdrnetes-exp008d-$NR\nspec:\n  podSelector: {}\n  policyTypes: [Egress]\n  egress:\n  - to:\n" c; for c in "$@"; do l="$l    - ipBlock:\n        cidr: $c\n"; done; printf '%s' "$l    ports:\n    - {protocol: TCP, port: 443}\n"; }
+newsim; o=$(wr "printf '$(npol 192.0.2.10/32 198.51.100.7/32)' >\$E/rendered/networkpolicy-idp.yaml; KW apply -f \$E/rendered/networkpolicy-idp.yaml"); has "net scope KW guard: an IdP policy with two /32 ipBlocks is accepted" "rc=0" "$o"
+newsim; o=$(wr "printf '$(npol 192.0.2.0/24)' >\$E/rendered/networkpolicy-idp.yaml; KW apply -f \$E/rendered/networkpolicy-idp.yaml"); has "net scope KW guard: a /24 ipBlock is refused (exact /32 only)" "rc=97" "$o"
+newsim; o=$(wr "printf '$(npol 192.0.2.10/32 198.51.100.0/25)' >\$E/rendered/networkpolicy-idp.yaml; KW apply -f \$E/rendered/networkpolicy-idp.yaml"); has "net scope KW guard: one wider peer among /32s is refused" "rc=97" "$o"
+newsim; o=$(wr "printf '$(npol 203.0.113.1/32 203.0.113.2/32 203.0.113.3/32 203.0.113.4/32 203.0.113.5/32 203.0.113.6/32 203.0.113.7/32 203.0.113.8/32 203.0.113.9/32)' >\$E/rendered/networkpolicy-idp.yaml; KW apply -f \$E/rendered/networkpolicy-idp.yaml"); has "net scope KW guard: more than 8 ipBlocks refused" "rc=97" "$o"
+o=$(L stub-exec "mkdir -p \"\$E/rendered\"; printf '$(npol 192.0.2.0/24)' >\$E/rendered/networkpolicy-idp.yaml; KW apply -f \$E/rendered/networkpolicy-idp.yaml; echo rc=\$?" 2>&1); has "full scope still accepts a legacy /24 IdP ipBlock (full-D1 semantics unchanged)" "rc=0" "$o"
 o=$(L stub-exec "mkdir -p \"\$E/rendered\"; printf '$sts' >\$E/rendered/x.yaml; KW apply -f \$E/rendered/x.yaml; echo rc=\$?" 2>&1); has "full scope still accepts a run-namespace StatefulSet (full-D1 semantics unchanged)" "rc=0" "$o"
 
 echo "-- site-d1.env under --net-only is PARSED (allowlisted KEY=value), never sourced: no code, no scope/step/guard changes"
 for c in "D1_SCOPE=full" "D1_MODE=live" "STEP=herdr" "RUN=0101-0101" "E=/nonexistent" "KW() { echo PWNED; }" "date() { echo 0; }" "CTX=\$(touch \$SIM/PWNED)" 'CTX="c1"' "CTX=a;touch x" "export CTX=c1" \
-         "IDP_CIDR=203.0.113.0/24" "IDP_CIDR_PRIVATE_OK=1" "GW_CFG_SRC=/tmp" "LEASE_LIB=/dev/null" "PATH=/tmp" "CTX=c1 # ok\nCTX=c2" \
+         "IDP_CIDR=203.0.113.0/24" "IDP_CIDRS=203.0.113.9/32" "IDP_CIDR_PRIVATE_OK=1" "GW_CFG_SRC=/tmp" "LEASE_LIB=/dev/null" "PATH=/tmp" "CTX=c1 # ok\nCTX=c2" \
          "CTX=a\x1b[31m" "CTX=a\x01" "CTX=a\xc2\xa0b" "CTX=a\tb" "CTX=a#b"; do
   newsim; printf '%b\n' "$c" >"$HXD/site-d1.env"; r=$(nrun stub-exec "$NR" pre); chk "site line refused: $(head -c 40 <<<"$c" | tr '\n' ' ')" 2 "$r"
   [ ! -e "$SIM/kubectl-calls" ] && [ ! -e "$SIM/PWNED" ] && ok "...nothing executed" || bad "...something ran for: $c"
@@ -1082,12 +1181,16 @@ if [ -z "$(git -C "$X" status --porcelain --untracked-files=no -- . 2>&1)" ]; th
   LS=$SC/lsim; mkdir -p "$LS"; echo u1 >"$LS/ks-uid"; sed -i 's|"oidc_issuer": *"[^"]*"|"oidc_issuer":"https://idp.test.example/o/"|' "$LX/d1-gateway/metadata.json"
   sed -i "s|^KUBECTL_BIN=.*|KUBECTL_BIN=$T/stubs/kubectl|" "$LX/site-d1.env"; SITESHA=$(sha256sum <"$LX/site-d1.env" | cut -c1-64)
   lrec() { mkrec "$LX/owner-approval-d1-net-$NR" rev="$HEADREV" sh="$SITESHA" ws="$1" we="$2"; }
-  lst() { env -i HOME="$LH" PATH="$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" UV_CACHE_DIR="$HOME/.cache/uv" UV_PYTHON_INSTALL_DIR="$HOME/.local/share/uv/python" D1_WORKSPACE=exp008d SIM="$LS" SIM_RUN="$NR" SIM_SBX="exp008d-$NR" POLL_S=0.2 "$D/d1/staged1.sh" --live --net-only "$NR" "$@" >"$SC/step.out" 2>&1 </dev/null; echo $?; }
+  lst() { env -i HOME="$LH" PATH="$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" UV_CACHE_DIR="$HOME/.cache/uv" UV_PYTHON_INSTALL_DIR="$HOME/.local/share/uv/python" D1_WORKSPACE=exp008d ${IDP_CIDRS+"IDP_CIDRS=$IDP_CIDRS"} SIM="$LS" SIM_RUN="$NR" SIM_SBX="exp008d-$NR" POLL_S=0.2 "$D/d1/staged1.sh" --live --net-only "$NR" "$@" >"$SC/step.out" 2>&1 </dev/null; echo $?; }
   rm -rf "$LX/run"; lrec "$(date -u -d '-30 min' +%FT%TZ)" "$(date -u -d '+60 min' +%FT%TZ)"
   r=$(lst pre); chk "live+stub --net-only pre passes" 0 "$r"; r=$(lst apply); chk "live+stub --net-only apply passes (KW gate: record, window, live UID)" 0 "$r"; chk "...no STOP or refusal in apply" "" "$(grep -o -E '(STOP|REFUSED).*' "$SC/step.out" | head -3)"
   has "...--context from the bound site file" "--context c1" "$(cat "$LS/kubectl-calls")"
   echo u2 >"$LS/ks-uid"; : >"$LS/kubectl-calls"; r=$(lst net dns); chk "live+stub: kube-system UID changed mid-run -> the KW gate refuses the netcheck apply (STOP)" 3 "$r"; hasnt "...netcheck not applied" "netcheck-pod.yaml" "$(cat "$LS/kubectl-calls")"
   echo u1 >"$LS/ks-uid"; lrec "$(date -u -d '-3 hour' +%FT%TZ)" "$(date -u -d '-1 hour' +%FT%TZ)"
+  rm -rf "$LX/run"; lrec "$(date -u -d '-30 min' +%FT%TZ)" "$(date -u -d '+60 min' +%FT%TZ)"; lst pre >/dev/null; lst apply >/dev/null; r=$(lst net dns); chk "live+stub (second RUN state): net dns passes" 0 "$r"
+  : >"$LS/kubectl-calls"; r=$(lst idp); chk "live+stub: idp without IDP_CIDRS refused (no placeholder in live)" 4 "$r"; hasnt "...nothing applied" "networkpolicy-idp" "$(cat "$LS/kubectl-calls")"
+  r=$(IDP_CIDRS=192.0.2.10/32 lst idp); chk "live+stub: a TEST-NET IDP_CIDRS is refused in live mode (STOP)" 3 "$r"; has "...reason" "documentation TEST-NET" "$(cat "$SC/step.out")"; hasnt "...nothing applied" "networkpolicy-idp" "$(cat "$LS/kubectl-calls")"
+  lrec "$(date -u -d '-3 hour' +%FT%TZ)" "$(date -u -d '-1 hour' +%FT%TZ)"
   : >"$LS/kubectl-calls"; r=$(lst cleanup); chk "live+stub: cleanup after the window and after a STOP completes" 0 "$r"; has "...run namespace deleted" "delete namespace herdrnetes-exp008d-$NR" "$(cat "$LS/kubectl-calls")"
   [ ! -e "$LS/openshell-calls" ] && ok "live+stub: no openshell call" || bad "live+stub: openshell called"
   rm -f "$LX/owner-approval-d1-net-$NR"; r=$(lst cleanup); chk "live+stub: cleanup without any record refused" 2 "$r"

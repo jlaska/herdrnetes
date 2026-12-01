@@ -11,8 +11,10 @@
 #     apply    M1  kubectl apply of the rendered Namespace, NetworkPolicy and the run-scoped gateway ConfigMap (non-secret
 #              metadata.json + ca.crt validated at `pre` from the owner's $HX/d1-gateway; run namespace only)
 #     net dns  bounded network preflight pod (no credential): pod-side IdP DNS answer, gateway 8080, external egress blocked
-#     idp      apply the IdP egress policy for IDP_CIDR (must cover the pod-measured addresses; /24 or narrower)
-#     net verify   the same pod again: IdP 443 now reachable, gateway reachable, external egress still blocked
+#     idp      apply the IdP egress policy for IDP_CIDRS (an exact set of public /32s EQUAL to the pod-measured addresses; owner-selected,
+#              environment only, this step only; --net-only accepts nothing else) or, full D1 only, the legacy IDP_CIDR (/24../32 covering them)
+#     net verify   the same pod again: every approved address reachable on TCP 443 (and the IdP host), the pod-resolved set unchanged,
+#              gateway reachable, external egress still blocked
 #              OWNER STEP: create the credential Secret in the run namespace
 #     herdr    M1b apply the StatefulSet; wait for Herdr; read back and re-check the gateway endpoint; credential-file preflight
 #     create   M2  openshell sandbox create (the pinned Stage A/B counter; no provider, no policy, no model), then the Kata
@@ -66,6 +68,12 @@ if [ "$D1_SCOPE" = net ]; then
   # no code or library location from the environment under live --net-only
   [ "$D1_MODE" != live ] || [ -z "${LEASE_LIB+x}${D1_HERE+x}" ] || { echo "refusing: LEASE_LIB/D1_HERE must not be set with --live --net-only" >&2; exit 2; }
 fi
+# IDP_CIDRS (the exact /32 set): environment only, `idp` step only, never together with IDP_CIDR; refused before any side effect.
+# cleanup/report ignore a leftover value (teardown is never blocked). --net-only accepts IDP_CIDRS only (the legacy /24 path is refused).
+case $STEP in cleanup | report) unset IDP_CIDRS; [ "$D1_SCOPE" = full ] || unset IDP_CIDR ;; esac
+if [ -n "${IDP_CIDRS+x}" ] && [ "$STEP" != idp ]; then echo "refusing: IDP_CIDRS is accepted only on the 'idp' step (got step '$STEP')" >&2; exit 2; fi
+if [ -n "${IDP_CIDRS+x}" ] && [ -n "${IDP_CIDR:-}" ]; then echo "refusing: IDP_CIDR and IDP_CIDRS are mutually exclusive" >&2; exit 2; fi
+if [ "$D1_SCOPE" = net ] && [ -n "${IDP_CIDR:-}" ]; then echo "refusing: --net-only accepts only IDP_CIDRS (exact /32 set), never the legacy IDP_CIDR" >&2; exit 2; fi
 # shellcheck source=lib.sh
 . "$HERE/lib.sh" || exit 2
 d1_init "$RUN" || exit 2
@@ -74,8 +82,10 @@ export STEP
 # ---- parameters (no internal names in the repository: the owner supplies them in $HX/site-d1.env)
 if [ "$D1_SCOPE" = net ]; then
   # --net-only: freeze run names, step and guards; the site file is read ONCE and PARSED (never sourced); its bytes are the ones whose
-  # sha256 the owner's record binds. It may set only the allowlisted parameters (never IDP_CIDR: measured pod-side only).
-  readonly RUN NS SBX E R L HX WS GW_NS GWNAME D1_STEP0="$STEP" D1_ARG0="$ARG" D1_IDP0="${IDP_CIDR-}" D1_IDP0_SET="${IDP_CIDR+1}"
+  # sha256 the owner's record binds. It may set only the allowlisted parameters (never IDP_CIDR/IDP_CIDRS: measured pod-side only).
+  readonly RUN NS SBX E R L HX WS GW_NS GWNAME D1_STEP0="$STEP" D1_ARG0="$ARG" D1_IDP0="${IDP_CIDR-}" D1_IDP0_SET="${IDP_CIDR+1}" \
+    D1_IDPS0="${IDP_CIDRS-}" D1_IDPS0_SET="${IDP_CIDRS+1}"
+  readonly -f ip4_int ip4_ok ip4_in_cidr ip4_strict ip4_public_why _ip4_sort idp_cidrs_canon idp_dns_set idp_cidrs_ok idp_ip_verdict idp_cidr_ok net_verdict
   readonly -f K KW O _exec _kargv _flagbad _apply_scope_ok KXH KXP KXW KP3 client_start refuse stop fail once tx log _net_forbid \
     netonly_gate netonly_record_check src_rev _utc_epoch d1_full_approval_ok sbx_discover inventory residue_inventory cleanup_all endpoint_ok
   # NOT sourced: strict KEY=value lines, allowlisted keys, no shell metacharacters (a sourced file could redefine any guard or command).
@@ -92,7 +102,7 @@ if [ "$D1_SCOPE" = net ]; then
       [[ $_l =~ ^[[:space:]]*(#.*)?$ ]] && continue
       [[ $_l =~ $_re ]] || { echo "refusing: site-d1.env line is not KEY=value (no quotes, spaces or shell syntax): ${_l%%=*}" >&2; exit 2; }
       _k=${BASH_REMATCH[1]} _v=${BASH_REMATCH[2]}
-      case $SITE_KEYS in *" $_k "*) ;; *) echo "refusing: site-d1.env key '$_k' is not allowed under --net-only (IDP_CIDR is measured, never stored)" >&2; exit 2 ;; esac
+      case $SITE_KEYS in *" $_k "*) ;; *) echo "refusing: site-d1.env key '$_k' is not allowed under --net-only (IDP_CIDR/IDP_CIDRS are measured, never stored)" >&2; exit 2 ;; esac
       case $_seen in *" $_k "*) echo "refusing: site-d1.env key '$_k' appears twice" >&2; exit 2 ;; esac
       _seen="$_seen$_k "; printf -v "$_k" '%s' "$_v" || { echo "refusing: site-d1.env cannot set '$_k'" >&2; exit 2; }
     done <<<"${SITE_BUF%$'\n'}"
@@ -100,9 +110,12 @@ if [ "$D1_SCOPE" = net ]; then
   if [ "$D1_MODE" = live ]; then for _k in $SITE_KEYS; do [ "$_k" = OPENSHELL_BIN ] || [ -n "${!_k:-}" ] || { echo "live --net-only: $_k must be set in $HX/site-d1.env" >&2; exit 2; }; done; fi
   STEP=$D1_STEP0 ARG=$D1_ARG0
   if [ -n "$D1_IDP0_SET" ]; then IDP_CIDR=$D1_IDP0; else unset IDP_CIDR; fi
+  if [ -n "$D1_IDPS0_SET" ]; then IDP_CIDRS=$D1_IDPS0; readonly IDP_CIDRS; else unset IDP_CIDRS; fi
   readonly SITE_SHA
 else
+  _idps_env="${IDP_CIDRS-}|${IDP_CIDRS+1}"
   [ ! -r "$HX/site-d1.env" ] || . "$HX/site-d1.env"
+  [ "${IDP_CIDRS-}|${IDP_CIDRS+1}" = "$_idps_env" ] || { echo "refusing: site-d1.env must not set IDP_CIDRS (owner input on the 'idp' step only)" >&2; exit 2; }
 fi
 # the site file must not move the run to another workspace after d1_init validated D1_WORKSPACE
 [ "${D1_WORKSPACE:-}" = "$WS" ] && ws_ok "$WS" || { echo "refusing: D1_WORKSPACE changed or unset after init ('${D1_WORKSPACE:-<unset>}' vs '$WS')" >&2; exit 2; }
@@ -304,6 +317,7 @@ step_pre() {
   fi
   # IDP_CIDR is never taken up front: it must be measured pod-side (`net dns`) and is applied by the `idp` step.
   [ -z "${IDP_CIDR:-}" ] || stop "IDP_CIDR must not be set at pre: measure it with 'net dns', then apply it with the 'idp' step"
+  [ -z "${IDP_CIDRS+x}" ] || stop "IDP_CIDRS must not be set at pre: measure with 'net dns', then pass it to the 'idp' step only"
   inventory pre
   render_all "$E/rendered" || stop "render failed (gateway inputs are validated here; reasons are codes, never file content): $(tr '\n' ' ' <"$E/obs/render.txt")"
   [ -s "$E/rendered/gateway-config.yaml" ] && [ -s "$E/rendered/netcheck-pod.yaml" ] || stop "gateway ConfigMap or netcheck manifest not rendered"
@@ -311,32 +325,50 @@ step_pre() {
   echo "baseline=H_B H_A=$IMG_HA H_B=$IMG_HB H_B2=$IMG_HB2 counter=$COUNTER_IMG lease_lib=$LEASE_SRC mode=$D1_MODE" >"$E/refs.txt"
   log "pre done (mode=$D1_MODE)"
 }
-# render_all <outdir> [IDP_CIDR]: the one render path (pre, idp). Gateway inputs are validated by k8s/gateway-config.py.
+# render_all <outdir> [IDP_CIDR] [IDP_CIDRS]: the one render path (pre, idp); both are passed explicitly (no ambient value reaches render.sh).
 render_all() {
-  RENDER_ALLOW_PLACEHOLDER=$([ "$D1_MODE" = live ] && echo 0 || echo 1) HERDR_IMAGE=$IMG_HB P3_IMAGE=$IMG_HB HOME_PVC_SIZE=${HOME_PVC_SIZE:-1Gi} IDP_CIDR=${2:-} \
+  RENDER_ALLOW_PLACEHOLDER=$([ "$D1_MODE" = live ] && echo 0 || echo 1) HERDR_IMAGE=$IMG_HB P3_IMAGE=$IMG_HB HOME_PVC_SIZE=${HOME_PVC_SIZE:-1Gi} IDP_CIDR=${2:-} IDP_CIDRS=${3:-} \
     bash "$D_ROOT/k8s/render.sh" "$1" >"$E/obs/render.txt" 2>&1
 }
 step_apply() { # namespace, NetworkPolicy and the gateway ConfigMap. Then `net dns`, `idp`, `net verify`; then the owner creates the Secret.
   once apply   # written BEFORE the first mutation so cleanup covers a partial apply
   local f
   for f in namespace networkpolicy gateway-config; do KW apply -f "$E/rendered/$f.yaml" || stop "apply $f failed"; done
-  log "apply done. Next: 'net dns' (bounded network preflight), then 'idp' with a measured IDP_CIDR, then 'net verify'"
+  log "apply done. Next: 'net dns' (bounded network preflight), then 'idp' with the measured IDP_CIDRS set, then 'net verify'"
 }
-# idp: the IdP egress policy, only from a measured pod-side basis (net dns), /24 or narrower, never 0.0.0.0/0.
+# idp: the IdP egress policy, only from a measured pod-side basis (net dns), never 0.0.0.0/0.
+#   IDP_CIDRS (preferred; the only form under --net-only): an exact owner-selected set of public /32s that must EQUAL the pod-resolved set.
+#   IDP_CIDR (legacy, full D1 only): one /24../32 covering every pod-resolved address.
+# Any refusal STOPs before `once idp`, before rendering and before any apply (the RUN is then cleanup-only).
 step_idp() {
   [ -e "$E/done-apply" ] || fail "run apply first"
-  [ -e "$E/done-net-dns" ] || fail "run 'net dns' first (IDP_CIDR must be measured pod-side)"
+  [ -e "$E/done-net-dns" ] || fail "run 'net dns' first (the IdP addresses must be measured pod-side)"
   dry || grep -qx pass "$E/obs/net-dns.verdict" 2>/dev/null || fail "'net dns' did not pass"
-  local c=${IDP_CIDR:-} why
-  if [ -z "$c" ] && [ "$D1_MODE" != live ]; then c=192.0.2.0/24; fi   # TEST-NET-1 placeholder (dry-run/tests only)
-  nz "$c" || fail "IDP_CIDR is required for the idp step"
-  if ! dry; then why=$(idp_cidr_ok "$c" "$E/obs/net-dns.txt") || stop "IDP_CIDR refused: $why (smallest correction: an IDP_CIDR that covers exactly the pod-resolved address(es), or an owner decision if the IdP is reached through an in-cluster load balancer)"; echo "$why" >"$E/obs/idp-cidr.txt"; fi
+  local c=${IDP_CIDR:-} cs why mode
+  if [ -n "${IDP_CIDRS+x}" ] || [ "$D1_SCOPE" = net ]; then
+    mode=cidrs
+    if [ -n "${IDP_CIDRS+x}" ]; then cs=$IDP_CIDRS
+    elif [ "$D1_MODE" != live ]; then cs=192.0.2.10/32   # TEST-NET-1 placeholder (dry-run/stub-exec only; equals the stub's DNS answer)
+    else fail "IDP_CIDRS is required for the idp step under --net-only (the exact pod-resolved /32 set from obs/net-dns.txt)"; fi
+    if dry; then why=$(idp_cidrs_canon "$cs") || stop "IDP_CIDRS refused: $why"
+    else why=$(idp_cidrs_ok "$cs" "$E/obs/net-dns.txt") || stop "IDP_CIDRS refused: $why (smallest correction: list exactly the pod-resolved addresses in obs/net-dns.txt, each as a /32; never more)"; fi
+    cs=$why
+    { echo "mode=cidrs"; echo "approved=$cs"; echo "count=$(tr , '\n' <<<"$cs" | grep -c .)"
+      echo "basis=obs/net-dns.txt sha256=$(sha256sum <"$E/obs/net-dns.txt" 2>/dev/null | cut -c1-64)"; echo "match=$(dry && echo not-measured-dry-run || echo exact)"; } >"$E/obs/idp-cidrs.txt"
+  else
+    mode=cidr
+    if [ -z "$c" ] && [ "$D1_MODE" != live ]; then c=192.0.2.0/24; fi   # TEST-NET-1 placeholder (dry-run/tests only)
+    nz "$c" || fail "IDP_CIDR (or IDP_CIDRS) is required for the idp step"
+    if ! dry; then why=$(idp_cidr_ok "$c" "$E/obs/net-dns.txt") || stop "IDP_CIDR refused: $why (smallest correction: IDP_CIDRS listing exactly the pod-resolved address(es) as /32s, or an owner decision if the IdP is reached through an in-cluster load balancer)"; echo "$why" >"$E/obs/idp-cidr.txt"; fi
+  fi
   once idp
-  render_all "$E/rendered-idp" "$c" || stop "render of the IdP policy failed: $(tr '\n' ' ' <"$E/obs/render.txt")"
+  if [ "$mode" = cidrs ]; then render_all "$E/rendered-idp" "" "$cs"; else render_all "$E/rendered-idp" "$c" ""; fi || stop "render of the IdP policy failed: $(tr '\n' ' ' <"$E/obs/render.txt")"
+  [ -s "$E/rendered-idp/networkpolicy-idp.yaml" ] || stop "render produced no IdP policy"
   cp "$E/rendered-idp/networkpolicy-idp.yaml" "$E/rendered/networkpolicy-idp.yaml"
   KW apply -f "$E/rendered/networkpolicy-idp.yaml" || stop "apply idp policy failed"
-  echo "$c" >"$E/idp-applied"
-  log "idp done (IDP_CIDR=$c). Next: 'net verify'"
+  echo "$mode" >"$E/idp-mode"
+  if [ "$mode" = cidrs ]; then echo "$cs" >"$E/idp-applied"; log "idp done (IDP_CIDRS=$cs; TCP 443 only). Next: 'net verify'"
+  else echo "$c" >"$E/idp-applied"; log "idp done (IDP_CIDR=$c). Next: 'net verify'"; fi
 }
 # net <dns|verify>: ONE disposable pod, no credential, fixed 60 s deadline, deleted and verified gone before the verdict.
 step_net() {
@@ -356,7 +388,7 @@ step_net() {
   if dry; then echo DRY-RUN >"$E/obs/net-$ph.verdict"; log "net $ph: dry-run (not measured)"; return 0; fi
   v=$(net_verdict "$ph" "$E/obs/net-$ph.txt" "$idp"); echo "$v" >"$E/obs/net-$ph.verdict"
   [ "$v" = pass ] || stop "network preflight ($ph) failed: $v"
-  log "net $ph: pass ($(grep -c '^idp_dns ' "$E/obs/net-$ph.txt") pod-resolved IdP address(es) recorded in obs/net-$ph.txt)"
+  log "net $ph: pass ($(grep -c '^idp_dns ' "$E/obs/net-$ph.txt") pod-resolved IdP address(es), each TCP 443 $([ "$idp" = 1 ] && echo reachable || echo blocked); recorded in obs/net-$ph.txt; TCP reachability only, not TLS or OIDC)"
   if [ "$ph" = verify ]; then log "OWNER STEP: create Secret '$CRED_SECRET' in $NS (a read-only KEY=VALUE file 'env'), then run the 'herdr' step"; fi
 }
 step_herdr() { # the StatefulSet: needs the owner's Secret (checked by NAME only; its content is never read)

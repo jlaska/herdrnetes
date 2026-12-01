@@ -64,8 +64,9 @@ All of these are owner steps. The harness never creates, reads or deletes a cred
 5. H_A (Herdr 0.9.4) approval for D1 (`H_A_APPROVED=1`); otherwise `t6` and `t5b` are recorded NOT RUN.
 6. `$HX/site-d1.env` with `GATEWAY_SVC_DNS`, `GATEWAY_NS`, `GATEWAY_POD_LABEL_KEY/VALUE`, `CRED_SECRET`, `CTX`, `KUBECTL_BIN`,
    `OPENSHELL_BIN` (pinned CLI, sha256 checked by the owner), `PIN_KUBE_SYSTEM_UID`, `PROBE_HOST`, `POD_GATEWAY_NAME`, `OIDC_EXPECT_ISSUER`,
-   `OIDC_EXPECT_CLIENT_ID`, `OIDC_EXPECT_AUDIENCE`. No internal names go in the repository. `IDP_CIDR` is **not** a site value: it is measured
-   pod-side by `net dns` and passed to the `idp` step only.
+   `OIDC_EXPECT_CLIENT_ID`, `OIDC_EXPECT_AUDIENCE`. No internal names go in the repository. Neither `IDP_CIDRS` nor `IDP_CIDR` is a site
+   value: the IdP addresses are measured pod-side by `net dns`, and the owner passes the exact set to the `idp` step only (environment,
+   that step only; `site-d1.env` refuses both under `--net-only`, and full D1 refuses `IDP_CIDRS` from a sourced site file).
 7. An isolated OpenShell CLI registration `exp008d` (owner login) reaching the gateway by a route that is **not** loopback or a tunnel.
 8. GitOps freeze as in Stage C if the owner requires it.
 9. **OpenShell workspace `exp008d` (pre-D1 correction, `reports/pre-d1-readiness.md` §5).** The v0.1.9 CLI falls back to `default` silently
@@ -93,7 +94,7 @@ After a STOP (exit 3) only `cleanup` and `report` run.
 | 2 | Render the approved manifests; validate the owner's gateway inputs; render the gateway ConfigMap and the netcheck pod | `pre` |
 | 3 | Create the disposable namespace and the default-deny + DNS/gateway NetworkPolicies | `apply` |
 | 4 | Populate the run-scoped gateway metadata/CA ConfigMap from the owner's validated `$HX/d1-gateway` inputs | `apply` (inputs owner-supplied, item 3a) |
-| 5 | Bounded network reachability preflight: measure pod-side IdP DNS; apply the IdP policy for a measured `IDP_CIDR`; re-verify | `net dns` → `idp` → `net verify` |
+| 5 | Bounded network reachability preflight: measure pod-side IdP DNS; apply the IdP policy for the owner-selected `IDP_CIDRS` (exact /32 set equal to the measured set); re-verify each address | `net dns` → `idp` → `net verify` |
 | 6 | Privately create the run-scoped credential Secret | OWNER (d1-preflight.md §4) |
 | 7 | Create the D1 Herdr workload | `herdr` |
 | 8 | Verify credential (perm, workspace), gateway metadata, CA and workspace prerequisites in the pod (file checks only; TLS/OIDC are first exercised by the first `hn-attach` in `ctl`) | `herdr` (`credperm`, `credws`, `gwcfg`) |
@@ -108,9 +109,9 @@ record says `verdict=pass`. A run that ends after item 5 (network preflight only
 |---|---|---|---|
 | 0 | `pre` | endpoint refusal (in-cluster Service only, port 8080, never loopback or a tunnel), cluster pin, pre inventory, manifest render with H_A | endpoint and pin must pass |
 | 1a | `apply` | `kubectl apply` of the namespace, NetworkPolicy and the gateway ConfigMap `exp008d-gateway-config` | |
-| 1n | `net dns` | one netcheck pod (no Secret/ConfigMap/token, 60 s deadline): pod-side IdP DNS answer, gateway Service 8080, unrelated external 443; deleted and verified gone | gateway ok, external blocked, IdP blocked (no IdP policy yet), ≥1 pod-resolved address |
-| 1i | `idp` | `IDP_CIDR` (owner, from `obs/net-dns.txt`) applied as `networkpolicy-idp` | /24..32, covers every pod-resolved address; never 0.0.0.0/0 |
-| 1v | `net verify` | the same pod again; then **owner creates the Secret** | IdP 443 ok, gateway ok, external still blocked |
+| 1n | `net dns` | one netcheck pod (no Secret/ConfigMap/token, 60 s deadline): pod-side IdP DNS answer, gateway Service 8080, unrelated external 443; deleted and verified gone | gateway ok, external blocked, IdP blocked (no IdP policy yet) **for the host and for each pod-resolved address** (`idp_ip_443 <addr> blocked`), 1..8 canonical public pod-resolved addresses |
+| 1i | `idp` | `IDP_CIDRS=<a>/32[,<b>/32...]` (owner-selected from `obs/net-dns.txt`; environment, this step only) applied as `networkpolicy-idp`: one `ipBlock` per address, TCP 443 only; validated set recorded in `obs/idp-cidrs.txt` | every entry an IPv4 /32, public (no RFC1918/CGNAT/loopback/link-local/multicast/reserved; TEST-NET refused live), no duplicates, ≤ 8, and the set **equals** the pod-resolved set (no missing, no extra); never inferred from workstation DNS. Full D1 only: legacy `IDP_CIDR` (/24..32 covering every address) is still accepted; `--net-only` refuses it |
+| 1v | `net verify` | the same pod again; then **owner creates the Secret** | IdP host 443 ok **and every approved address 443 ok** (`idp_ip_443 <addr> ok`), pod-resolved set still **equal** to the approved set (a changed or added address is a STOP, never a policy extension), gateway ok, external still blocked. TCP reachability only, not TLS or OIDC |
 | 1b | `herdr` | `net verify` passed (live), Secret and ConfigMap present (by name), apply StatefulSet, rollout, reads back `HN_GATEWAY_ENDPOINT` from the pod and re-checks it; **credential-file preflight** (below); **gateway bootstrap preflight** `gwcfg` (mounted `metadata.json`/`ca.crt` sha256 equal the validated inputs, read-only, nothing else in the registry or `mtls/`, env paths, credential selects the same gateway and carries no unexpected key). File checks only: **no** gateway connection, TLS or OIDC happens here | Kubernetes readiness only; **not** evidence about sessions, TLS or authentication |
 | 2 | `create` | `openshell sandbox create` of the pinned counter (no provider, no model); records sandbox id, workload pod, policy hash, baseline identity; **Kata early-stop gate**: the one workload pod (same UID, `boundary-pair` = sandbox id, role `workload`) has `spec.runtimeClassName` exactly `kata`, baseline identity captured, `ptysize` read succeeds; `obs/kata-gate.txt` | id and pod discovered; Kata gate `verdict=pass` or STOP (the verified sandbox stays tracked for guarded cleanup) |
 | 3 | `ctl` | **A' control**: D-T1, D-T2, D-T3, then D-T4a with a MANUAL `hn-attach` typed by the harness | recorded as CONTROL; class is *Recoverable with manual action* |
@@ -202,8 +203,9 @@ traffic, no blocked-destination probe). Item (vii) (gateway audit per principal)
 
 ## 7. Stop rules (D1 adaptation of section 6.3; there is no spend rule)
 
-STOP, then cleanup only, on: a gateway input refusal at `pre`; a failed network preflight (`net dns`/`net verify`) or an `IDP_CIDR` that is
-wider than /24 or does not cover the pod-measured addresses; a missing ConfigMap or a failed `gwcfg` check at `herdr`; a failed Kata gate at
+STOP, then cleanup only, on: a gateway input refusal at `pre`; a failed network preflight (`net dns`/`net verify`), an `IDP_CIDRS` set that is not
+exactly the pod-measured set of public /32s, a pod-resolved set that changed between `net dns` and `net verify`, or (full D1 only) an `IDP_CIDR`
+that is wider than /24 or does not cover the pod-measured addresses; a missing ConfigMap or a failed `gwcfg` check at `herdr`; a failed Kata gate at
 `create` (RuntimeClass not exactly `kata`, workload identity changed or ambiguous, baseline identity or PTY size not captured); an identity change at any event; any wrapper refusal (an action outside the allowlist was attempted);
 a credential refusal seen in the hn-attach log; a key or JWT outside the excluded paths; a sandbox policy hash change; wall clock over
 `WALL_MAX` (5400 s); a failed rollout or a Herdr pod that is not Ready. Exit 3 is a STOP, exit 4 a harness precondition failure.

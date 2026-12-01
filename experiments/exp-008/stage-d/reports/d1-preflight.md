@@ -17,7 +17,7 @@ Hostnames, addresses and the kube-system UID are written as placeholders.
 | P2 local round trip with the D1 `hn-attach` | **PASS 67/0/0** after a narrow harness fix (§2.6a) |
 | Gateway metadata + CA delivery to the Herdr pod | **RESOLVED offline (follow-up PR, §3.1a)**; owner inputs pending (§8) |
 | Cluster identity, scratch namespace, gateway Service | PASS (§3.2) |
-| NetworkPolicies (DNS, gateway) | PASS as rendered; IdP path **PENDING bounded preflight** (§3.3; harness steps `net dns` → `idp` → `net verify`; network-only scope `--net-only`, §3.3a) |
+| NetworkPolicies (DNS, gateway) | PASS as rendered. Network-only RUN `1201-0836` (2026-12-01): default-deny and gateway reachability **observed PASS**, cleaned up; the IdP resolved pod-side to **two** addresses no single allowed CIDR covers, so `idp` was not run (§3.3b). Multi-address `IDP_CIDRS` support: **offline, pending owner review** (§3.3b). IdP path still **PENDING** a fresh network-only RUN |
 | Credential Secret procedure | Prepared (§4); app password expires 2026-12-04 |
 | Audit capture (stdout OCSF) | Prepared; the positive control is captured in-run (§5) |
 | Cleanup | PASS (design) (§6) |
@@ -223,11 +223,11 @@ secret, but they carry internal names: they come from the owner's `$HX` at run t
 - P3 scratch pod template: same egress profile and security context as Herdr; `restartPolicy: Never`; single bounded command. The
   §3.1 gap applies to P3 as well.
 
-### 3.3 PENDING D1 PREFLIGHT: IdP path and `IDP_CIDR`
+### 3.3 PENDING D1 PREFLIGHT: IdP path and `IDP_CIDRS`
 
 Cilium enforces Kubernetes NetworkPolicy (`enable-policy=default`, kube-proxy replacement). The rendered default-deny plus
-`herdr-egress` allows kube-dns (53) and the gateway pod (8080) only, matching live labels. IdP egress needs `IDP_CIDR`, which
-`render.sh` reads from the environment. It is an owner parameter (pre-d1-readiness step 13), not in `site-d1.env`. From the
+`herdr-egress` allows kube-dns (53) and the gateway pod (8080) only, matching live labels. IdP egress needs `IDP_CIDRS` (an exact
+set of IPv4 /32s; §3.3b), which the owner passes to the `idp` step only. It is an owner parameter (pre-d1-readiness step 13), never in `site-d1.env`. From the
 workstation the issuer host resolves to public addresses. The in-cluster answer (CoreDNS forwards to the node resolver) and any
 hairpin through an in-cluster load balancer, where an `ipBlock` would not match the backend identity, cannot be determined without a pod.
 The Kata socketLB change (kata-compat.md §1) adds one more reason to measure, not assume.
@@ -235,34 +235,125 @@ The Kata socketLB change (kata-compat.md §1) adds one more reason to measure, n
 **Prepared as harness steps (not run).** Template `k8s/netcheck-pod.yaml.tmpl`, rendered at `pre`: ONE pod `netcheck` in the run namespace,
 label `herdrnetes.io/egress-profile=herdr` (so exactly the D1 default-deny + `herdr-egress` [+ `herdr-egress-idp`] policies select it), the
 pinned H_B digest, no Secret, no ConfigMap, no env, no service-account token, `restartPolicy: Never`, `activeDeadlineSeconds: 60`, every probe
-`timeout 5`. The IdP host is derived from the validated issuer; nothing is typed by hand.
+`timeout 5`, except the per-address IdP probes (`timeout 3`, at most 8, in parallel; worst case about 28 s). The IdP host is derived from the validated issuer; nothing is typed by hand.
 
 ```sh
 # owner terminal, after `pre` and `apply` (same RUN). Under a network-preflight approval use `--live --net-only` (§3.3a);
 # under the full D1 approval, plain `--live`.
-staged1.sh --live --net-only <RUN> net dns   # records obs/net-dns.txt: "idp_dns <addr>" lines (POD-side answer), idp_443, gw_8080, ext_443
-#   gate: >=1 pod-resolved address, gw_8080=ok, ext_443=blocked, idp_443=blocked (no IdP policy yet: proves default-deny covers the IdP)
-IDP_CIDR=<from obs/net-dns.txt> staged1.sh --live --net-only <RUN> idp
-#   refused unless /24..32 and covering EVERY pod-resolved address (never 0.0.0.0/0, never a wide block); applies networkpolicy-idp only
-staged1.sh --live --net-only <RUN> net verify   # gate: idp_443=ok, gw_8080=ok, ext_443=blocked
+staged1.sh --live --net-only <RUN> net dns   # records obs/net-dns.txt: "idp_dns <addr>" lines (POD-side answer), idp_443,
+#   "idp_ip_443 <addr> ok|blocked" per address, gw_8080, ext_dns, ext_443
+#   gate: 1..8 public pod-resolved addresses, gw_8080=ok, ext_dns=ok, ext_443=blocked, idp_443=blocked and EVERY idp_ip_443 blocked
+#   (no IdP policy yet: proves default-deny covers each IdP address)
+IDP_CIDRS=<a>/32,<b>/32 staged1.sh --live --net-only <RUN> idp    # the owner types exactly the addresses in obs/net-dns.txt
+#   refused unless every entry is a public IPv4 /32, no duplicates, <= 8, and the set EQUALS the pod-resolved set (order-free);
+#   applies networkpolicy-idp only (one ipBlock per address, TCP 443); records obs/idp-cidrs.txt
+staged1.sh --live --net-only <RUN> net verify   # gate: idp_443=ok, EVERY approved idp_ip_443 ok, pod-resolved set unchanged,
+#   gw_8080=ok, ext_dns=ok, ext_443=blocked
 ```
 
 Review hardening: the pod must also resolve the external probe host (`ext_dns=ok`), otherwise an external `blocked` proves nothing; a
-reserved pod-side answer (0/8, 127/8, 169.254/16, 224/4, 240/4) STOPs `net dns`; `idp` refuses an RFC1918/CGNAT `IDP_CIDR` (it could be an
-in-cluster service) unless the owner sets `IDP_CIDR_PRIVATE_OK=1`; `net verify` re-checks that every pod-resolved address is inside the applied
-CIDR; and the KW apply guard refuses any NetworkPolicy `ipBlock` that is not IPv4 /24..32 (so even a hand-edited manifest cannot open 0.0.0.0/0).
+reserved pod-side answer (0/8, 127/8, 169.254/16, 224/4, 240/4) STOPs `net dns`; `idp` refuses an RFC1918/CGNAT/reserved `IDP_CIDRS` entry
+with **no** override (`IDP_CIDR_PRIVATE_OK` applies only to the legacy full-D1 `IDP_CIDR`); `net verify` requires the pod-resolved set to equal
+the approved set; and the KW apply guard refuses any NetworkPolicy `ipBlock` that is not IPv4 /24..32, and under `--net-only` any `ipBlock` that
+is not exactly /32 or more than 8 of them (so even a hand-edited manifest cannot open 0.0.0.0/0 or widen the network-only path).
 
 Each run applies the pod, waits at most 90 s for `Succeeded`, reads `kubectl logs`, deletes it (`--wait=true --timeout=60s`) and confirms it
 is gone **before** the verdict; `cleanup` deletes a leftover `netcheck` pod before the namespace. Each phase is single-attempt. `herdr` refuses
 to start in live mode unless `net verify` passed in the run. If `net dns` shows no address, the gateway blocked, external egress open, or the IdP
 reachable before its policy, the run STOPs and the agent reports the smallest correction for owner approval. If the pod-resolved address is an
-in-cluster load-balancer VIP (hairpin), `net verify` will show `idp_443=blocked` even with a covering `IDP_CIDR`; that is the stop case the
+in-cluster load-balancer VIP (hairpin), `net verify` will show `idp_443=blocked` even with a matching `IDP_CIDRS`; that is the stop case the
 measurement exists to catch, and the correction (e.g. a policy selecting the in-cluster backend) is an owner decision, not a harness change.
 
 Limits: TCP only. The image has no TLS client except `openshell`, which needs a credential. So TLS is first *predicted* by the offline
 `server.crt` chain + Service-name check (§3.1a stage 1) and first *observed* only at the first `hn-attach` execution in `ctl` (§3.1a stage 3:
 `gateway login` for IdP TLS, discovery and token; `sandbox get`/`connect` for gateway TLS with the mounted CA). Neither this preflight nor the
 `herdr` step's file checks establish TLS or OIDC.
+
+### 3.3b Multi-address IdP egress (`IDP_CIDRS`): RUN `1201-0836` finding and offline correction
+
+Keep these four states apart:
+
+1. **Previous RUN `1201-0836` (observed, closed).** On 2026-12-01 the owner authorized one network-only RUN (`--live --net-only`). `pre`,
+   `apply`, `net dns` and `cleanup` ran; `cleanup` reported `restoration=matches-pre`, and a later namespace lookup found no namespace. No
+   sandbox, Herdr instance or credential was created or used. `net dns` observed `idp_443=blocked`, `gw_8080=ok`, `ext_dns=ok`,
+   `ext_443=blocked`: the default-deny policy is effective and the gateway is reachable. The pod resolved the IdP host to **two public IPv4
+   addresses in different /16 networks** (the addresses stay in the owner's local evidence, not in this repository). The legacy `IDP_CIDR`
+   (one /24..32 that must cover every pod-resolved address) cannot express that, so `idp` and `net verify` were not run. That RUN, its
+   approval and its evidence are closed and are not reused.
+2. **Multi-address support (this change): offline only, pending owner review.** Not exercised against a cluster.
+3. **A future network-only RUN** needs a fresh, revision-bound `owner-approval-d1-net-<RUN>` after this change is squash-merged (the record's
+   `revision=` binds the new HEAD, so no earlier record can authorize it).
+4. **D1 itself** still needs its own execution approval (`owner-approval-d1`), a valid credential and its own passing network checks.
+
+**Input contract.** `IDP_CIDRS=<a>/32[,<b>/32...]` (example: `IDP_CIDRS=192.0.2.10/32,198.51.100.7/32`; TEST-NET only):
+
+- Environment only, on the `idp` step only. Set (even empty) on any other step, it exits 2 before any side effect. `cleanup` and `report`
+  ignore a leftover value so teardown is never blocked. Under `--net-only`, `site-d1.env` refuses the key; full D1 refuses it if a sourced
+  site file sets or changes it. `IDP_CIDR` together with `IDP_CIDRS` exits 2.
+- `--net-only` accepts **only** `IDP_CIDRS`: the legacy `IDP_CIDR` (which allows a /24) exits 2 there. Full D1 keeps `IDP_CIDR` unchanged
+  and also accepts `IDP_CIDRS`.
+- Only digits, `.`, `/` and `,`; no empty elements; each entry an IPv4 `/32` in canonical form (octets 0..255, no leading zeros); no
+  duplicates; at most 8 (a constant, not configurable).
+- Public addresses only, with no override: 0/8, 127/8, 169.254/16, 224/4, 240/4, RFC1918, 100.64/10 (CGNAT), 192.0.0/24, 198.18/15 and a
+  few special-purpose blocks (6to4 relay, AS112, AMT, a cloud metadata address) are refused. TEST-NET (192.0.2/24, 198.51.100/24,
+  203.0.113/24) is accepted offline for tests and refused in live mode.
+- The canonical set must **equal** the set the pod resolved at `net dns` (order-independent; missing or extra addresses are named in the
+  STOP reason). It is never inferred from workstation DNS, and DNS answers are never admitted automatically: the owner types the set.
+- A refusal STOPs before `once idp`, before rendering and before any apply. The RUN is then cleanup-only (single attempt, as before).
+- Evidence (local RUN tree, never committed): `obs/idp-cidrs.txt` (`mode=cidrs`, `approved=<canonical set>`, `count=`, `basis=obs/net-dns.txt
+  sha256=<hex>`, `match=exact`), `idp-applied`, `idp-mode`. The approval-record format is unchanged.
+
+**Rendered policy** (synthetic addresses). Same name, labels and pod selector as before; one rule, one `ipBlock` per approved address, TCP 443
+only; `render.sh` builds the peer list only from regex-validated values and removes any earlier `networkpolicy-idp.yaml` before validating:
+
+```yaml
+spec:
+  podSelector:
+    matchLabels:
+      herdrnetes.io/egress-profile: herdr
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.10/32
+        - ipBlock:
+            cidr: 198.51.100.7/32
+      ports:
+        - protocol: TCP
+          port: 443
+```
+
+**Per-address verification.** The netcheck pod (still rendered at `pre`, with no user input) probes TCP 443 to each pod-resolved address and
+prints `idp_ip_443 <addr> ok|blocked`. It regex-checks each address in the pod first, probes at most 8 (with `idp_dns_overflow` beyond that),
+runs the probes in parallel with `timeout 3`, and keeps the 60 s deadline. `net dns` requires every address to be blocked. `net verify` requires
+every approved address to be reachable, exactly one result per address and none for an unresolved address, and a pod-resolved set equal to the
+approved set. A new, dropped or replaced address is a STOP, never a policy extension. These are TCP results only, not proof of TLS or OIDC.
+
+**Limitations (recorded, not solved here).**
+
+- A static /32 policy is tied to one DNS observation. A CDN-fronted IdP can rotate addresses, so `net verify` (or a later D1 step) can fail
+  after a change. The response is a new measurement and a new owner selection, never broad egress, an FQDN policy or a Cilium redesign in this
+  experiment.
+- The approved set is bound to the pod-side DNS observation and the owner's typed input. It is **not** bound to the approval record, whose
+  format is unchanged. Binding the set (or its hash) into the record would be a format change and is left as an owner decision. Until then the
+  bound is "exactly what the pod resolved, at most 8 public /32s", and a tampered pod-side resolver would be trusted. The owner reviews
+  `obs/net-dns.txt` before typing the set.
+- Offline checks cannot tell a public-looking in-cluster pod, Service or node CIDR from a real public address. The owner confirms that the
+  addresses are not cluster-internal.
+
+**Next network-only RUN (plan only; not executed, not authorized by this change).**
+
+1. After the squash merge, the owner chooses a new `<RUN>` and writes a fresh revision-bound `owner-approval-d1-net-<RUN>` (§3.3a).
+2. `staged1.sh --live --net-only <RUN> pre`, then `apply` (disposable namespace, default-deny, gateway policy, gateway ConfigMap).
+3. `net dns`: the pod-resolved addresses are recorded in `obs/net-dns.txt`, each must be `blocked`.
+4. The owner reads `obs/net-dns.txt` and types exactly that set: `IDP_CIDRS=<a>/32,<b>/32 staged1.sh --live --net-only <RUN> idp`. If the
+   set differs from RUN `1201-0836`, the newly measured set is the one to approve. Earlier addresses are never reused automatically.
+5. `net verify`: each approved address ok on TCP 443, the IdP host ok, gateway ok, unrelated external 443 blocked, DNS set unchanged.
+6. `cleanup` (also after a STOP or after the window), then confirm that no namespace remains; `report`.
+
+A passing network-only RUN does not authorize D1. D1 needs a new RUN, the full D1 approval, a valid credential (the current app password
+expires 2026-12-04; renewal is owner-only) and its own passing network checks.
 
 ### 3.3a Network-preflight-only authorization (`--net-only`; implemented offline, not exercised against a cluster)
 
@@ -291,8 +382,8 @@ permitting `herdr` and `create`. `staged1.sh --live --net-only <RUN> <step>` is 
 - **Guards that apply under this scope:**
   - `site-d1.env` is **parsed, never sourced**. Only allowlisted `KEY=value` lines are accepted: no quotes, spaces or shell syntax,
     no duplicate keys, and comment lines are allowed. The file is read once, and those bytes are the ones the record's sha256 binds.
-    Under live, every parameter must come from the file, and the same names in the environment are ignored. `IDP_CIDR`, `GW_CFG_SRC`
-    and any other key are refused. (Full-D1 `--live` still sources the file as before. That is unchanged by design and noted for review.)
+    Under live, every parameter must come from the file, and the same names in the environment are ignored. `IDP_CIDR`, `IDP_CIDRS`,
+    `GW_CFG_SRC` and any other key are refused. (Full-D1 `--live` still sources the file as before. That is unchanged by design and noted for review.)
   - Before every live mutation, the record, the checkout, the site hash and the live kube-system UID are checked again.
   - Only these `kubectl` forms are allowed: apply of the namespace, networkpolicy, gateway-config, networkpolicy-idp and netcheck-pod
     manifests (kinds Namespace, NetworkPolicy, ConfigMap, and a Pod named `netcheck` only), `delete pod netcheck`, and deletion of the
@@ -398,8 +489,9 @@ disables residual session tokens for new streams. Mid-stream expiry is a D1 obse
    by the owner, verified (§2.4a), and recorded (VERSIONS.md §2b) in a documentation PR that awaits owner merge. The §2.5 cluster
    no-impact check (read-only `kubectl get pods -A`) is still open and can run at the start of the network preflight.
 3. **Renew the app password** if D1 falls after about 2026-12-02 (§4).
-4. **Approve the bounded network preflight** (§3.3) and supply `IDP_CIDR`. A network-only approval runs under `--live --net-only`
-   with its own record (§3.3a); it cannot reach `herdr` or `create`.
+4. **Approve the bounded network preflight** (§3.3) and supply `IDP_CIDRS` (the exact pod-resolved /32 set; §3.3b). A network-only
+   approval runs under `--live --net-only` with its own record (§3.3a); it cannot reach `herdr` or `create`. RUN `1201-0836` measured
+   DNS and default-deny and was cleaned up; a fresh RUN and record are needed after the `IDP_CIDRS` change is merged (§3.3b).
 5. Prepare `$HX/site-d1.env` (including `PIN_KUBE_SYSTEM_UID`, `POD_GATEWAY_NAME`, `OIDC_EXPECT_ISSUER/CLIENT_ID/AUDIENCE`), the
    `$HX/d1-gateway/` inputs (§8), and, for D1 itself, `$HX/owner-approval-d1`. Plain `--live` checks `CTX`, `KUBECTL_BIN` and
    `OPENSHELL_BIN` before reading `site-d1.env`, so export those three in the shell for full D1. `--net-only` reads them from the file.
