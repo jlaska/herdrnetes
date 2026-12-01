@@ -85,7 +85,7 @@ if [ "$D1_SCOPE" = net ]; then
   # sha256 the owner's record binds. It may set only the allowlisted parameters (never IDP_CIDR/IDP_CIDRS: measured pod-side only).
   readonly RUN NS SBX E R L HX WS GW_NS GWNAME D1_STEP0="$STEP" D1_ARG0="$ARG" D1_IDP0="${IDP_CIDR-}" D1_IDP0_SET="${IDP_CIDR+1}" \
     D1_IDPS0="${IDP_CIDRS-}" D1_IDPS0_SET="${IDP_CIDRS+1}"
-  readonly -f ip4_int ip4_ok ip4_in_cidr ip4_strict ip4_public_why _ip4_sort idp_cidrs_canon idp_dns_set idp_cidrs_ok idp_ip_verdict idp_cidr_ok net_verdict
+  readonly -f ip4_int ip4_ok ip4_in_cidr ip4_reserved ip4_private ip4_strict ip4_public_why _ip4_sort idp_cidrs_canon idp_dns_set idp_cidrs_ok idp_ip_verdict idp_cidr_ok net_verdict
   readonly -f K KW O _exec _kargv _flagbad _apply_scope_ok KXH KXP KXW KP3 client_start refuse stop fail once tx log _net_forbid \
     netonly_gate netonly_record_check src_rev _utc_epoch d1_full_approval_ok sbx_discover inventory residue_inventory cleanup_all endpoint_ok
   # NOT sourced: strict KEY=value lines, allowlisted keys, no shell metacharacters (a sourced file could redefine any guard or command).
@@ -327,7 +327,9 @@ step_pre() {
 }
 # render_all <outdir> [IDP_CIDR] [IDP_CIDRS]: the one render path (pre, idp); both are passed explicitly (no ambient value reaches render.sh).
 render_all() {
-  RENDER_ALLOW_PLACEHOLDER=$([ "$D1_MODE" = live ] && echo 0 || echo 1) HERDR_IMAGE=$IMG_HB P3_IMAGE=$IMG_HB HOME_PVC_SIZE=${HOME_PVC_SIZE:-1Gi} IDP_CIDR=${2:-} IDP_CIDRS=${3:-} \
+  # `env` (not a shell prefix assignment): IDP_CIDRS is readonly under --net-only, and a prefix assignment to a readonly name would be
+  # ignored, letting the raw environment value through instead of the canonical set.
+  env RENDER_ALLOW_PLACEHOLDER="$([ "$D1_MODE" = live ] && echo 0 || echo 1)" HERDR_IMAGE="$IMG_HB" P3_IMAGE="$IMG_HB" HOME_PVC_SIZE="${HOME_PVC_SIZE:-1Gi}" IDP_CIDR="${2:-}" IDP_CIDRS="${3:-}" \
     bash "$D_ROOT/k8s/render.sh" "$1" >"$E/obs/render.txt" 2>&1
 }
 step_apply() { # namespace, NetworkPolicy and the gateway ConfigMap. Then `net dns`, `idp`, `net verify`; then the owner creates the Secret.
