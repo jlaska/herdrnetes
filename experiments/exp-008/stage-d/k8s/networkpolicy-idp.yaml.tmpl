@@ -1,5 +1,7 @@
-# OPTIONAL (credential option (a), D-4): egress to the IdP token endpoint, as an ipBlock parameter.
-# Rendered by render.sh only when IDP_CIDR is set. Placeholder-only; no hostnames in this repository.
+# OPTIONAL (credential option (a), D-4): egress to the IdP token endpoint, as ipBlock peers on TCP 443 only.
+# Rendered by render.sh only when IDP_CIDR (legacy: one /24../32) or IDP_CIDRS (an exact set of 1..8 /32s) is set.
+# The peer list (IDP_PEERS) is built by render.sh from regex-validated values (digits, dots, '/'): one "- ipBlock: cidr: <x>" peer per
+# approved destination, nothing else. Placeholder-only; no hostnames or addresses in this repository.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -18,8 +20,7 @@ spec:
     - Egress
   egress:
     - to:
-        - ipBlock:
-            cidr: ${IDP_CIDR}
+${IDP_PEERS}
       ports:
         - protocol: TCP
           port: 443

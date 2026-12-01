@@ -293,6 +293,7 @@ _apply_scope_ok() { # rendered manifest: kinds allowlisted, namespaces, and no e
 import sys, yaml
 path, ns, cred, gwcm, scope = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 ok = {"Namespace", "Service", "StatefulSet", "NetworkPolicy", "Pod", "ConfigMap"}
+ipb = [0]
 def walk(o, why):
     if isinstance(o, dict):
         for k, v in o.items():
@@ -317,6 +318,10 @@ def walk(o, why):
                     okc = net.count(".") == 3 and 24 <= ln <= 32
                 except ValueError:
                     okc = False
+                # network-preflight-only scope: exact /32 destinations only (IDP_CIDRS), at most 8 per manifest
+                if scope == "net" and (not okc or ln != 32): okc = False
+                ipb[0] += 1
+                if scope == "net" and ipb[0] > 8: why.append("ipblock-count")
                 if not okc: why.append("ipblock:" + c)
             walk(v, why)
     elif isinstance(o, list):
@@ -455,11 +460,100 @@ idp_cidr_ok() {
   [ "$n" -ge 1 ] || { echo "the pod resolved no IdP address"; return 1; }
   echo "ok covers $n pod-resolved address(es)"
 }
+# ---- IDP_CIDRS: an exact, owner-selected set of IPv4 /32 destinations (multi-address IdP; d1-preflight.md 3.3)
+readonly IDP_CIDRS_MAX=8   # constant; not configurable from the environment or the site file
+# ip4_strict <a.b.c.d>: canonical dotted quad only (no leading zeros, octets 0..255, base-10 arithmetic). Every address on the
+# IDP_CIDRS path (owner input, idp_dns, idp_ip_443) goes through this, and sets are compared as canonical STRINGS.
+ip4_strict() { [[ ${1:-} =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] \
+  && (( 10#${BASH_REMATCH[1]} <= 255 && 10#${BASH_REMATCH[2]} <= 255 && 10#${BASH_REMATCH[3]} <= 255 && 10#${BASH_REMATCH[4]} <= 255 )); }
+# ip4_public_why <a.b.c.d> (already ip4_strict): prints why the address is not an acceptable public IdP destination; rc 0 = refused.
+# No private exception exists on this path (IDP_CIDR_PRIVATE_OK is NOT consulted). TEST-NET-1/2/3 are refused in live mode only.
+ip4_public_why() {
+  local a=$1 r
+  case $a in 10.* | 192.168.*) echo "$a is RFC1918"; return 0 ;; esac   # (10/8, 192.168/16: prefix match, no private literal in this file)
+  for r in 0.0.0.0/8:this-network 127.0.0.0/8:loopback 169.254.0.0/16:link-local/metadata 224.0.0.0/4:multicast 240.0.0.0/4:reserved/broadcast \
+           172.16.0.0/12:RFC1918 100.64.0.0/10:CGNAT 192.0.0.0/24:IETF-protocol-assignments \
+           198.18.0.0/15:benchmarking 192.88.99.0/24:6to4-relay 192.31.196.0/24:AS112 192.52.193.0/24:AMT 192.175.48.0/24:AS112 \
+           168.63.129.16/32:cloud-platform-metadata; do
+    ip4_in_cidr "$a" "${r%%:*}" && { echo "$a is ${r#*:} (${r%%:*})"; return 0; }
+  done
+  if [ "${D1_MODE:-}" = live ]; then
+    for r in 192.0.2.0/24 198.51.100.0/24 203.0.113.0/24; do ip4_in_cidr "$a" "$r" && { echo "$a is documentation TEST-NET ($r; refused in live mode)"; return 0; }; done
+  fi
+  return 1
+}
+# _ip4_sort: canonical numeric order of one address per line (input already ip4_strict)
+_ip4_sort() { sort -t. -k1,1n -k2,2n -k3,3n -k4,4n -u; }
+# idp_cidrs_canon <list>: validate the FORMAT of the owner's IDP_CIDRS and print the canonical form (numeric order, comma-joined
+# a.b.c.d/32). Refuses anything but 1..IDP_CIDRS_MAX distinct public IPv4 /32s separated by single commas. Prints the reason on failure.
+idp_cidrs_canon() {
+  local l=${1-} c a seen=, n=0 out
+  local -a e
+  [[ $l =~ ^[0-9./,]{1,256}$ ]] || { echo "IDP_CIDRS may contain only digits, '.', '/' and ',' (no spaces, quotes, newlines or shell/YAML syntax; at most 256 characters)"; return 1; }
+  [[ $l != ,* && $l != *, && $l != *,,* ]] || { echo "IDP_CIDRS has an empty element"; return 1; }
+  IFS=, read -r -a e <<<"$l"
+  for c in "${e[@]}"; do
+    n=$((n + 1)); [ "$n" -le "$IDP_CIDRS_MAX" ] || { echo "IDP_CIDRS holds more than $IDP_CIDRS_MAX addresses"; return 1; }
+    [[ $c == */32 ]] || { echo "IDP_CIDRS entry '$c' is not a /32 (every destination must be a single IPv4 address)"; return 1; }
+    a=${c%/32}; ip4_strict "$a" || { echo "IDP_CIDRS entry '$c' is not a canonical IPv4 address (octets 0..255, no leading zeros)"; return 1; }
+    out=$(ip4_public_why "$a") && { echo "IDP_CIDRS entry refused: $out"; return 1; }
+    [[ $seen != *",$a,"* ]] || { echo "IDP_CIDRS lists $a twice"; return 1; }
+    seen="$seen$a,"
+  done
+  [ "$n" -ge 1 ] || { echo "IDP_CIDRS is empty"; return 1; }
+  tr ',' '\n' <<<"${seen:1:-1}" | _ip4_sort | sed 's|$|/32|' | paste -sd, -
+}
+# idp_dns_set <netcheck log>: the canonical comma-joined /32 set of pod-resolved IdP addresses; refuses malformed, non-public or too
+# many answers (or the pod's overflow marker). Prints the reason on failure.
+idp_dns_set() {
+  local f=$1 k a rest n=0 why list=
+  [ -s "$f" ] || { echo "no pod-side DNS measurement (run 'net dns' first)"; return 1; }
+  ! grep -qx 'idp_dns_overflow' "$f" || { echo "the pod resolved more than $IDP_CIDRS_MAX IdP addresses"; return 1; }
+  while read -r k a rest; do [ "$k" = idp_dns ] || continue
+    [ -z "$rest" ] && ip4_strict "$a" || { echo "malformed pod-side DNS line"; return 1; }
+    why=$(ip4_public_why "$a") && { echo "pod-resolved address refused: $why"; return 1; }
+    list="$list$a"$'\n'
+  done <"$f"
+  list=$(printf '%s' "$list" | _ip4_sort); n=$(grep -c . <<<"$list")
+  [ -n "$list" ] && [ "$n" -ge 1 ] || { echo "the pod resolved no IdP address"; return 1; }
+  [ "$n" -le "$IDP_CIDRS_MAX" ] || { echo "the pod resolved more than $IDP_CIDRS_MAX IdP addresses"; return 1; }
+  sed 's|$|/32|' <<<"$list" | paste -sd, -
+}
+# idp_cidrs_ok <IDP_CIDRS> <net-dns output>: the owner's set must EQUAL the set the pod resolved at 'net dns' (order-independent).
+# Never consults workstation DNS; never admits an address the owner did not list. Prints the canonical set, or the reason.
+idp_cidrs_ok() {
+  local want got miss extra
+  want=$(idp_cidrs_canon "$1") || { echo "$want"; return 1; }
+  got=$(idp_dns_set "$2") || { echo "$got"; return 1; }
+  if [ "$want" != "$got" ]; then
+    miss=$(comm -13 <(tr , '\n' <<<"$want" | sort) <(tr , '\n' <<<"$got" | sort) | paste -sd, -)
+    extra=$(comm -23 <(tr , '\n' <<<"$want" | sort) <(tr , '\n' <<<"$got" | sort) | paste -sd, -)
+    echo "IDP_CIDRS does not equal the pod-resolved set (missing: ${miss:-none}; extra: ${extra:-none})"; return 1
+  fi
+  echo "$want"
+}
+# idp_ip_verdict <netcheck log> <ok|blocked>: every pod-resolved address has exactly one well-formed per-address TCP 443 line with the
+# expected state, and no per-address line names an address the pod did not resolve.
+idp_ip_verdict() {
+  local f=$1 want=$2 k a st rest dns=, n
+  while read -r k a rest; do [ "$k" = idp_dns ] && ip4_strict "$a" && dns="$dns$a,"; done <"$f"
+  while read -r k a st rest; do [ "$k" = idp_ip_443 ] || continue
+    [ -z "$rest" ] && ip4_strict "$a" && { [ "$st" = ok ] || [ "$st" = blocked ]; } || { echo "malformed per-address TCP 443 line"; return 1; }
+    [[ $dns == *",$a,"* ]] || { echo "per-address TCP 443 result for $a, which the pod did not resolve"; return 1; }
+  done <"$f"
+  for a in $(tr , ' ' <<<"$dns"); do
+    n=$(grep -c -x "idp_ip_443 $a \(ok\|blocked\)" "$f")
+    [ "$n" = 1 ] || { echo "expected exactly one per-address TCP 443 result for $a, got $n"; return 1; }
+    grep -qx "idp_ip_443 $a $want" "$f" || { echo "IdP address $a TCP 443 expected $want, got $(sed -n "s/^idp_ip_443 $a //p" "$f")"; return 1; }
+  done
+}
 # net_verdict <dns|verify> <netcheck log> <idp-policy-applied 0|1>: prints pass or the STOP reason
 net_verdict() {
   local ph=$1 f=$2 idp=$3 want a
   grep -q '^idp_dns ' "$f" || { echo "pod-side DNS returned no IdP address"; return 1; }
-  while read -r k a; do [ "$k" = idp_dns ] || continue; ip4_ok "$a" || { echo "unparsable pod-side DNS answer"; return 1; }
+  ! grep -qx 'idp_dns_overflow' "$f" || { echo "the pod resolved more than $IDP_CIDRS_MAX IdP addresses"; return 1; }
+  [ "$(grep '^idp_dns ' "$f" | sort -u | wc -l)" -le "$IDP_CIDRS_MAX" ] || { echo "the pod resolved more than $IDP_CIDRS_MAX IdP addresses"; return 1; }
+  while read -r k a; do [ "$k" = idp_dns ] || continue; ip4_strict "$a" || { echo "unparsable pod-side DNS answer"; return 1; }
     ! ip4_reserved "$a" || { echo "pod-resolved IdP address $a is reserved (loopback, link-local/metadata, multicast)"; return 1; }; done <"$f"
   grep -qx 'gw_8080=ok' "$f" || { echo "gateway Service not reachable on 8080 under the D1 policy ($(grep -o '^gw_8080=.*' "$f" || echo no-output))"; return 1; }
   grep -qx 'ext_dns=ok' "$f" || { echo "the external probe host did not resolve pod-side, so an external 'blocked' would prove nothing"; return 1; }
@@ -467,8 +561,17 @@ net_verdict() {
   want=blocked; [ "$idp" = 1 ] && want=ok
   [ "$ph" = verify ] && [ "$idp" != 1 ] && { echo "verify needs the IdP policy (run the idp step)"; return 1; }
   grep -qx "idp_443=$want" "$f" || { echo "IdP 443 expected $want, got '$(grep -o '^idp_443=.*' "$f" || echo no-output)'"; return 1; }
-  if [ "$idp" = 1 ]; then local cidr; cidr=$(cat "$E/idp-applied" 2>/dev/null)
-    while read -r k a; do [ "$k" = idp_dns ] || continue; ip4_in_cidr "$a" "$cidr" || { echo "pod-resolved IdP address $a is outside the applied IDP_CIDR $cidr (DNS changed since 'net dns')"; return 1; }; done <"$f"; fi
+  if [ "$idp" = 1 ]; then local cidr mode got; cidr=$(cat "$E/idp-applied" 2>/dev/null); mode=$(cat "$E/idp-mode" 2>/dev/null)
+    # the network-only scope only ever applies an exact /32 set: a missing or legacy mode marker is a STOP, never a downgrade
+    [ "${D1_SCOPE:-full}" != net ] || [ "$mode" = cidrs ] || { echo "network-only scope requires the exact IDP_CIDRS mode (idp-mode=${mode:-missing})"; return 1; }
+    if [ "$mode" = cidrs ]; then
+      got=$(idp_dns_set "$f") || { echo "$got"; return 1; }
+      [ "$got" = "$cidr" ] || { echo "pod-resolved IdP set changed since 'net dns' (now $got; approved $cidr): STOP, the policy is never extended"; return 1; }
+    else
+      while read -r k a; do [ "$k" = idp_dns ] || continue; ip4_in_cidr "$a" "$cidr" || { echo "pod-resolved IdP address $a is outside the applied IDP_CIDR $cidr (DNS changed since 'net dns')"; return 1; }; done <"$f"
+    fi
+  fi
+  idp_ip_verdict "$f" "$want" || return 1
   echo pass
 }
 
