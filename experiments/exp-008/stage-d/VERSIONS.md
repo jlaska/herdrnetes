@@ -1,6 +1,7 @@
 # EXP-008 Stage D0 — image and version record (agent-generated; local builds only)
 
-Status: D0 evidence. Nothing here is accepted, pushed, deployed or rolled out (owner D-5: no image rollout authorized).
+Status: D0 evidence. Nothing here is accepted, deployed or rolled out. The three §2a images were **published by the owner on 2026-11-30
+(D-5 authorization, issue #39)** and verified read-only by the agent (§2b). No other image was pushed; no rollout is authorized.
 Labels: [S] verified from source, [O] observed locally in this D0 run, [M] to be measured locally (P2 agent), [D1] D1-only.
 
 ## 1. Pinned inputs
@@ -41,7 +42,7 @@ Reproducibility mechanics: pinned base, apt snapshot, `SOURCE_DATE_EPOCH=1793827
 `b4ecc6afd3aec93c07398fa0d39c71b97083582406a2ec2936c307bf1a8a4bd1` (283 lines, PR #56).
 
 Rebuilt locally on 2026-11-29 with `image/build.sh <variant> r1|r2` (`--no-cache`), using the same pinned inputs as §1. Nothing was
-pushed (D-5 still applies).
+pushed at the time (D-5 was then pending; published 2026-11-30, §2b).
 
 | Variant | Herdr | Manifest digest (OCI, local; r1 = r2) | Image id (r1 = r2) |
 |---|---|---|---|
@@ -52,7 +53,7 @@ pushed (D-5 still applies).
 [O] r1 = r2 for all three. Each image has 13 layers. The `hn-attach` inside each image equals the repo file. Checked inside each
 image with `--network=none`, the herdr and openshell binaries match the §1 sha256 pins and print `herdr 0.9.4` / `0.9.5` /
 `0.9.5` and `openshell 0.1.9`. `tests/image/run.sh` with `REBUILD_CHECK=1`: `PASS 74 / FAIL 0 / SKIP 0`. As in §2, a pushed
-image yields different digests; D1 must pin the digest the owner actually pushes.
+image yields different digests; D1 must pin the digest the owner actually pushes (now recorded in §2b).
 
 Runtime shell check: in H_B, `/bin/sh` is dash 0.5.12-12 and coreutils is 9.7. Running `tests/hn-attach/run.sh` inside H_B with
 `DASH=/usr/bin/dash` gave `PASS 247 / FAIL 2` before the test fix. Both failures were the `sigign` scenario (dash and
@@ -64,6 +65,56 @@ ignore inside `timeout`. Re-run on 2026-11-29 in H_B (image id `e7a844ef…`, un
 Result: `PASS 231 / FAIL 0 / SKIP 0` across dash and `bash --posix`, including `sigign` in both shells. `--fast` leaves out the 18
 pty-signal checks (3 signals × 3 checks × 2 shells), because they need `uv`/python and the image deliberately has neither. They
 ran on the host instead (bash --posix: `PASS 128 / FAIL 0 / SKIP 1`; dash is not installed on the host).
+
+## 2b. Published registry digests (D-5, 2026-11-30; authoritative for D1)
+
+The owner pushed the three §2a images (`podman push --format oci`, owner terminal, d1-preflight.md §2.3) to the existing public
+repository `ghcr.io/jlaska/herdrnetes-herdr` on 2026-11-30 (authorization and owner-reported digests: issue #39). **These registry
+manifest digests are authoritative.** The §2/§2a local manifest digests are not pullable and must not be used in any manifest.
+
+| Variant | Herdr | Tag (label only) | Registry manifest digest (authoritative) | Config digest = local image id |
+|---|---|---|---|---|
+| H_A | 0.9.4 | `exp008d-h094-hn283-r2` | `sha256:10f5f46bc1073dcceb9cc589a7156c4ea28442ca7571ff8b400f161c05ef0e51` | `a9832adeda9095390e8b338ba2514a2ffa2b390842a8aca51e4187476d226b79` |
+| H_B | 0.9.5 | `exp008d-h095-hn283-r2` | `sha256:86a908aac3b7edfceb70b07a3aa39aba2ce932201eca472d176f89d4f69985a6` | `e7a844eff3cfc3dc012b7b4e0e63674de3bb44117642185327c098d8abe01791` |
+| H_B2 (digest-only control) | 0.9.5 | `exp008d-h095-hn283-ctl-r2` | `sha256:6fe2af925e8420c0fcbe25fe5e14e28590c28b6c6b6c92558baf7f2bb9ef66c3` | `7f11b6d1f815ec92db7f0b76c2994483a69caed2ad65f83dfc4a8260e434be1a` |
+
+D1 references (`IMG_HA`, `IMG_HB`, `IMG_HB2`; d1/PROTOCOL.md §2 item 2):
+
+```
+ghcr.io/jlaska/herdrnetes-herdr@sha256:10f5f46bc1073dcceb9cc589a7156c4ea28442ca7571ff8b400f161c05ef0e51   # H_A
+ghcr.io/jlaska/herdrnetes-herdr@sha256:86a908aac3b7edfceb70b07a3aa39aba2ce932201eca472d176f89d4f69985a6   # H_B (baseline)
+ghcr.io/jlaska/herdrnetes-herdr@sha256:6fe2af925e8420c0fcbe25fe5e14e28590c28b6c6b6c92558baf7f2bb9ef66c3   # H_B2
+```
+
+**Agent verification [O], 2026-11-30, anonymous and read-only** (`skopeo` 1.22.3 with `--no-creds` / `--src-no-creds`; no login,
+no credential, no container executed):
+
+- Each tag and each `@sha256:` reference resolves anonymously; `sha256sum` of the raw manifest equals the owner-reported digest
+  for all three. Manifests are OCI (`application/vnd.oci.image.manifest.v1+json`) with 13 `tar+gzip` layers.
+- The config digest of each manifest, and `sha256sum` of the fetched config blob, equal the §2a local image ids.
+- The 13 `rootfs.diff_ids` of each published config equal the local images' layer diff-ids. Blobs were copied with
+  `skopeo copy --src-no-creds docker://…@<digest> dir:<scratch>`; every blob's sha256 equals its manifest digest, and the sha256 of each
+  decompressed layer equals its diff-id.
+- Why the manifest digest changed (expected, d1-preflight.md §2.3 INF): the local manifest references uncompressed
+  `application/vnd.oci.image.layer.v1.tar` layers (local H_B manifest sha256 = `a5450863…` as in §2a); the push gzip-compressed them,
+  so the layer descriptors, and therefore the manifest digest, differ. Config and diff-ids are byte-identical.
+- **H_B vs H_B2:** all 13 compressed layer digests and all 13 diff-ids identical. The configs differ only in the label
+  `io.herdrnetes.exp008d.digest-control` (`none` / `control-b2`) and the matching build-arg text in 5 `history.created_by` entries;
+  the manifests differ only in the config descriptor. Distinct config digest and manifest digest, identical filesystem.
+- **H_A vs H_B:** 11 shared layers; layers 3 (the `herdr` binary) and 13 (manifest layer) differ, as in §2. Labels
+  `io.herdrnetes.herdr.version` 0.9.4 / 0.9.5 / 0.9.5, `io.herdrnetes.openshell.version` 0.1.9 for all three.
+- **Image content, from the published blobs (files extracted with `tar -xzO` and hashed, never executed):**
+  `/usr/local/bin/hn-attach` sha256 `b4ecc6afd3aec93c07398fa0d39c71b97083582406a2ec2936c307bf1a8a4bd1` in all three (mode 0755; present in
+  layers 12 and 13, identical), equal to `image/hn-attach` at `main` `0b6d564`. `/usr/local/bin/herdr` (layer 3) sha256 `493304fb…5b23`
+  (H_A) and `14d9e8bc…929d` (H_B), the §1 pins. `/usr/share/herdrnetes/manifest.txt` records the same herdr, openshell
+  (`2db8e54f…7c69`) and hn-attach hashes. `podman run` of the published images was **not** used; the in-image `--version` output and
+  runtime behaviour remain as observed locally on the identical layers (§2a) and in D1.
+- **Existing tags unchanged:** `exp002-h095-c311`, `exp002-h094-c311`, `exp002-h080-c311` and `exp002-h095-c325` resolve to the digests
+  recorded in `experiments/exp-002/evidence/images/*.digest`. The repository now lists exactly those four plus the three `exp008d-*` tags;
+  no `latest`.
+
+Tags are mutable labels; every consumer pins `name@sha256:`. A re-push to an `exp008d-*` tag would not change these digests, and the D1
+harness never resolves a tag.
 
 ## 3. Image content decisions (Containerfile versus EXP-002)
 

@@ -28,7 +28,14 @@ All of these are owner steps. The harness never creates, reads or deletes a cred
 1. Approval record for D1 on issue #39, and `$HX/owner-approval-d1` (non-empty) for `--live`. `HX` defaults to `~/.cache/hxd`.
 2. Images built and digests recorded (image agent): **H_A** (Herdr 0.9.4), **H_B** (0.9.5, the baseline), **H_B2** (a digest-only rebuild of H_B).
    In-pod tools the harness scripts need, checked in the local `exp008d-herdr:hB-r1` image under `--network=none`: bash, sh, find, grep, sed, awk (mawk), tr, cat, tail, ls, wc, sleep, timeout, date, printenv, stty, ps, pidof and `script` (util-linux) are present. `jq` and `python3` are absent and are **not** used in-pod (jq runs on the workstation only). bash `/dev/tcp` works for the egress probe.
-   Exported as `IMG_HA`, `IMG_HB`, `IMG_HB2` (`name@sha256:<64 hex>`).
+   Exported as `IMG_HA`, `IMG_HB`, `IMG_HB2` (`name@sha256:<64 hex>`). **Published 2026-11-30 (D-5) and verified read-only by the agent; use exactly these
+   registry digests** (VERSIONS.md §2b). Never use a tag or a local manifest digest:
+   ```
+   export IMG_HA=ghcr.io/jlaska/herdrnetes-herdr@sha256:10f5f46bc1073dcceb9cc589a7156c4ea28442ca7571ff8b400f161c05ef0e51   # H_A, Herdr 0.9.4
+   export IMG_HB=ghcr.io/jlaska/herdrnetes-herdr@sha256:86a908aac3b7edfceb70b07a3aa39aba2ce932201eca472d176f89d4f69985a6   # H_B, 0.9.5 (baseline)
+   export IMG_HB2=ghcr.io/jlaska/herdrnetes-herdr@sha256:6fe2af925e8420c0fcbe25fe5e14e28590c28b6c6b6c92558baf7f2bb9ef66c3  # H_B2, digest-only control
+   ```
+   The `d1/lib.sh` defaults are all-zero placeholders, which live mode refuses. `HERDR_IMAGE`/`P3_IMAGE` are derived from `IMG_HB` by the harness.
 3. The run-scoped gateway credential **Secret** in the scratch namespace, referenced by name (`CRED_SECRET`). The manifest does not contain it.
    The owner creates it after `net verify` (the namespace exists from `apply`) and before `herdr` (which checks it by name and never reads it).
    Its `env` file holds `OPENSHELL_OIDC_CLIENT_SECRET`, `OPENSHELL_GATEWAY=<POD_GATEWAY_NAME>` and `OPENSHELL_WORKSPACE=exp008d`, and nothing else
