@@ -1081,7 +1081,7 @@ if [ -z "$(git -C "$X" status --porcelain --untracked-files=no -- . 2>&1)" ]; th
   LS=$SC/lsim; mkdir -p "$LS"; echo u1 >"$LS/ks-uid"; sed -i 's|"oidc_issuer": *"[^"]*"|"oidc_issuer":"https://idp.test.example/o/"|' "$LX/d1-gateway/metadata.json"
   sed -i "s|^KUBECTL_BIN=.*|KUBECTL_BIN=$T/stubs/kubectl|" "$LX/site-d1.env"; SITESHA=$(sha256sum <"$LX/site-d1.env" | cut -c1-64)
   lrec() { mkrec "$LX/owner-approval-d1-net-$NR" rev="$HEADREV" sh="$SITESHA" ws="$1" we="$2"; }
-  lst() { env -i HOME="$LH" PATH="$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" UV_CACHE_DIR="$HOME/.cache/uv" D1_WORKSPACE=exp008d SIM="$LS" SIM_RUN="$NR" SIM_SBX="exp008d-$NR" POLL_S=0.2 "$D/d1/staged1.sh" --live --net-only "$NR" "$@" >"$SC/step.out" 2>&1 </dev/null; echo $?; }
+  lst() { env -i HOME="$LH" PATH="$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" UV_CACHE_DIR="$HOME/.cache/uv" UV_PYTHON_INSTALL_DIR="$HOME/.local/share/uv/python" D1_WORKSPACE=exp008d SIM="$LS" SIM_RUN="$NR" SIM_SBX="exp008d-$NR" POLL_S=0.2 "$D/d1/staged1.sh" --live --net-only "$NR" "$@" >"$SC/step.out" 2>&1 </dev/null; echo $?; }
   rm -rf "$LX/run"; lrec "$(date -u -d '-30 min' +%FT%TZ)" "$(date -u -d '+60 min' +%FT%TZ)"
   r=$(lst pre); chk "live+stub --net-only pre passes" 0 "$r"; r=$(lst apply); chk "live+stub --net-only apply passes (KW gate: record, window, live UID)" 0 "$r"; chk "...no STOP or refusal in apply" "" "$(grep -o -E '(STOP|REFUSED).*' "$SC/step.out" | head -3)"
   has "...--context from the bound site file" "--context c1" "$(cat "$LS/kubectl-calls")"
