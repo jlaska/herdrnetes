@@ -575,7 +575,7 @@ acc "the rendered StatefulSet (CRED_SECRET volume only)" dry-run "cp $base_sts \
 acc "the rendered P3 pod" dry-run "cp $SC/r/p3-pod.yaml \"\$E/rendered/okp.yaml\"; KW apply -f \"\$E/rendered/okp.yaml\""
 # wrapper bypass lint: kubectl is named in exactly one function; client and P3 go through it
 body=$(sed '/^_kargv() {/,/^}/d' "$D/d1/lib.sh" "$D/d1/staged1.sh" | grep -v -E '^\s*#')
-n=$(grep -c 'KUBECTL_BIN' <<<"$body"); chk "KUBECTL_BIN is referenced only in _kargv and the live preconditions (d1_init; --net-only check + readonly freeze)" 3 "$n"
+n=$(grep -c 'KUBECTL_BIN' <<<"$body"); chk "KUBECTL_BIN is referenced only in _kargv and the live preconditions (d1_init; --net-only check, freeze, site-key allowlist)" 4 "$n"
 n=$(grep 'KUBECTL_BIN' <<<"$body" | grep -c -E '^\s*(\[\[ \$\{KUBECTL_BIN:-\} = /\*|readonly CTX KUBECTL_BIN)'); chk "...the two --net-only references are the precondition and the freeze, not invocations" 2 "$n"
 n=$(grep -E '(^|[;&|(`]|\$\()\s*"?(kubectl|\$\{?KUBECTL_BIN)' <<<"$body" | wc -l); chk "no raw kubectl invocation outside _kargv" 0 "$n"
 n=$(grep -E '(^|[;&|(`]|\$\()\s*"?(openshell|\$\{?OPENSHELL_BIN)' <<<"$body" | grep -v 'KUBECTL' | wc -l); chk "no raw openshell invocation outside _exec" 0 "$n"
@@ -1083,7 +1083,7 @@ if [ -z "$(git -C "$X" status --porcelain --untracked-files=no -- . 2>&1)" ]; th
   lrec() { mkrec "$LX/owner-approval-d1-net-$NR" rev="$HEADREV" sh="$SITESHA" ws="$1" we="$2"; }
   lst() { env -i HOME="$LH" PATH="$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" UV_CACHE_DIR="$HOME/.cache/uv" D1_WORKSPACE=exp008d SIM="$LS" SIM_RUN="$NR" SIM_SBX="exp008d-$NR" POLL_S=0.2 "$D/d1/staged1.sh" --live --net-only "$NR" "$@" >"$SC/step.out" 2>&1 </dev/null; echo $?; }
   rm -rf "$LX/run"; lrec "$(date -u -d '-30 min' +%FT%TZ)" "$(date -u -d '+60 min' +%FT%TZ)"
-  r=$(lst pre); chk "live+stub --net-only pre passes" 0 "$r"; r=$(lst apply); chk "live+stub --net-only apply passes (KW gate: record, window, live UID)" 0 "$r"
+  r=$(lst pre); chk "live+stub --net-only pre passes" 0 "$r"; r=$(lst apply); chk "live+stub --net-only apply passes (KW gate: record, window, live UID)" 0 "$r"; chk "...no STOP or refusal in apply" "" "$(grep -o -E '(STOP|REFUSED).*' "$SC/step.out" | head -3)"
   has "...--context from the bound site file" "--context c1" "$(cat "$LS/kubectl-calls")"
   echo u2 >"$LS/ks-uid"; : >"$LS/kubectl-calls"; r=$(lst net dns); chk "live+stub: kube-system UID changed mid-run -> the KW gate refuses the netcheck apply (STOP)" 3 "$r"; hasnt "...netcheck not applied" "netcheck-pod.yaml" "$(cat "$LS/kubectl-calls")"
   echo u1 >"$LS/ks-uid"; lrec "$(date -u -d '-3 hour' +%FT%TZ)" "$(date -u -d '-1 hour' +%FT%TZ)"
