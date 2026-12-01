@@ -3,7 +3,9 @@
 Agent-generated, 2026-11-30. **Not approved; nothing here authorizes publication or D1.** Tracking: issue #39. Companion to
 [d1-setup.md](d1-setup.md) §6 (security closeout) and [kata-compat.md](kata-compat.md) (runtime gate).
 
-No image was pushed, no registry login occurred, no pod, Secret, policy or sandbox was created, and no credential was read.
+The agent pushed no image and performed no registry login. **D-5 update (2026-11-30):** the owner published the three images
+from the owner terminal (issue #39), and the agent verified them anonymously and read-only (§2.4a). The authoritative registry digests
+are in [VERSIONS.md §2b](../VERSIONS.md). No pod, Secret, policy or sandbox was created, and no credential was read.
 Labels: **OBS** = observed by the agent (local or read-only cluster); **SRC** = OpenShell v0.1.9 source; **INF** = inference.
 Hostnames, addresses and the kube-system UID are written as placeholders.
 
@@ -11,7 +13,7 @@ Hostnames, addresses and the kube-system UID are written as placeholders.
 
 | Area | Status |
 |---|---|
-| D-5 images (local) | **Ready to publish, pending owner authorization** (§2) |
+| D-5 images | **Published by the owner 2026-11-30; registry digests, config, layers and `hn-attach` content VERIFIED** (§2.4a, VERSIONS.md §2b). Cluster no-impact check pending (§2.5) |
 | P2 local round trip with the D1 `hn-attach` | **PASS 67/0/0** after a narrow harness fix (§2.6a) |
 | Gateway metadata + CA delivery to the Herdr pod | **RESOLVED offline (follow-up PR, §3.1a)**; owner inputs pending (§8) |
 | Cluster identity, scratch namespace, gateway Service | PASS (§3.2) |
@@ -21,7 +23,10 @@ Hostnames, addresses and the kube-system UID are written as placeholders.
 | Cleanup | PASS (design) (§6) |
 | Kata | Not BLOCKED; early-stop gate implemented in `create` (§3.4); PENDING D1 items (kata-compat.md §5) |
 
-## 2. D-5 image publication package (for owner approval; not executed)
+## 2. D-5 image publication package (authorized and executed by the owner 2026-11-30; verified §2.4a)
+
+§2.1-§2.3 are kept as the pre-publication record. For D1, use only the registry digests in §2.4a / VERSIONS.md §2b. The local
+manifest digests below are not pullable.
 
 ### 2.1 Destination and tags
 
@@ -84,10 +89,34 @@ skopeo inspect --no-creds --raw docker://$R:exp002-h095-c311 | sha256sum        
 
 H_A versus H_B: 11 shared layers; layers 3 and 13 differ.
 
+### 2.4a Registry-side verification results (OBS, 2026-11-30; anonymous, read-only)
+
+The owner pushed the images on 2026-11-30 and reported the `--digestfile` values on issue #39. The agent then checked them with
+`skopeo` 1.22.3 using `--no-creds`/`--src-no-creds`, with no login and no credential. Details are in VERSIONS.md §2b.
+
+| Check | H_A `exp008d-h094-hn283-r2` | H_B `exp008d-h095-hn283-r2` | H_B2 `exp008d-h095-hn283-ctl-r2` |
+|---|---|---|---|
+| Raw manifest sha256 (tag and `@digest`) = owner-reported | **PASS** `sha256:10f5f46b…0e51` | **PASS** `sha256:86a908aa…85a6` | **PASS** `sha256:6fe2af92…66c3` |
+| Config digest = local image id | **PASS** `a9832ade…6b79` | **PASS** `e7a844ef…1791` | **PASS** `7f11b6d1…be1a` |
+| 13 diff-ids = local; blob and decompressed-layer hashes | **PASS** | **PASS** | **PASS** |
+| `hn-attach` sha256 `b4ecc6af…4bd1` (extracted from the published layer, not executed) | **PASS** | **PASS** | **PASS** |
+| `herdr` binary sha256 (layer 3) | **PASS** `493304fb…` (0.9.4) | **PASS** `14d9e8bc…` (0.9.5) | = H_B (identical layers) |
+
+- **H_B / H_B2:** 13 identical compressed layer digests and 13 identical diff-ids. They differ only in the `digest-control` label
+  (and its build-arg text in the history), giving distinct config and manifest digests: **PASS**.
+- **H_A / H_B:** 11 shared layers; layers 3 and 13 differ: **PASS**.
+- **EXP-002 tags:** all four resolve to the digests recorded in `experiments/exp-002/evidence/images/*.digest`: **UNCHANGED**.
+- **Why the registry digest differs from the local manifest digest:** the local manifests reference uncompressed `tar` layers. The push
+  gzip-compressed them. Config and diff-ids are identical, so this is the expected INF from §2.3, not a discrepancy.
+- **Not verified here:** `podman run` of the published images was not used. Image content was verified by hashing files extracted from
+  the published blobs, and in-image execution remains as observed locally on the identical layers (§2.2) and in D1. The §2.5 cluster
+  no-impact check was not run (no cluster access in this checkpoint).
+
 ### 2.5 Recording and D1 references
 
-After the push: add VERSIONS.md §2b (registry digests, push date, verification output); set `IMG_HA`, `IMG_HB`, `IMG_HB2` in the D1
-environment (`d1/PROTOCOL.md` §2 item 2; the `d1/lib.sh` defaults are all-zero placeholders that live mode refuses);
+**Done (this PR):** VERSIONS.md §2b records the registry digests, the push date and the verification output. `d1/PROTOCOL.md` §2 item 2
+now gives the exact `IMG_HA`, `IMG_HB`, `IMG_HB2` values. The owner sets them in the D1 environment or `$HX/site-d1.env`. The
+`d1/lib.sh` defaults stay as all-zero placeholders that live mode refuses, so an unset variable cannot fall through to any image;
 `HERDR_IMAGE`/`P3_IMAGE` follow from them via `k8s/render.sh`. `k8s/sandbox-counter.env` (`COUNTER_IMG`, herdrnetes-exec) is
 unrelated and unchanged. No-impact check: no cluster workload references an `exp008d-*` tag
 (`kubectl get pods -A -o jsonpath='{..image}' | tr ' ' '\n' | grep -c exp008d` → 0), and existing workloads pin `exp002` digests.
@@ -313,7 +342,9 @@ disables residual session tokens for new streams. Mid-stream expiry is a D1 obse
 ## 7. Outstanding before D1 can be requested
 
 1. ~~Fix §3.1~~ and add the Kata early-stop gate: done offline in the follow-up PR (§3.1a, §3.4); needs owner review and squash merge.
-2. **Authorize D-5** and push (§2.3); the agent then verifies (§2.4) and records the digests (§2.5).
+2. ~~**Authorize D-5** and push (§2.3); the agent then verifies (§2.4) and records the digests (§2.5).~~ Done 2026-11-30: published
+   by the owner, verified (§2.4a), and recorded (VERSIONS.md §2b) in a documentation PR that awaits owner merge. The §2.5 cluster
+   no-impact check (read-only `kubectl get pods -A`) is still open and can run at the start of the network preflight.
 3. **Renew the app password** if D1 falls after about 2026-12-02 (§4).
 4. **Approve the bounded network preflight** (§3.3) and supply `IDP_CIDR`.
 5. Prepare `$HX/site-d1.env` (including `PIN_KUBE_SYSTEM_UID`, `POD_GATEWAY_NAME`, `OIDC_EXPECT_ISSUER/CLIENT_ID/AUDIENCE`), the
