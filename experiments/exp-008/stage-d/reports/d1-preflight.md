@@ -289,8 +289,10 @@ permitting `herdr` and `create`. `staged1.sh --live --net-only <RUN> <step>` is 
   - The window is UTC, half-open, and at most 4 h long.
   - The applies need the window. `cleanup`, `report` and the cleanup deletes do not, so cleanup stays possible after the window or a STOP.
 - **Guards that apply under this scope:**
-  - Before `site-d1.env` is read, the scope, mode, step, run names and guard functions are frozen. The file is read once, and the bound
-    bytes are the ones sourced. A file that sets `IDP_CIDR` is refused.
+  - `site-d1.env` is **parsed, never sourced**. Only allowlisted `KEY=value` lines are accepted: no quotes, spaces or shell syntax,
+    no duplicate keys, and comment lines are allowed. The file is read once, and those bytes are the ones the record's sha256 binds.
+    Under live, every parameter must come from the file, and the same names in the environment are ignored. `IDP_CIDR`, `GW_CFG_SRC`
+    and any other key are refused. (Full-D1 `--live` still sources the file as before. That is unchanged by design and noted for review.)
   - Before every live mutation, the record, the checkout, the site hash and the live kube-system UID are checked again.
   - Only these `kubectl` forms are allowed: apply of the namespace, networkpolicy, gateway-config, networkpolicy-idp and netcheck-pod
     manifests (kinds Namespace, NetworkPolicy, ConfigMap, and a Pod named `netcheck` only), `delete pod netcheck`, and deletion of the
