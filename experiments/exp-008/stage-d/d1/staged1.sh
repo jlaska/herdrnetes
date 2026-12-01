@@ -83,7 +83,7 @@ if [ "$D1_SCOPE" = net ]; then
   # live: every site parameter must come from the hash-bound file, never from the environment (D1_WORKSPACE was validated already)
   if [ "$D1_MODE" = live ]; then for _k in $SITE_KEYS GW_CFG_SRC; do [ "$_k" = D1_WORKSPACE ] || unset "$_k"; done; fi
   SITE_BUF= SITE_SHA= _seen=" "
-  _re='^([A-Z][A-Z0-9_]*)=([^][:space:]#"'"'"'`$\\;&|<>(){}*?[]*)([[:space:]]+#.*)?$'
+  _re='^([A-Z][A-Z0-9_]*)=([A-Za-z0-9._:/@,+=~%!-]*)([[:space:]]+#.*)?$'   # values: explicit safe ASCII only
   if [ -e "$HX/site-d1.env" ]; then
     [ ! -L "$HX/site-d1.env" ] && [ -f "$HX/site-d1.env" ] || { echo "refusing: $HX/site-d1.env is not a regular file" >&2; exit 2; }
     SITE_BUF=$(cat -- "$HX/site-d1.env" && echo x) || { echo "refusing: $HX/site-d1.env is unreadable" >&2; exit 2; }; SITE_BUF=${SITE_BUF%x}

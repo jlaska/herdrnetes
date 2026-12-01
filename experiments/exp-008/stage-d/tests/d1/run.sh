@@ -992,7 +992,8 @@ o=$(L stub-exec "mkdir -p \"\$E/rendered\"; printf '$sts' >\$E/rendered/x.yaml; 
 
 echo "-- site-d1.env under --net-only is PARSED (allowlisted KEY=value), never sourced: no code, no scope/step/guard changes"
 for c in "D1_SCOPE=full" "D1_MODE=live" "STEP=herdr" "RUN=0101-0101" "E=/nonexistent" "KW() { echo PWNED; }" "date() { echo 0; }" "CTX=\$(touch \$SIM/PWNED)" 'CTX="c1"' "CTX=a;touch x" "export CTX=c1" \
-         "IDP_CIDR=203.0.113.0/24" "IDP_CIDR_PRIVATE_OK=1" "GW_CFG_SRC=/tmp" "LEASE_LIB=/dev/null" "PATH=/tmp" "CTX=c1 # ok\nCTX=c2"; do
+         "IDP_CIDR=203.0.113.0/24" "IDP_CIDR_PRIVATE_OK=1" "GW_CFG_SRC=/tmp" "LEASE_LIB=/dev/null" "PATH=/tmp" "CTX=c1 # ok\nCTX=c2" \
+         "CTX=a\x1b[31m" "CTX=a\x01" "CTX=a\xc2\xa0b" "CTX=a\tb" "CTX=a#b"; do
   newsim; printf '%b\n' "$c" >"$HXD/site-d1.env"; r=$(nrun stub-exec "$NR" pre); chk "site line refused: $(head -c 40 <<<"$c" | tr '\n' ' ')" 2 "$r"
   [ ! -e "$SIM/kubectl-calls" ] && [ ! -e "$SIM/PWNED" ] && ok "...nothing executed" || bad "...something ran for: $c"
 done
