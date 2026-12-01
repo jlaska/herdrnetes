@@ -66,15 +66,22 @@ refuse() { # refuse <why>: record a refused wrapper call. ANY refusal is later a
   log "REFUSED $*"; echo "$(now) $*" >>"$E/refused.log"; return 97
 }
 
-# The full-D1 approval (unchanged semantics; also re-checked before every live non-read call in _exec).
+# The full-D1 approval (unchanged semantics: checked by d1_init).
 d1_full_approval_ok() { [ -s "$HX/owner-approval-d1" ] && grep -q -x 'D1-approved-by-owner' "$HX/owner-approval-d1" && grep -q -F -e "$RUN" "$HX/owner-approval-d1"; }
 
 # ---------------------------------------------------------------- network-preflight-only authorization (--live --net-only)
-# Owner-created record $HX/owner-approval-d1-net-<RUN> (HX fixed to ~/.cache/hxd), exactly these 8 lines in this order, no others:
+# Owner-created record $HX/owner-approval-d1-net-<RUN> (HX = $HOME/.cache/hxd; HX_D1 refused), exactly these 8 lines, one per line, in
+# this order, nothing else:
 #   EXP008D-D1-NETWORK-PREFLIGHT-APPROVED-BY-OWNER/1
-#   run=<RUN>                         revision=<40-hex git commit of this checkout>     context=<kube context name>
-#   kube_system_uid=<= PIN_KUBE_SYSTEM_UID, and = the live value>                     site_env_sha256=<sha256 of $HX/site-d1.env>
-#   window_start=<YYYY-MM-DDTHH:MM:SSZ>   window_end=<YYYY-MM-DDTHH:MM:SSZ>             (UTC, at most NETPF_MAX_WINDOW_S long)
+#   run=<RUN>
+#   revision=<40-hex git commit of this checkout>
+#   context=<kube context name>
+#   kube_system_uid=<= PIN_KUBE_SYSTEM_UID, and = the live value>
+#   site_env_sha256=<sha256 of $HX/site-d1.env>
+#   window_start=<YYYY-MM-DDTHH:MM:SSZ>
+#   window_end=<YYYY-MM-DDTHH:MM:SSZ>          (UTC, half-open, at most NETPF_MAX_WINDOW_S long)
+# Same-UID limit: the agent shares the owner's UID (and could change HOME or write files); this guards against misuse of the harness and
+# accidents, not against a hostile process of the same user. The owner creates the record; the agent never does (AGENTS.md).
 # It permits ONLY pre, apply, net dns, idp, net verify, cleanup, report, and only the kubectl forms KW lists for this scope.
 NETPF_HDR='EXP008D-D1-NETWORK-PREFLIGHT-APPROVED-BY-OWNER/1'
 NETPF_MAX_WINDOW_S=14400
@@ -91,8 +98,10 @@ netonly_record_check() {
   [ "$(stat -c %u "$f")" = "$(id -u)" ] || { echo record:owner; return 1; }
   [ $((8#$(stat -c %a "$f") & 8#022)) = 0 ] || { echo record:group-or-world-writable; return 1; }
   [ -s "$f" ] && [ "$(stat -c %s "$f")" -le 1024 ] || { echo record:size; return 1; }
-  ! LC_ALL=C grep -q '[^ -~]' "$f" && [ -z "$(tail -c1 "$f")" ] || { echo record:characters; return 1; }
-  local lines=(); mapfile -t lines <"$f"
+  local buf; buf=$(cat -- "$f" && echo x) || { echo record:unreadable; return 1; }; buf=${buf%x}   # read ONCE; validate this copy
+  ! LC_ALL=C grep -q '[^ -~]' <<<"${buf%$'\n'}" && [ "${buf: -1}" = $'\n' ] || { echo record:characters; return 1; }
+  [ "${#buf}" -le 1024 ] || { echo record:size; return 1; }
+  local lines=(); mapfile -t lines <<<"${buf%$'\n'}"
   [ "${#lines[@]}" = 8 ] || { echo record:line-count; return 1; }
   [ "${lines[0]}" = "$NETPF_HDR" ] || { echo record:header; return 1; }
   for i in 0 1 2 3 4 5 6; do
@@ -110,10 +119,11 @@ netonly_record_check() {
 # src_rev: HEAD of this checkout, refused when tracked files under experiments/exp-008 differ from HEAD or an untracked file sits in
 # the harness code (d1/, k8s/; caches excluded). Prints the 40-hex revision or a reason code.
 src_rev() {
-  local g=/usr/bin/git r u
-  r=$("$g" -C "$X008" rev-parse HEAD 2>/dev/null) && [[ $r =~ ^[0-9a-f]{40}$ ]] || { echo src:no-revision; return 1; }
-  [ -z "$("$g" -C "$X008" status --porcelain --untracked-files=no -- . 2>&1)" ] || { echo src:tracked-changes; return 1; }
-  u=$("$g" -C "$X008" ls-files --others --exclude-standard -- stage-d/d1 stage-d/k8s 2>&1 | grep -v -e '/__pycache__/' -e '^__pycache__/')
+  local r u g=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CEILING_DIRECTORIES /usr/bin/git -C "$X008")
+  r=$("${g[@]}" rev-parse HEAD 2>/dev/null) && [[ $r =~ ^[0-9a-f]{40}$ ]] || { echo src:no-revision; return 1; }
+  [ -z "$("${g[@]}" status --porcelain --untracked-files=no -- . 2>&1)" ] || { echo src:tracked-changes; return 1; }
+  [ -z "$("${g[@]}" ls-files -v -- . 2>&1 | grep -E '^[a-zS]')" ] || { echo src:assume-unchanged-or-skip-worktree; return 1; }
+  u=$( { "${g[@]}" ls-files --others --exclude-standard -- stage-d/d1 stage-d/k8s; "${g[@]}" ls-files --others --ignored --exclude-standard -- stage-d/d1 stage-d/k8s; } 2>&1 | grep -v -e '/__pycache__/' -e '^__pycache__/')
   [ -z "$u" ] || { echo src:untracked-harness-file; return 1; }
   echo "$r"
 }
@@ -146,6 +156,7 @@ d1_init() { # d1_init <RUN>: derive names; create the evidence tree. HX_D1 overr
   : "${D1_MODE:=dry-run}"
   # Authorization scope (staged1.sh sets it from --net-only, read-only): full = the D1 approval; net = the network preflight only.
   case ${D1_SCOPE:-full} in full | net) ;; *) echo "bad scope ${D1_SCOPE}" >&2; return 2 ;; esac
+  D1_INIT_SCOPE=${D1_SCOPE:-full}
   case $D1_MODE in
   dry-run) [ "${KUBECONFIG:-}" = /dev/null ] || { echo "refusing: KUBECONFIG must be /dev/null in dry-run" >&2; return 2; } ;;
   stub-exec) [ "${D1_TESTING:-}" = 1 ] && [ "${KUBECONFIG:-}" = /dev/null ] || { echo "stub-exec is tests only (D1_TESTING=1, KUBECONFIG=/dev/null)" >&2; return 2; } ;;
@@ -153,7 +164,7 @@ d1_init() { # d1_init <RUN>: derive names; create the evidence tree. HX_D1 overr
     if [ "${D1_SCOPE:-full}" = net ]; then
       # Network preflight only. NO fallback to owner-approval-d1 (and plain --live never reads the network record). The record is
       # bound to RUN, revision, context, kube-system UID, the site file and a UTC window; netonly_authorize (staged1.sh) checks it once
-      # site-d1.env has been read, and KW re-checks it before every mutation. HX is fixed: the record location is not overridable.
+      # site-d1.env has been read, and KW re-checks it before every mutation. HX_D1 cannot move the record (HOME can: same-UID limit).
       [ -z "${HX_D1:-}" ] || { echo "refusing: HX_D1 is not accepted with --live --net-only" >&2; return 2; }
     else
       d1_full_approval_ok || { echo "live mode requires $HX/owner-approval-d1 containing the line D1-approved-by-owner and this RUN id ($RUN)" >&2; return 2; }
@@ -208,7 +219,7 @@ _exec() { # _exec <kind> <bin-key> args...: record, then run only outside dry-ru
       local nwhy
       [ "$kind" = KW ] || { refuse "$kind $* (network-preflight-only authorization: only the KW forms of this scope)"; return 97; }
       nwhy=$(netonly_gate 0) || { refuse "$kind $* (network-preflight authorization: $nwhy)"; return 97; }   # the window is KW's check
-    else d1_full_approval_ok || { refuse "$kind $* (D1 approval record no longer valid)"; return 97; }; fi
+    elif [ "${D1_INIT_SCOPE:-full}" != full ]; then refuse "$kind $* (initialised under --net-only; the full D1 approval was never checked)"; return 97; fi
   fi
   tx "$kind $*"
   [ "$D1_MODE" = dry-run ] && return 0
@@ -480,6 +491,7 @@ KXW() { # KXW <script-id>: read-only fixed script in THIS run's workload pod (ou
 
 # KH: the Herdr CLI inside the Herdr pod. Allowlisted subcommands, validated operands, every send is ledgered.
 KH() {
+  _net_forbid "KH $*" || return 97
   local a=("$@") id
   id=${a[2]:-}
   case "${a[0]:-} ${a[1]:-}" in

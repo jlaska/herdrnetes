@@ -73,20 +73,31 @@ export STEP
 
 # ---- parameters (no internal names in the repository: the owner supplies them in $HX/site-d1.env)
 if [ "$D1_SCOPE" = net ]; then
-  # --net-only: the site file cannot move the run, change the step, or replace a guard: freeze them first. It is read ONCE; the
-  # bytes that are sourced are the bytes whose sha256 the owner's record binds. It must not carry IDP_CIDR (measured pod-side only).
+  # --net-only: freeze run names, step and guards; the site file is read ONCE and PARSED (never sourced); its bytes are the ones whose
+  # sha256 the owner's record binds. It may set only the allowlisted parameters (never IDP_CIDR: measured pod-side only).
   readonly RUN NS SBX E R L HX WS GW_NS GWNAME D1_STEP0="$STEP" D1_ARG0="$ARG" D1_IDP0="${IDP_CIDR-}" D1_IDP0_SET="${IDP_CIDR+1}"
   readonly -f K KW O _exec _kargv _flagbad _apply_scope_ok KXH KXP KXW KP3 client_start refuse stop fail once tx log _net_forbid \
     netonly_gate netonly_record_check src_rev _utc_epoch d1_full_approval_ok sbx_discover inventory residue_inventory cleanup_all endpoint_ok
-  SITE_BUF= SITE_SHA=
+  # NOT sourced: strict KEY=value lines, allowlisted keys, no shell metacharacters (a sourced file could redefine any guard or command).
+  SITE_KEYS=" CTX KUBECTL_BIN OPENSHELL_BIN PIN_KUBE_SYSTEM_UID D1_WORKSPACE IMG_HA IMG_HB IMG_HB2 GATEWAY_NS GATEWAY_SVC_DNS GATEWAY_POD_LABEL_KEY GATEWAY_POD_LABEL_VALUE POD_GATEWAY_NAME OIDC_EXPECT_ISSUER OIDC_EXPECT_CLIENT_ID OIDC_EXPECT_AUDIENCE CRED_SECRET PROBE_HOST LIVE_HERDR_NS STORAGE_CLASS "
+  # live: every site parameter must come from the hash-bound file, never from the environment (D1_WORKSPACE was validated already)
+  if [ "$D1_MODE" = live ]; then for _k in $SITE_KEYS GW_CFG_SRC; do [ "$_k" = D1_WORKSPACE ] || unset "$_k"; done; fi
+  SITE_BUF= SITE_SHA= _seen=" "
+  _re='^([A-Z][A-Z0-9_]*)=([^][:space:]#"'"'"'`$\\;&|<>(){}*?[]*)([[:space:]]+#.*)?$'
   if [ -e "$HX/site-d1.env" ]; then
     [ ! -L "$HX/site-d1.env" ] && [ -f "$HX/site-d1.env" ] || { echo "refusing: $HX/site-d1.env is not a regular file" >&2; exit 2; }
-    SITE_BUF=$(cat "$HX/site-d1.env"; echo x); SITE_BUF=${SITE_BUF%x}
+    SITE_BUF=$(cat -- "$HX/site-d1.env" && echo x) || { echo "refusing: $HX/site-d1.env is unreadable" >&2; exit 2; }; SITE_BUF=${SITE_BUF%x}
     SITE_SHA=$(printf '%s' "$SITE_BUF" | sha256sum | cut -c1-64)
-    ! grep -q 'IDP_CIDR' <<<"$SITE_BUF" || { echo "refusing: site-d1.env must not set IDP_CIDR (it is measured by 'net dns' and passed to 'idp' only)" >&2; exit 2; }
-    # shellcheck source=/dev/null
-    . /dev/stdin <<<"$SITE_BUF"
+    while IFS= read -r _l; do
+      [[ $_l =~ ^[[:space:]]*(#.*)?$ ]] && continue
+      [[ $_l =~ $_re ]] || { echo "refusing: site-d1.env line is not KEY=value (no quotes, spaces or shell syntax): ${_l%%=*}" >&2; exit 2; }
+      _k=${BASH_REMATCH[1]} _v=${BASH_REMATCH[2]}
+      case $SITE_KEYS in *" $_k "*) ;; *) echo "refusing: site-d1.env key '$_k' is not allowed under --net-only (IDP_CIDR is measured, never stored)" >&2; exit 2 ;; esac
+      case $_seen in *" $_k "*) echo "refusing: site-d1.env key '$_k' appears twice" >&2; exit 2 ;; esac
+      _seen="$_seen$_k "; printf -v "$_k" '%s' "$_v" || { echo "refusing: site-d1.env cannot set '$_k'" >&2; exit 2; }
+    done <<<"${SITE_BUF%$'\n'}"
   fi
+  if [ "$D1_MODE" = live ]; then for _k in $SITE_KEYS; do [ "$_k" = OPENSHELL_BIN ] || [ -n "${!_k:-}" ] || { echo "live --net-only: $_k must be set in $HX/site-d1.env" >&2; exit 2; }; done; fi
   STEP=$D1_STEP0 ARG=$D1_ARG0
   if [ -n "$D1_IDP0_SET" ]; then IDP_CIDR=$D1_IDP0; else unset IDP_CIDR; fi
   readonly SITE_SHA

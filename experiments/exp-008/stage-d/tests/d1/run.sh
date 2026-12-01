@@ -990,16 +990,16 @@ newsim; o=$(wr "printf '${pod//NAME/herdr}' >\$E/rendered/netcheck-pod.yaml; KW 
 newsim; o=$(wr "printf '${pod//NAME/netcheck}' >\$E/rendered/netcheck-pod.yaml; KW apply -f \$E/rendered/netcheck-pod.yaml"); has "the netcheck Pod itself is accepted (positive control)" "rc=0" "$o"
 o=$(L stub-exec "mkdir -p \"\$E/rendered\"; printf '$sts' >\$E/rendered/x.yaml; KW apply -f \$E/rendered/x.yaml; echo rc=\$?" 2>&1); has "full scope still accepts a run-namespace StatefulSet (full-D1 semantics unchanged)" "rc=0" "$o"
 
-echo "-- site-d1.env cannot change scope, mode, step, run, guards or IDP_CIDR under --net-only"
-newsim; printf 'D1_SCOPE=full\nD1_MODE=live\nSTEP=herdr\nARG=x\nRUN=0101-0101\nE=/nonexistent\nNS=herdrnetes-exp\nKW() { echo PWNED; }\nO() { echo PWNED; }\n_exec() { echo PWNED; }\n' >"$HXD/site-d1.env"
-r=$(nrun stub-exec "$NR" pre); chk "hostile site file: pre still runs as pre (exit 0)" 0 "$r"; hasnt "...no redefined guard ran" "PWNED" "$(cat "$SC/step.out")"
-r=$(nrun stub-exec "$NR" apply); chk "hostile site file: apply runs through the real KW" 0 "$r"; hasnt "...no PWNED" "PWNED" "$(cat "$SC/step.out")"
-has "...the namespace manifest was applied" "namespace.yaml" "$(cat "$SIM/kubectl-calls")"
-hasnt "...never the live namespace" "herdrnetes-exp " "$(cat "$SIM/kubectl-calls")"
-has "...evidence still in this RUN's tree" "MUTATE kubectl apply" "$(cat "$HXD/run/$NR/e/timeline.log")"
-hasnt "...no StatefulSet applied" "herdr-statefulset" "$(cat "$SIM/kubectl-calls")"
-newsim; echo 'IDP_CIDR=203.0.113.0/24' >"$HXD/site-d1.env"; r=$(nrun stub-exec "$NR" pre); chk "a site file that sets IDP_CIDR is refused under --net-only" 2 "$r"
+echo "-- site-d1.env under --net-only is PARSED (allowlisted KEY=value), never sourced: no code, no scope/step/guard changes"
+for c in "D1_SCOPE=full" "D1_MODE=live" "STEP=herdr" "RUN=0101-0101" "E=/nonexistent" "KW() { echo PWNED; }" "date() { echo 0; }" "CTX=\$(touch \$SIM/PWNED)" 'CTX="c1"' "CTX=a;touch x" "export CTX=c1" \
+         "IDP_CIDR=203.0.113.0/24" "IDP_CIDR_PRIVATE_OK=1" "GW_CFG_SRC=/tmp" "LEASE_LIB=/dev/null" "PATH=/tmp" "CTX=c1 # ok\nCTX=c2"; do
+  newsim; printf '%b\n' "$c" >"$HXD/site-d1.env"; r=$(nrun stub-exec "$NR" pre); chk "site line refused: $(head -c 40 <<<"$c" | tr '\n' ' ')" 2 "$r"
+  [ ! -e "$SIM/kubectl-calls" ] && [ ! -e "$SIM/PWNED" ] && ok "...nothing executed" || bad "...something ran for: $c"
+done
+newsim; printf '# IDP_CIDR is measured pod-side; never set here\n\n   # indented comment\nPROBE_HOST=probe-site.invalid   # trailing comment\n' >"$HXD/site-d1.env"; r=$(nrun stub-exec "$NR" pre); chk "comments, blank lines and an allowlisted key are accepted" 0 "$r"
+has "...the parsed value is used (netcheck renders the site PROBE_HOST)" "probe-site.invalid" "$(cat "$HXD/run/$NR/e/rendered/netcheck-pod.yaml")"
 newsim; ln -s /dev/null "$HXD/site-d1.env"; r=$(nrun stub-exec "$NR" pre); chk "a symlinked site file is refused under --net-only" 2 "$r"
+newsim; printf 'KW() { echo PWNED; }\n' >"$HXD/site-d1.env"; r=$(EI stub-exec "$D/d1/staged1.sh" --stub-exec "$NR" pre >"$SC/step.out" 2>&1; echo $?); chk "full scope (unchanged): the site file is still sourced as before" 0 "$r"
 
 echo "-- the approval record (pure check: no cluster, no git, fabricated inputs)"
 RV=$(printf '1%.0s' {1..40}); SH=$(printf '2%.0s' {1..64}); WS0=2026-12-01T14:00:00Z; WE0=2026-12-01T16:00:00Z; NOW=$(date -u -d 2026-12-01T15:00:00Z +%s)
@@ -1052,7 +1052,7 @@ echo c >>"$GR/stage-d/d1/f"; chk "src_rev refuses a modified tracked file" src:t
 
 echo "-- live --net-only refusals (no cluster: they all stop before any kubectl call)"
 LH=$SC/lhome; LX=$LH/.cache/hxd; mkdir -p "$LX/d1-gateway"; cp "$GWFX2/in/metadata.json" "$GWFX2/in/ca.crt" "$GWFX2/in/server.crt" "$LX/d1-gateway/"
-printf 'CTX=c1\nPIN_KUBE_SYSTEM_UID=u1\nGATEWAY_SVC_DNS=gw.gwns.svc.cluster.local\nGATEWAY_NS=gwns\nGATEWAY_POD_LABEL_KEY=k\nGATEWAY_POD_LABEL_VALUE=v\nCRED_SECRET=c1\nPROBE_HOST=probe.invalid\nLIVE_HERDR_NS=livens\nSTORAGE_CLASS=sc1\nPOD_GATEWAY_NAME=gwx\nOIDC_EXPECT_ISSUER=https://idp.example.invalid/application/o/openshell/\nOIDC_EXPECT_CLIENT_ID=openshell-cli\nOIDC_EXPECT_AUDIENCE=openshell\nIMG_HA=ghcr.io/x/ha@sha256:%s\nIMG_HB=ghcr.io/x/hb@sha256:%s\nIMG_HB2=ghcr.io/x/hc@sha256:%s\n' "$(printf 'a%.0s' {1..64})" "$(printf 'b%.0s' {1..64})" "$(printf 'c%.0s' {1..64})" >"$LX/site-d1.env"
+printf 'CTX=c1\nPIN_KUBE_SYSTEM_UID=u1\nGATEWAY_SVC_DNS=gw.gwns.svc.cluster.local\nGATEWAY_NS=gwns\nGATEWAY_POD_LABEL_KEY=k\nGATEWAY_POD_LABEL_VALUE=v\nCRED_SECRET=c1\nPROBE_HOST=probe.invalid\nLIVE_HERDR_NS=livens\nSTORAGE_CLASS=sc1\nPOD_GATEWAY_NAME=gwx\nOIDC_EXPECT_ISSUER=https://idp.example.invalid/application/o/openshell/\nOIDC_EXPECT_CLIENT_ID=openshell-cli\nOIDC_EXPECT_AUDIENCE=openshell\nKUBECTL_BIN=/bin/true\nIMG_HA=ghcr.io/x/ha@sha256:%s\nIMG_HB=ghcr.io/x/hb@sha256:%s\nIMG_HB2=ghcr.io/x/hc@sha256:%s\n' "$(printf 'a%.0s' {1..64})" "$(printf 'b%.0s' {1..64})" "$(printf 'c%.0s' {1..64})" >"$LX/site-d1.env"
 # the fixture issuer is a placeholder (.invalid), which live refuses: use a test issuer that the fixture metadata does not carry only where the record is the subject
 sed -i 's|^OIDC_EXPECT_ISSUER=.*|OIDC_EXPECT_ISSUER=https://idp.test.example/o/|' "$LX/site-d1.env"
 lvn() { env -i HOME="$LH" PATH="$UVBIN:/usr/bin:/bin" D1_WORKSPACE=exp008d KUBECTL_BIN=/bin/true "$@" 2>&1; }
@@ -1067,12 +1067,29 @@ o=$(lvn "$D/d1/staged1.sh" --live "$NR" pre); r=$?; chk "plain --live never acce
 for s in herdr create ctl t1 t8 all; do o=$(lvn "$D/d1/staged1.sh" --live --net-only "$NR" "$s"); chk "live --net-only $s refused even with a valid record" 2 "$?"; done
 o=$(lvn HX_D1="$SC/elsewhere" "$D/d1/staged1.sh" --live --net-only "$NR" pre); chk "live --net-only refuses HX_D1 (record location is fixed)" 2 "$?"
 o=$(lvn LEASE_LIB=/dev/null "$D/d1/staged1.sh" --live --net-only "$NR" pre); chk "live --net-only refuses LEASE_LIB from the environment" 2 "$?"
-o=$(lvn KUBECTL_BIN=kubectl "$D/d1/staged1.sh" --live --net-only "$NR" pre); chk "live --net-only needs an absolute KUBECTL_BIN" 2 "$?"
+o=$(lvn KUBECTL_BIN=/usr/bin/false CTX=other "$D/d1/staged1.sh" --live --net-only "$NR" herdr); chk "live --net-only: refused step regardless of environment" 2 "$?"
+cp "$LX/site-d1.env" "$SC/site.bak"; sed -i 's|^KUBECTL_BIN=.*|KUBECTL_BIN=kubectl|' "$LX/site-d1.env"; o=$(lvn "$D/d1/staged1.sh" --live --net-only "$NR" pre); chk "live --net-only needs an absolute KUBECTL_BIN" 2 "$?"; has "...reason" "absolute" "$o"
+sed -i '/^PROBE_HOST=/d' "$LX/site-d1.env"; o=$(lvn PROBE_HOST=env.invalid "$D/d1/staged1.sh" --live --net-only "$NR" pre); chk "live --net-only ignores site parameters from the environment (PROBE_HOST missing from the file)" 2 "$?"; has "...reason" "PROBE_HOST must be set in" "$o"; cp "$SC/site.bak" "$LX/site-d1.env"
 if [ -z "$(git -C "$X" status --porcelain --untracked-files=no -- . 2>&1)" ]; then
   o=$(lvn "$D/d1/staged1.sh" --live --net-only "$NR" pre); r=$?; chk "valid record: authorization passes; pre then STOPs at the kube-system pin (exit 3, /bin/true kubectl)" 3 "$r"; has "...the pin, not the authorization, stopped it" "kube-system UID does not match" "$o"
-  o=$(lvn CTX=c2 "$D/d1/staged1.sh" --live --net-only "$NR" pre); r=$?; chk "valid record, different CTX in the environment: the site file's CTX wins and still matches (exit 3)" 3 "$r"
-  sed -i 's/^CTX=c1$/CTX=c2/' "$LX/site-d1.env"; o=$(lvn "$D/d1/staged1.sh" --live --net-only "$NR" pre); r=$?; chk "edited site file (hash no longer bound) refused" 2 "$r"; has "...reason" "site_env_sha256" "$o"; sed -i 's/^CTX=c2$/CTX=c1/' "$LX/site-d1.env"
-  o=$(lvn "$D/d1/staged1.sh" --live --net-only "$NR" cleanup); r=$?; [ "$r" != 2 ] && ok "cleanup passes the authorization with the same record (rc $r; no cluster here)" || bad "cleanup refused by authorization: $o"
+  rm -rf "$LX/run"; o=$(lvn CTX=c2 "$D/d1/staged1.sh" --live --net-only "$NR" pre); r=$?; chk "valid record, different CTX in the environment: the site file's CTX wins and still matches (exit 3)" 3 "$r"
+  rm -rf "$LX/run"; sed -i 's/^PROBE_HOST=probe.invalid$/PROBE_HOST=probe2.invalid/' "$LX/site-d1.env"; o=$(lvn "$D/d1/staged1.sh" --live --net-only "$NR" pre); r=$?; chk "edited site file (hash no longer bound) refused" 2 "$r"; has "...reason" "site_env_sha256" "$o"; sed -i 's/^PROBE_HOST=probe2.invalid$/PROBE_HOST=probe.invalid/' "$LX/site-d1.env"
+  rm -rf "$LX/run"; mkrec "$LX/owner-approval-d1-net-$NR" rev="$HEADREV" sh="$SITESHA" ws="$(date -u -d '-3 hour' +%FT%TZ)" we="$(date -u -d '-1 hour' +%FT%TZ)"; sed -i 's/^context=.*/context=c1/;s/^kube_system_uid=.*/kube_system_uid=u1/' "$LX/owner-approval-d1-net-$NR"
+  o=$(lvn "$D/d1/staged1.sh" --live --net-only "$NR" pre); r=$?; chk "expired window: pre refused" 2 "$r"; has "...reason" "outside-window" "$o"
+  o=$(lvn "$D/d1/staged1.sh" --live --net-only "$NR" cleanup); r=$?; [ "$r" != 2 ] && ok "expired window: cleanup still passes the authorization (rc $r)" || bad "cleanup refused after the window: $o"
+  # live gates exercised with mutations, against the kubectl stub (no cluster)
+  LS=$SC/lsim; mkdir -p "$LS"; echo u1 >"$LS/ks-uid"; sed -i 's|"oidc_issuer": *"[^"]*"|"oidc_issuer":"https://idp.test.example/o/"|' "$LX/d1-gateway/metadata.json"
+  sed -i "s|^KUBECTL_BIN=.*|KUBECTL_BIN=$T/stubs/kubectl|" "$LX/site-d1.env"; SITESHA=$(sha256sum <"$LX/site-d1.env" | cut -c1-64)
+  lrec() { mkrec "$LX/owner-approval-d1-net-$NR" rev="$HEADREV" sh="$SITESHA" ws="$1" we="$2"; }
+  lst() { env -i HOME="$LH" PATH="$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" UV_CACHE_DIR="$HOME/.cache/uv" D1_WORKSPACE=exp008d SIM="$LS" SIM_RUN="$NR" SIM_SBX="exp008d-$NR" POLL_S=0.2 "$D/d1/staged1.sh" --live --net-only "$NR" "$@" >"$SC/step.out" 2>&1 </dev/null; echo $?; }
+  rm -rf "$LX/run"; lrec "$(date -u -d '-30 min' +%FT%TZ)" "$(date -u -d '+60 min' +%FT%TZ)"
+  r=$(lst pre); chk "live+stub --net-only pre passes" 0 "$r"; r=$(lst apply); chk "live+stub --net-only apply passes (KW gate: record, window, live UID)" 0 "$r"
+  has "...--context from the bound site file" "--context c1" "$(cat "$LS/kubectl-calls")"
+  echo u2 >"$LS/ks-uid"; : >"$LS/kubectl-calls"; r=$(lst net dns); chk "live+stub: kube-system UID changed mid-run -> the KW gate refuses the netcheck apply (STOP)" 3 "$r"; hasnt "...netcheck not applied" "netcheck-pod.yaml" "$(cat "$LS/kubectl-calls")"
+  echo u1 >"$LS/ks-uid"; lrec "$(date -u -d '-3 hour' +%FT%TZ)" "$(date -u -d '-1 hour' +%FT%TZ)"
+  : >"$LS/kubectl-calls"; r=$(lst cleanup); chk "live+stub: cleanup after the window and after a STOP completes" 0 "$r"; has "...run namespace deleted" "delete namespace herdrnetes-exp008d-$NR" "$(cat "$LS/kubectl-calls")"
+  [ ! -e "$LS/openshell-calls" ] && ok "live+stub: no openshell call" || bad "live+stub: openshell called"
+  rm -f "$LX/owner-approval-d1-net-$NR"; r=$(lst cleanup); chk "live+stub: cleanup without any record refused" 2 "$r"
 else
   skip "live --net-only positive chain (needs a checkout with no tracked changes: the record binds HEAD)"
 fi

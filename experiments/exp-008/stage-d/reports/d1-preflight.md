@@ -17,7 +17,7 @@ Hostnames, addresses and the kube-system UID are written as placeholders.
 | P2 local round trip with the D1 `hn-attach` | **PASS 67/0/0** after a narrow harness fix (§2.6a) |
 | Gateway metadata + CA delivery to the Herdr pod | **RESOLVED offline (follow-up PR, §3.1a)**; owner inputs pending (§8) |
 | Cluster identity, scratch namespace, gateway Service | PASS (§3.2) |
-| NetworkPolicies (DNS, gateway) | PASS as rendered; IdP path **PENDING bounded preflight** (§3.3; harness steps `net dns` → `idp` → `net verify`) |
+| NetworkPolicies (DNS, gateway) | PASS as rendered; IdP path **PENDING bounded preflight** (§3.3; harness steps `net dns` → `idp` → `net verify`; network-only scope `--net-only`, §3.3a) |
 | Credential Secret procedure | Prepared (§4); app password expires 2026-12-04 |
 | Audit capture (stdout OCSF) | Prepared; the positive control is captured in-run (§5) |
 | Cleanup | PASS (design) (§6) |
@@ -238,12 +238,13 @@ pinned H_B digest, no Secret, no ConfigMap, no env, no service-account token, `r
 `timeout 5`. The IdP host is derived from the validated issuer; nothing is typed by hand.
 
 ```sh
-# owner terminal, after `pre` and `apply` (same RUN; the D1 approval or a separate network-preflight approval must exist)
-staged1.sh --live <RUN> net dns      # records obs/net-dns.txt: "idp_dns <addr>" lines (POD-side answer), idp_443, gw_8080, ext_443
+# owner terminal, after `pre` and `apply` (same RUN). Under a network-preflight approval use `--live --net-only` (§3.3a);
+# under the full D1 approval, plain `--live`.
+staged1.sh --live --net-only <RUN> net dns   # records obs/net-dns.txt: "idp_dns <addr>" lines (POD-side answer), idp_443, gw_8080, ext_443
 #   gate: >=1 pod-resolved address, gw_8080=ok, ext_443=blocked, idp_443=blocked (no IdP policy yet: proves default-deny covers the IdP)
-IDP_CIDR=<from obs/net-dns.txt> staged1.sh --live <RUN> idp
+IDP_CIDR=<from obs/net-dns.txt> staged1.sh --live --net-only <RUN> idp
 #   refused unless /24..32 and covering EVERY pod-resolved address (never 0.0.0.0/0, never a wide block); applies networkpolicy-idp only
-staged1.sh --live <RUN> net verify   # gate: idp_443=ok, gw_8080=ok, ext_443=blocked
+staged1.sh --live --net-only <RUN> net verify   # gate: idp_443=ok, gw_8080=ok, ext_443=blocked
 ```
 
 Review hardening: the pod must also resolve the external probe host (`ext_dns=ok`), otherwise an external `blocked` proves nothing; a
@@ -262,6 +263,55 @@ Limits: TCP only. The image has no TLS client except `openshell`, which needs a 
 `server.crt` chain + Service-name check (§3.1a stage 1) and first *observed* only at the first `hn-attach` execution in `ctl` (§3.1a stage 3:
 `gateway login` for IdP TLS, discovery and token; `sandbox get`/`connect` for gateway TLS with the mounted CA). Neither this preflight nor the
 `herdr` step's file checks establish TLS or OIDC.
+
+### 3.3a Network-preflight-only authorization (`--net-only`; implemented offline, not exercised against a cluster)
+
+Without it, `--live` needs the full D1 approval for every step, and that approval cannot permit the network preflight without also
+permitting `herdr` and `create`. `staged1.sh --live --net-only <RUN> <step>` is a separate, narrower scope:
+
+- **Steps:** only `pre`, `apply`, `net dns`, `idp`, `net verify`, `cleanup` and `report`. Any other step (`herdr`, `create`, `ctl`,
+  `t1`..`t8`, `all`) exits 2 before any side effect, even with a valid record.
+- **No fallback.** `--net-only` never reads `owner-approval-d1`, and plain `--live` never reads the network record.
+- **Record** `~/.cache/hxd/owner-approval-d1-net-<RUN>`: created by the owner, never by the agent. Requirements:
+  - `HX_D1` is refused under `--live --net-only`.
+  - A regular file, not a symlink, owned by you, not group- or world-writable, at most 1 KiB.
+  - Exactly 8 lines in this order, matched exactly (no substring matches):
+    ```
+    EXP008D-D1-NETWORK-PREFLIGHT-APPROVED-BY-OWNER/1
+    run=<RUN>
+    revision=<git HEAD of a checkout with no tracked changes under experiments/exp-008>
+    context=<CTX>
+    kube_system_uid=<PIN_KUBE_SYSTEM_UID>
+    site_env_sha256=<sha256 of $HX/site-d1.env>
+    window_start=<YYYY-MM-DDTHH:MM:SSZ>
+    window_end=<YYYY-MM-DDTHH:MM:SSZ>
+    ```
+  - The window is UTC, half-open, and at most 4 h long.
+  - The applies need the window. `cleanup`, `report` and the cleanup deletes do not, so cleanup stays possible after the window or a STOP.
+- **Guards that apply under this scope:**
+  - Before `site-d1.env` is read, the scope, mode, step, run names and guard functions are frozen. The file is read once, and the bound
+    bytes are the ones sourced. A file that sets `IDP_CIDR` is refused.
+  - Before every live mutation, the record, the checkout, the site hash and the live kube-system UID are checked again.
+  - Only these `kubectl` forms are allowed: apply of the namespace, networkpolicy, gateway-config, networkpolicy-idp and netcheck-pod
+    manifests (kinds Namespace, NetworkPolicy, ConfigMap, and a Pod named `netcheck` only), `delete pod netcheck`, and deletion of the
+    run's PVCs and namespace.
+  - `openshell` and every exec or stream wrapper are refused.
+- **Cleanup without OpenShell.** No login exists during the preflight, so cleanup checks the cluster's Sandbox CR list instead of
+  calling OpenShell. It deletes the namespace only when that list is readable, names no sandbox for this run, and no full-D1 step ever ran
+  in the run. Otherwise it keeps the namespace and reports it for your inspection.
+- **Limit (same UID).** The agent runs as your UID, so file ownership cannot prove that you created the record. That rests on procedure
+  (AGENTS.md). Only a directory the agent's UID cannot write would make it technical.
+
+**Creating the record** (owner terminal, no agent active, after `site-d1.env` and `d1-gateway/` are final):
+
+```sh
+cd <repo> && git switch --detach <approved revision> && test -z "$(git status --porcelain --untracked-files=no -- experiments/exp-008)"
+HX=~/.cache/hxd RUN=<MMDD-HHMM>; . "$HX/site-d1.env"; umask 077
+printf '%s\n' EXP008D-D1-NETWORK-PREFLIGHT-APPROVED-BY-OWNER/1 "run=$RUN" "revision=$(git rev-parse HEAD)" "context=$CTX" \
+  "kube_system_uid=$PIN_KUBE_SYSTEM_UID" "site_env_sha256=$(sha256sum <"$HX/site-d1.env" | cut -c1-64)" \
+  "window_start=<YYYY-MM-DDTHH:MM:SSZ>" "window_end=<at most 4 h later>" >"$HX/owner-approval-d1-net-$RUN"
+chmod 600 "$HX/owner-approval-d1-net-$RUN"
+```
 
 ### 3.4 Kata early-stop gate (kata-compat.md §5, recommendation 1)
 
@@ -346,9 +396,11 @@ disables residual session tokens for new streams. Mid-stream expiry is a D1 obse
    by the owner, verified (§2.4a), and recorded (VERSIONS.md §2b) in a documentation PR that awaits owner merge. The §2.5 cluster
    no-impact check (read-only `kubectl get pods -A`) is still open and can run at the start of the network preflight.
 3. **Renew the app password** if D1 falls after about 2026-12-02 (§4).
-4. **Approve the bounded network preflight** (§3.3) and supply `IDP_CIDR`.
+4. **Approve the bounded network preflight** (§3.3) and supply `IDP_CIDR`. A network-only approval runs under `--live --net-only`
+   with its own record (§3.3a); it cannot reach `herdr` or `create`.
 5. Prepare `$HX/site-d1.env` (including `PIN_KUBE_SYSTEM_UID`, `POD_GATEWAY_NAME`, `OIDC_EXPECT_ISSUER/CLIENT_ID/AUDIENCE`), the
-   `$HX/d1-gateway/` inputs (§8), and `$HX/owner-approval-d1`.
+   `$HX/d1-gateway/` inputs (§8), and, for D1 itself, `$HX/owner-approval-d1`. Plain `--live` checks `CTX`, `KUBECTL_BIN` and
+   `OPENSHELL_BIN` before reading `site-d1.env`, so export those three in the shell for full D1. `--net-only` reads them from the file.
 6. Then a separate D1 execution authorization.
 
 ## 8. Owner-only gateway input procedure (non-secret files; not executed)
@@ -365,8 +417,9 @@ cp ~/.config/openshell/gateways/<your-registration>/mtls/ca.crt "$G/ca.crt"     
 # kubectl --context <ctx> -n openshell get secret openshell-server-tls -o jsonpath='{.data.ca\.crt}' | base64 -d >"$G/ca.crt"
 # 2. Server certificate (public, verification only; never packaged):
 kubectl --context <ctx> -n openshell get secret openshell-server-tls -o jsonpath='{.data.tls\.crt}' | base64 -d >"$G/server.crt"
-# 3. metadata.json: start from your registration and keep ONLY the nine allowed fields, with the pod's name and endpoint:
-jq '{name: "<POD_GATEWAY_NAME>", gateway_endpoint: "https://<GATEWAY_SVC_DNS>:8080", is_remote, gateway_port, auth_mode,
+# 3. metadata.json: start from your registration and keep ONLY the nine allowed fields. Name, endpoint, port and is_remote are SET
+#    for the pod (your own registration may use another port; the validator refuses any gateway_port except 8080):
+jq '{name: "<POD_GATEWAY_NAME>", gateway_endpoint: "https://<GATEWAY_SVC_DNS>:8080", is_remote: true, gateway_port: 8080, auth_mode,
      oidc_issuer, oidc_client_id, oidc_audience, oidc_scopes}' ~/.config/openshell/gateways/<your-registration>/metadata.json >"$G/metadata.json"
 chmod 644 "$G"/*; ls -A "$G"                      # exactly: ca.crt metadata.json server.crt
 grep -l 'PRIVATE KEY' "$G"/* && echo 'STOP: remove the key' || true
