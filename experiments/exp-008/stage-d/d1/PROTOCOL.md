@@ -26,6 +26,9 @@ Any element that differs from the baseline is an identity change: the event is *
 All of these are owner steps. The harness never creates, reads or deletes a credential.
 
 1. Approval record for D1 on issue #39, and `$HX/owner-approval-d1` (non-empty) for `--live`. `HX` defaults to `~/.cache/hxd`.
+   **Network preflight only:** `--live --net-only` with the owner's record `~/.cache/hxd/owner-approval-d1-net-<RUN>` (d1-preflight.md §3.3a).
+   It binds RUN, revision, context, kube-system UID, the site file and a UTC window of at most 4 h, and permits only `pre`, `apply`, `net dns`,
+   `idp`, `net verify`, `cleanup` and `report`. It never reads `owner-approval-d1`, and plain `--live` never reads it.
 2. Images built and digests recorded (image agent): **H_A** (Herdr 0.9.4), **H_B** (0.9.5, the baseline), **H_B2** (a digest-only rebuild of H_B).
    In-pod tools the harness scripts need, checked in the local `exp008d-herdr:hB-r1` image under `--network=none`: bash, sh, find, grep, sed, awk (mawk), tr, cat, tail, ls, wc, sleep, timeout, date, printenv, stty, ps, pidof and `script` (util-linux) are present. `jq` and `python3` are absent and are **not** used in-pod (jq runs on the workstation only). bash `/dev/tcp` works for the egress probe.
    Exported as `IMG_HA`, `IMG_HB`, `IMG_HB2` (`name@sha256:<64 hex>`). **Published 2026-11-30 (D-5) and verified read-only by the agent; use exactly these

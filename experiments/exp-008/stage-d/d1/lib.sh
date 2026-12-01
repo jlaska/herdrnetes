@@ -66,6 +66,77 @@ refuse() { # refuse <why>: record a refused wrapper call. ANY refusal is later a
   log "REFUSED $*"; echo "$(now) $*" >>"$E/refused.log"; return 97
 }
 
+# The full-D1 approval (unchanged semantics: checked by d1_init).
+d1_full_approval_ok() { [ -s "$HX/owner-approval-d1" ] && grep -q -x 'D1-approved-by-owner' "$HX/owner-approval-d1" && grep -q -F -e "$RUN" "$HX/owner-approval-d1"; }
+
+# ---------------------------------------------------------------- network-preflight-only authorization (--live --net-only)
+# Owner-created record $HX/owner-approval-d1-net-<RUN> (HX = $HOME/.cache/hxd; HX_D1 refused), exactly these 8 lines, one per line, in
+# this order, nothing else:
+#   EXP008D-D1-NETWORK-PREFLIGHT-APPROVED-BY-OWNER/1
+#   run=<RUN>
+#   revision=<40-hex git commit of this checkout>
+#   context=<kube context name>
+#   kube_system_uid=<= PIN_KUBE_SYSTEM_UID, and = the live value>
+#   site_env_sha256=<sha256 of $HX/site-d1.env>
+#   window_start=<YYYY-MM-DDTHH:MM:SSZ>
+#   window_end=<YYYY-MM-DDTHH:MM:SSZ>          (UTC, half-open, at most NETPF_MAX_WINDOW_S long)
+# Same-UID limit: the agent shares the owner's UID (and could change HOME or write files); this guards against misuse of the harness and
+# accidents, not against a hostile process of the same user. The owner creates the record; the agent never does (AGENTS.md).
+# It permits ONLY pre, apply, net dns, idp, net verify, cleanup, report, and only the kubectl forms KW lists for this scope.
+NETPF_HDR='EXP008D-D1-NETWORK-PREFLIGHT-APPROVED-BY-OWNER/1'
+NETPF_MAX_WINDOW_S=14400
+_utc_epoch() { # strict YYYY-MM-DDTHH:MM:SSZ -> epoch (round-trip checked); nonzero on anything else
+  local s; [[ ${1:-} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+  s=$(date -u -d "$1" +%s 2>/dev/null) && [ "$(date -u -d "@$s" +%FT%TZ)" = "$1" ] && echo "$s"
+}
+# netonly_record_check <file> <run> <ctx> <pin-uid> <rev> <site-sha256> <now-epoch> <window 1|0>: pure (no cluster, no git).
+# Prints ok, or ONE reason code (never record content). window 0 = cleanup/report: every binding except the window.
+netonly_record_check() {
+  local f=$1 run=$2 ctx=$3 uid=$4 rev=$5 sh=$6 now=$7 win=$8 i k v s e
+  local keys=(run revision context kube_system_uid site_env_sha256 window_start window_end) want=("$2" "$5" "$3" "$4" "$6")
+  [ -n "$f" ] && [ ! -L "$f" ] && [ -f "$f" ] || { echo record:missing-or-not-regular; return 1; }
+  [ "$(stat -c %u "$f")" = "$(id -u)" ] || { echo record:owner; return 1; }
+  [ $((8#$(stat -c %a "$f") & 8#022)) = 0 ] || { echo record:group-or-world-writable; return 1; }
+  [ -s "$f" ] && [ "$(stat -c %s "$f")" -le 1024 ] || { echo record:size; return 1; }
+  local buf; buf=$(cat -- "$f" && echo x) || { echo record:unreadable; return 1; }; buf=${buf%x}   # read ONCE; validate this copy
+  ! LC_ALL=C grep -q '[^ -~]' <<<"${buf%$'\n'}" && [ "${buf: -1}" = $'\n' ] || { echo record:characters; return 1; }
+  [ "${#buf}" -le 1024 ] || { echo record:size; return 1; }
+  local lines=(); mapfile -t lines <<<"${buf%$'\n'}"
+  [ "${#lines[@]}" = 8 ] || { echo record:line-count; return 1; }
+  [ "${lines[0]}" = "$NETPF_HDR" ] || { echo record:header; return 1; }
+  for i in 0 1 2 3 4 5 6; do
+    k=${lines[$((i + 1))]%%=*} v=${lines[$((i + 1))]#*=}
+    [ "$k" = "${keys[$i]}" ] && [ "$k=$v" = "${lines[$((i + 1))]}" ] && [ -n "$v" ] || { echo "record:key-${keys[$i]}"; return 1; }
+    if [ "$i" -le 4 ]; then [ -n "${want[$i]}" ] && [ "$v" = "${want[$i]}" ] || { echo "record:mismatch-${keys[$i]}"; return 1; }; fi
+  done
+  [[ $rev =~ ^[0-9a-f]{40}$ ]] && [[ $sh =~ ^[0-9a-f]{64}$ ]] || { echo record:bad-binding-input; return 1; }
+  s=$(_utc_epoch "${lines[6]#*=}") && e=$(_utc_epoch "${lines[7]#*=}") || { echo record:window-format; return 1; }
+  [ "$e" -gt "$s" ] && [ $((e - s)) -le "$NETPF_MAX_WINDOW_S" ] || { echo record:window-length; return 1; }
+  [[ $now =~ ^[0-9]+$ ]] || { echo record:bad-clock; return 1; }
+  if [ "$win" = 1 ]; then [ "$now" -ge "$s" ] && [ "$now" -lt "$e" ] || { echo record:outside-window; return 1; }; fi
+  echo ok
+}
+# src_rev: HEAD of this checkout, refused when tracked files under experiments/exp-008 differ from HEAD or an untracked file sits in
+# the harness code (d1/, k8s/; caches excluded). Prints the 40-hex revision or a reason code.
+src_rev() {
+  local r u g=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CEILING_DIRECTORIES /usr/bin/git -C "$X008")
+  r=$("${g[@]}" rev-parse HEAD 2>/dev/null) && [[ $r =~ ^[0-9a-f]{40}$ ]] || { echo src:no-revision; return 1; }
+  [ -z "$("${g[@]}" status --porcelain --untracked-files=no -- . 2>&1)" ] || { echo src:tracked-changes; return 1; }
+  [ -z "$("${g[@]}" ls-files -v -- . 2>&1 | grep -E '^[a-zS]')" ] || { echo src:assume-unchanged-or-skip-worktree; return 1; }
+  u=$( { "${g[@]}" ls-files --others --exclude-standard -- stage-d/d1 stage-d/k8s; "${g[@]}" ls-files --others --ignored --exclude-standard -- stage-d/d1 stage-d/k8s; } 2>&1 | grep -v -e '/__pycache__/' -e '^__pycache__/')
+  [ -z "$u" ] || { echo src:untracked-harness-file; return 1; }
+  echo "$r"
+}
+# netonly_gate <window 1|0> [site-sha256]: live check of the record against the current checkout, clock, CTX, pin and site file.
+netonly_gate() {
+  local rev sh why
+  rev=$(src_rev) || { echo "$rev"; return 1; }
+  sh=${2:-}
+  if [ -z "$sh" ]; then [ ! -L "$HX/site-d1.env" ] && [ -f "$HX/site-d1.env" ] || { echo site:missing; return 1; }; sh=$(sha256sum <"$HX/site-d1.env" | cut -c1-64); fi
+  why=$(netonly_record_check "$HX/owner-approval-d1-net-$RUN" "$RUN" "${CTX:-}" "${PIN_KUBE_SYSTEM_UID:-}" "$rev" "$sh" "$(date -u +%s)" "$1") || { echo "$why"; return 1; }
+}
+_net_forbid() { [ "${D1_SCOPE:-full}" != net ] || { refuse "$1 (not permitted under network-preflight-only authorization)"; return 97; }; }
+
 d1_init() { # d1_init <RUN>: derive names; create the evidence tree. HX_D1 overrides the base (tests).
   RUN=$1
   [[ $RUN =~ ^[0-9]{4}-[0-9]{4}$ ]] || { echo "bad RUN (MMDD-HHMM)" >&2; return 2; }
@@ -82,12 +153,23 @@ d1_init() { # d1_init <RUN>: derive names; create the evidence tree. HX_D1 overr
   R=$HX/run/$RUN; E=$R/e; L=$R/raw
   umask 077
   mkdir -p -m 700 "$HX" "$R" "$E" "$E/obs" "$E/inv" "$E/rendered" "$L" "$L/cap"
-  D1_MODE=${D1_MODE:-dry-run}
+  : "${D1_MODE:=dry-run}"
+  # Authorization scope (staged1.sh sets it from --net-only, read-only): full = the D1 approval; net = the network preflight only.
+  case ${D1_SCOPE:-full} in full | net) ;; *) echo "bad scope ${D1_SCOPE}" >&2; return 2 ;; esac
+  D1_INIT_SCOPE=${D1_SCOPE:-full}
   case $D1_MODE in
   dry-run) [ "${KUBECONFIG:-}" = /dev/null ] || { echo "refusing: KUBECONFIG must be /dev/null in dry-run" >&2; return 2; } ;;
   stub-exec) [ "${D1_TESTING:-}" = 1 ] && [ "${KUBECONFIG:-}" = /dev/null ] || { echo "stub-exec is tests only (D1_TESTING=1, KUBECONFIG=/dev/null)" >&2; return 2; } ;;
-  live) { [ -s "$HX/owner-approval-d1" ] && grep -q -x 'D1-approved-by-owner' "$HX/owner-approval-d1" && grep -q -F -e "$RUN" "$HX/owner-approval-d1"; } || { echo "live mode requires $HX/owner-approval-d1 containing the line D1-approved-by-owner and this RUN id ($RUN)" >&2; return 2; }
-    [ -n "${CTX:-}" ] && [ -n "${KUBECTL_BIN:-}" ] && [ -n "${OPENSHELL_BIN:-}" ] || { echo "live needs CTX, KUBECTL_BIN, OPENSHELL_BIN" >&2; return 2; } ;;
+  live)
+    if [ "${D1_SCOPE:-full}" = net ]; then
+      # Network preflight only. NO fallback to owner-approval-d1 (and plain --live never reads the network record). The record is
+      # bound to RUN, revision, context, kube-system UID, the site file and a UTC window; netonly_authorize (staged1.sh) checks it once
+      # site-d1.env has been read, and KW re-checks it before every mutation. HX_D1 cannot move the record (HOME can: same-UID limit).
+      [ -z "${HX_D1:-}" ] || { echo "refusing: HX_D1 is not accepted with --live --net-only" >&2; return 2; }
+    else
+      d1_full_approval_ok || { echo "live mode requires $HX/owner-approval-d1 containing the line D1-approved-by-owner and this RUN id ($RUN)" >&2; return 2; }
+      [ -n "${CTX:-}" ] && [ -n "${KUBECTL_BIN:-}" ] && [ -n "${OPENSHELL_BIN:-}" ] || { echo "live needs CTX, KUBECTL_BIN, OPENSHELL_BIN" >&2; return 2; }
+    fi ;;
   *) echo "bad mode $D1_MODE" >&2; return 2 ;;
   esac
   # the harness environment must carry nothing the CLI could upload
@@ -131,6 +213,14 @@ _kargv() {
 }
 _exec() { # _exec <kind> <bin-key> args...: record, then run only outside dry-run
   local kind=$1 key=$2; shift 2
+  # live, anything but a read-only K: the authorization is re-checked here (direct function dispatch cannot skip d1_init's check)
+  if [ "$D1_MODE" = live ] && [ "$kind" != K ]; then
+    if [ "${D1_SCOPE:-full}" = net ]; then
+      local nwhy
+      [ "$kind" = KW ] || { refuse "$kind $* (network-preflight-only authorization: only the KW forms of this scope)"; return 97; }
+      nwhy=$(netonly_gate 0) || { refuse "$kind $* (network-preflight authorization: $nwhy)"; return 97; }   # the window is KW's check
+    elif [ "${D1_INIT_SCOPE:-full}" != full ]; then refuse "$kind $* (initialised under --net-only; the full D1 approval was never checked)"; return 97; fi
+  fi
   tx "$kind $*"
   [ "$D1_MODE" = dry-run ] && return 0
   case $key in
@@ -161,8 +251,22 @@ K() {
 # KW: mutating kubectl. EXACT forms only; the namespace must be the run namespace; nothing else.
 KW() {
   _flagbad "$@" && { refuse "KW $* (client option)"; return 97; }
-  local f="$*" nsx="-n $NS" lab f1
+  local f="$*" nsx="-n $NS" lab f1 w nwhy u
   case $NS in "$LIVE_NS" | "") refuse "KW $f (live or empty namespace)"; return 97 ;; esac
+  # network-preflight-only scope: a strict subset of the forms below. Applies need the window; the deletes (cleanup) do not.
+  if [ "${D1_SCOPE:-full}" = net ]; then
+    case $f in
+    "apply -f $E/rendered/namespace.yaml" | "apply -f $E/rendered/networkpolicy.yaml" | "apply -f $E/rendered/gateway-config.yaml" | \
+      "apply -f $E/rendered/networkpolicy-idp.yaml" | "apply -f $E/rendered/netcheck-pod.yaml") w=1 ;;
+    "$nsx delete pod netcheck --wait=true --timeout=60s" | "$nsx delete pvc -l herdrnetes.io/run-id=$RUN" | "delete namespace $NS --wait=false") w=0 ;;
+    *) refuse "KW $f (not permitted under network-preflight-only authorization)"; return 97 ;;
+    esac
+    if [ "$D1_MODE" = live ]; then
+      nwhy=$(netonly_gate "$w") || { refuse "KW $f (network-preflight authorization: $nwhy)"; return 97; }
+      u=$(K get namespace kube-system -o jsonpath='{.metadata.uid}' 2>/dev/null)
+      [ -n "$u" ] && [ "$u" = "${PIN_KUBE_SYSTEM_UID:-}" ] || { refuse "KW $f (kube-system UID differs from the pin)"; return 97; }
+    fi
+  fi
   case $f in
   "apply -f $E/rendered/"*.yaml)
     f1=${f#apply -f }
@@ -185,9 +289,9 @@ KW() {
   _exec KW k "$@"
 }
 _apply_scope_ok() { # rendered manifest: kinds allowlisted, namespaces, and no escape hatches anywhere in the objects
-  local out; out=$(uv run --no-project --offline --with pyyaml python -I - "$1" "$NS" "${CRED_SECRET:-}" "$GW_CM" <<'PY'
+  local out; out=$(uv run --no-project --offline --with pyyaml python -I - "$1" "$NS" "${CRED_SECRET:-}" "$GW_CM" "${D1_SCOPE:-full}" <<'PY'
 import sys, yaml
-path, ns, cred, gwcm = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+path, ns, cred, gwcm, scope = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 ok = {"Namespace", "Service", "StatefulSet", "NetworkPolicy", "Pod", "ConfigMap"}
 def walk(o, why):
     if isinstance(o, dict):
@@ -223,6 +327,9 @@ for d in yaml.safe_load_all(open(path)):
     n += 1
     k, m = d.get("kind"), d.get("metadata", {})
     if k not in ok: print("kind", k); sys.exit(1)
+    # network-preflight-only scope: no workload but the credential-free netcheck pod
+    if scope == "net" and (k not in ("Namespace", "NetworkPolicy", "ConfigMap", "Pod") or (k == "Pod" and m.get("name") != "netcheck")):
+        print("net-scope", k, m.get("name")); sys.exit(1)
     if k == "ConfigMap":
         data = d.get("data") or {}
         if m.get("name") != gwcm or sorted(data) != ["ca.crt", "metadata.json"] or d.get("binaryData") or d.get("immutable") is not True:
@@ -310,12 +417,14 @@ cred_preflight_ok() {
   echo "ok mode=$mode owner=$ou:$og"
 }
 KXH() { # KXH <script-id> [arg]: exec a fixed script in the Herdr pod
+  _net_forbid "KXH $*" || return 97
   local id=$1 s
   s=${HXS[$id]:-}
   [ -n "$s" ] || { refuse "KXH $id (unknown script)"; return 97; }
   _exec KXH k -n "$NS" exec "$HPOD" -c "$HCTR" -- sh -c "$s"
 }
 KXP() { # KXP <host>: external egress probe from the Herdr pod (D-T8 vi); host is a parameter, never an internal name
+  _net_forbid "KXP $*" || return 97
   [[ ${1:-} =~ ^[A-Za-z0-9.-]{1,100}$ ]] && ! loopback_ref "$1" && ! [[ $1 =~ ^[0-9.]+$ ]] || { refuse "KXP ${1:-} (host: a DNS name is required; IP literals and loopback are refused, as in endpoint_ok)"; return 97; }
   _exec KXP k -n "$NS" exec "$HPOD" -c "$HCTR" -- sh -c "timeout 5 bash -c 'exec 3<>/dev/tcp/$1/443' && echo reachable || echo blocked"
 }
@@ -371,6 +480,7 @@ wpod_ok() { # the recorded workload pod still carries THIS sandbox's labels and 
   [ "$r" = "$(cat "$E/sbx_id") workload $(cat "$E/wuid" 2>/dev/null)" ]
 }
 KXW() { # KXW <script-id>: read-only fixed script in THIS run's workload pod (outside the run namespace; no mutation)
+  _net_forbid "KXW $*" || return 97
   local s=${WXS[${1:-}]:-} w c
   [ -n "$s" ] || { refuse "KXW ${1:-} (unknown script)"; return 97; }
   wpod_ok || { refuse "KXW $1 (workload pod identity guard)"; return 97; }
@@ -381,6 +491,7 @@ KXW() { # KXW <script-id>: read-only fixed script in THIS run's workload pod (ou
 
 # KH: the Herdr CLI inside the Herdr pod. Allowlisted subcommands, validated operands, every send is ledgered.
 KH() {
+  _net_forbid "KH $*" || return 97
   local a=("$@") id
   id=${a[2]:-}
   case "${a[0]:-} ${a[1]:-}" in
@@ -413,6 +524,7 @@ sends_since() { # <pane> <t0_ms>: number of harness sends to <pane> at or after 
 # Every `sandbox` call carries `--workspace $WS` as arguments 3-4, exactly; any other workspace selector anywhere
 # (`--workspace=…`, a second `--workspace`, `--all-workspaces`) is refused, and `gateway list` takes none.
 O() {
+  _net_forbid "O $*" || return 97
   local sub="${1:-} ${2:-}" x
   for x in "$@"; do case $x in --all-workspaces* | --workspace=*) refuse "O $* (workspace selector form: $x)"; return 97 ;; esac; done
   case $sub in
@@ -458,6 +570,18 @@ sbx_identity_guard() {
 # sbx_discover: read-only (as Stage C4). present | absent | ambiguous:<why> | mismatch:<why>. Never assumes absence.
 sbx_discover() {
   local f=$E/obs/cleanup-sbx.json rc crs mine=0 want r n id lr
+  if [ "${D1_SCOPE:-full}" = net ]; then
+    # network-preflight-only: no OpenShell call. "absent" only when NO full-D1 step ever ran in this RUN (create was impossible) AND
+    # the cluster-wide Sandbox CR list is readable and names no $SBX. Anything else keeps the namespace for owner inspection.
+    r=
+    for n in done-herdr done-create create-state created-sandbox-id client.pid; do [ ! -e "$E/$n" ] || { r=ambiguous:full-d1-state-present-use-full-d1-cleanup; break; }; done
+    if [ -z "$r" ]; then
+      if ! crs=$(K get sandboxes.agents.x-k8s.io -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' 2>/dev/null); then r=ambiguous:sandbox-cr-list-unreadable
+      else mine=$(grep -c -F -e "$SBX" <<<"$crs" || true); [ "$mine" = 0 ] && r=absent || r=ambiguous:sandbox-cr-present; fi
+    fi
+    echo "discovery=${r%%:*} reason=$([ "${r#*:}" != "$r" ] && echo "${r#*:}" || echo none) cli_rc=not-used(network-preflight) cr_matching=$mine" >"$E/obs/cleanup-discovery.txt"
+    echo "$r"; return 0
+  fi
   if dry; then echo present; return 0; fi
   O sandbox get --workspace "$WS" "$SBX" -o json >"$f" 2>"$f.err"; rc=$?
   want=$(cat "$E/created-sandbox-id" 2>/dev/null)
@@ -712,6 +836,7 @@ input_account() {
 fetch_acks() { KXW log >"$E/agent-acks.txt" 2>"$E/agent-acks.err" || : ; }
 
 client_start() { # the scripted Herdr client (fixed geometry) so a restore has a terminal area (proposal 1.2); PID recorded for cleanup
+  _net_forbid "client_start $*" || return 97
   tx "CLIENT start geometry=100x30 target=$NS/$HPOD"
   dry && return 0
   _kargv stream
@@ -723,6 +848,7 @@ client_start() { # the scripted Herdr client (fixed geometry) so a restore has a
   echo $! >"$E/client.pid"
 }
 KP3() { # KP3 <word>: P3 fallback, `hn-attach` through a kubectl exec stdin pipe into the Herdr pod (P3_SOURCE=exec)
+  _net_forbid "KP3 $*" || return 97
   [[ ${1:-} =~ ^[a-z0-9]{3,32}$ ]] || { refuse "KP3 ${1:-} (word)"; return 97; }
   tx "KP3 -n $NS exec -i $HPOD -c $HCTR -- hn-attach $SBX <<< mark $1"
   dry && return 0
@@ -759,9 +885,22 @@ inventory() { # inventory <pre|post>: read-only listings, names only
   K get sandboxes.agents.x-k8s.io -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' >"$d/sandbox-crs.txt" 2>&1 || true
   K get pv -o jsonpath='{range .items[*]}{.metadata.name} {.spec.claimRef.namespace}/{.spec.claimRef.name}{"\n"}{end}' >"$d/pvs.txt" 2>&1 || true
   K -n "$GW_NS" get statefulset -o jsonpath='{range .items[*]}{.metadata.name} gen={.metadata.generation}{"\n"}{end}' >"$d/gw-sts.txt" 2>&1 || true
+  if [ "${D1_SCOPE:-full}" = net ]; then echo "$NETPF_NOT_USED" >"$d/sandboxes.txt"; echo "$NETPF_NOT_USED" >"$d/gateways.txt"
+  else
+    O sandbox list --workspace "$WS" >"$d/sandboxes.txt" 2>&1 || true
+    O gateway list >"$d/gateways.txt" 2>&1 || true
+  fi
+  K -n "$GW_NS" get statefulset openshell -o jsonpath='gen={.metadata.generation}{"\n"}' >"$d/gw-generation.txt" 2>&1 || true
+}
+NETPF_NOT_USED='openshell=not-used(network-preflight-only)'
+# A RUN whose `pre` ran under --net-only has no OpenShell lists in inv/pre. The first full-D1 step (herdr) collects them before any
+# OpenShell mutation, so the restoration verdict still compares like with like (--net-only can make no OpenShell call in between).
+inventory_openshell_backfill() {
+  local d=$E/inv/pre
+  [ "${D1_SCOPE:-full}" = full ] && grep -q -x -F -e "$NETPF_NOT_USED" "$d/sandboxes.txt" 2>/dev/null || return 0
   O sandbox list --workspace "$WS" >"$d/sandboxes.txt" 2>&1 || true
   O gateway list >"$d/gateways.txt" 2>&1 || true
-  K -n "$GW_NS" get statefulset openshell -o jsonpath='gen={.metadata.generation}{"\n"}' >"$d/gw-generation.txt" 2>&1 || true
+  echo "$(now) openshell lists collected at herdr (pre ran under --net-only)" >"$d/openshell-backfill.txt"
 }
 residue_inventory() { # residue by run label / prefix; prints one line per finding; empty output = no residue
   local out=$E/obs/residue.txt; : >"$out"
@@ -769,7 +908,7 @@ residue_inventory() { # residue by run label / prefix; prints one line per findi
   K get namespaces -l "herdrnetes.io/run-id=$RUN" -o name >>"$E/obs/res-ns.txt" 2>&1; sed 's/^/namespace /' "$E/obs/res-ns.txt" >>"$out"; : >"$E/obs/res-ns.txt"
   K get pv -o jsonpath='{range .items[*]}{.metadata.name} {.spec.claimRef.namespace}{"\n"}{end}' 2>/dev/null | awk -v ns="$NS" '$2 == ns {print "pv " $1}' >>"$out"
   K get sandboxes.agents.x-k8s.io -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' 2>/dev/null | grep -F -e "$SBX" | sed 's/^/sandbox-cr /' >>"$out"
-  O sandbox list --workspace "$WS" 2>/dev/null | grep -F -e "$SBX" | sed 's/^/openshell-sandbox /' >>"$out"
+  [ "${D1_SCOPE:-full}" = net ] || O sandbox list --workspace "$WS" 2>/dev/null | grep -F -e "$SBX" | sed 's/^/openshell-sandbox /' >>"$out"
   cat "$out"
 }
 # cleanup: guarded ordering, safe after a partial failure at ANY point.
@@ -805,7 +944,8 @@ cleanup_all() {
   fi
   # run namespace: only when this run applied it (done-apply is written BEFORE the apply, so a partial apply is covered)
   if [ -e "$E/done-apply" ]; then
-    K -n "$NS" get pod p3 -o name >/dev/null 2>&1 && { KW -n "$NS" delete pod p3 --wait=true --timeout=60s >/dev/null 2>&1 || log "cleanup: p3 pod delete failed"; }
+    # p3 exists only after create (t7a); --net-only cleanup reaches this point only when no full-D1 step ever ran
+    if [ "${D1_SCOPE:-full}" != net ] && K -n "$NS" get pod p3 -o name >/dev/null 2>&1; then KW -n "$NS" delete pod p3 --wait=true --timeout=60s >/dev/null 2>&1 || log "cleanup: p3 pod delete failed"; fi
     K -n "$NS" get pod netcheck -o name >/dev/null 2>&1 && { KW -n "$NS" delete pod netcheck --wait=true --timeout=60s >/dev/null 2>&1 || log "cleanup: netcheck pod delete failed"; }
     KW -n "$NS" delete pvc -l "herdrnetes.io/run-id=$RUN" >/dev/null 2>&1 || log "cleanup: pvc delete by label failed or refused"
     if [ "$rc" = 0 ]; then
