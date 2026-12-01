@@ -575,7 +575,8 @@ acc "the rendered StatefulSet (CRED_SECRET volume only)" dry-run "cp $base_sts \
 acc "the rendered P3 pod" dry-run "cp $SC/r/p3-pod.yaml \"\$E/rendered/okp.yaml\"; KW apply -f \"\$E/rendered/okp.yaml\""
 # wrapper bypass lint: kubectl is named in exactly one function; client and P3 go through it
 body=$(sed '/^_kargv() {/,/^}/d' "$D/d1/lib.sh" "$D/d1/staged1.sh" | grep -v -E '^\s*#')
-n=$(grep -c 'KUBECTL_BIN' <<<"$body"); chk "KUBECTL_BIN is referenced only in _kargv and the live precondition" 1 "$n"
+n=$(grep -c 'KUBECTL_BIN' <<<"$body"); chk "KUBECTL_BIN is referenced only in _kargv and the live preconditions (d1_init; --net-only check + readonly freeze)" 3 "$n"
+n=$(grep 'KUBECTL_BIN' <<<"$body" | grep -c -E '^\s*(\[\[ \$\{KUBECTL_BIN:-\} = /\*|readonly CTX KUBECTL_BIN)'); chk "...the two --net-only references are the precondition and the freeze, not invocations" 2 "$n"
 n=$(grep -E '(^|[;&|(`]|\$\()\s*"?(kubectl|\$\{?KUBECTL_BIN)' <<<"$body" | wc -l); chk "no raw kubectl invocation outside _kargv" 0 "$n"
 n=$(grep -E '(^|[;&|(`]|\$\()\s*"?(openshell|\$\{?OPENSHELL_BIN)' <<<"$body" | grep -v 'KUBECTL' | wc -l); chk "no raw openshell invocation outside _exec" 0 "$n"
 has "_kargv is used by client_start, KP3 and _exec" "_kargv" "$(sed -n '/^client_start()/,/^# ------/p' "$D/d1/lib.sh")"
@@ -925,6 +926,156 @@ EP=$(mktemp -d "$SC/ep.XXXX"); o=$(env -i PATH=/usr/bin:/bin HOME="$EP/home" HN_
 has "entrypoint passes OPENSHELL_SYSTEM_GATEWAY_DIR to the Herdr server env" "ENV OPENSHELL_SYSTEM_GATEWAY_DIR" "$o"; has "entrypoint passes HN_ATTACH_MTLS_DIR to the Herdr server env" "ENV HN_ATTACH_MTLS_DIR" "$o"
 chk "image inputs unchanged by this PR: hn-attach sha256 (b4ecc6af..., in all three D-5 images)" b4ecc6afd3aec93c07398fa0d39c71b97083582406a2ec2936c307bf1a8a4bd1 "$(sha256sum <"$D/image/hn-attach" | cut -d' ' -f1)"
 
+
+echo "== 16. network-preflight-only authorization (--net-only): cannot escalate to herdr, create, ctl or any D-T step"
+NR=1128-1200
+nrun() { local mode=$1; shift; EI "$mode" "$D/d1/staged1.sh" "--$mode" --net-only "$@" >"$SC/step.out" 2>&1 </dev/null; echo $?; }
+echo "-- dispatch: every non-preflight step and argument form exits 2 before any side effect"
+for s in herdr create ctl t1 t2 t3 t4a t5a t6 t5b t7a t7b t4b t8 all bogus net "net:bogus" "net:"; do
+  for m in dry-run stub-exec; do
+    newsim; r=$(nrun "$m" "$NR" "$s"); chk "--$m --net-only $s refused (exit 2)" 2 "$r"
+    [ ! -e "$SIM/kubectl-calls" ] && [ ! -e "$SIM/openshell-calls" ] && [ ! -s "$HXD/run/$NR/e/transcript.txt" ] && ok "...$m $s: nothing executed or recorded" || bad "...$m $s: a call was made"
+  done
+done
+newsim; r=$(nrun stub-exec "$NR" net verify extra); chk "--net-only: extra positional words do not widen the step (net verify still needs apply first)" 4 "$r"
+newsim; r=$(nrun stub-exec "$NR" pre x); chk "--net-only: pre with an argument refused" 2 "$r"
+newsim; r=$(EI stub-exec "$D/d1/staged1.sh" --net-only --net-only --stub-exec "$NR" pre >/dev/null 2>&1; echo $?); chk "--net-only twice refused" 2 "$r"
+newsim; r=$(EI stub-exec "$D/d1/staged1.sh" --stub-exec --live --net-only "$NR" pre >/dev/null 2>&1; echo $?); chk "two mode options refused" 2 "$r"
+newsim; r=$(EI stub-exec "$D/d1/staged1.sh" --stub-exec "$NR" --net-only pre >/dev/null 2>&1; echo $?); chk "--net-only after RUN is not an option (refused, no full-scope run)" 2 "$r"
+newsim; r=$(EI stub-exec "$D/d1/staged1.sh" --net-only --stub-exec "$NR" pre >/dev/null 2>&1; echo $?); chk "--net-only before the mode option works" 0 "$r"
+
+echo "-- stub-exec end to end under --net-only: no OpenShell call, only the preflight kubectl forms, cleanup without a login"
+newsim; for s in pre apply net:dns idp net:verify; do r=$(nrun stub-exec "$NR" "$s"); chk "--net-only $s passes" 0 "$r"; done
+r=$(nrun stub-exec "$NR" herdr); chk "--net-only herdr after a passed preflight still refused" 2 "$r"
+r=$(nrun stub-exec "$NR" create); chk "--net-only create after a passed preflight still refused" 2 "$r"
+r=$(nrun stub-exec "$NR" cleanup); chk "--net-only cleanup completes" 0 "$r"
+r=$(nrun stub-exec "$NR" report); chk "--net-only report runs" 0 "$r"
+[ ! -e "$SIM/openshell-calls" ] && ok "no openshell invocation in the whole --net-only run" || bad "openshell was called: $(head -3 "$SIM/openshell-calls")"
+kc=$(cat "$SIM/kubectl-calls")
+has "cleanup deleted the run namespace (sandbox discovery kubectl-only)" "delete namespace herdrnetes-exp008d-$NR" "$kc"
+for w in "statefulset.yaml" "exec " "set image" "rollout" "herdr-statefulset" "p3-pod" "delete pod herdr" "get secret"; do hasnt "...no '$w' in any kubectl call" "$w" "$kc"; done
+chk "only the 5 preflight manifests were applied" "gateway-config.yaml namespace.yaml netcheck-pod.yaml networkpolicy-idp.yaml networkpolicy.yaml" "$(grep -o 'apply -f [^ ]*' <<<"$kc" | sed 's|.*/||' | sort -u | tr '\n' ' ' | sed 's/ $//')"
+E16=$HXD/run/$NR/e
+chk "inventory records OpenShell as not used" "openshell=not-used(network-preflight-only)" "$(cat "$E16/inv/pre/sandboxes.txt")"
+has "discovery evidence: kubectl-only" "cli_rc=not-used(network-preflight)" "$(cat "$E16/obs/cleanup-discovery.txt")"
+chk "auth-scope records each permitted --net-only invocation (pre apply dns idp verify cleanup report; refused steps exit before init)" 7 "$(grep -c 'scope=net' "$E16/auth-scope")"
+chk "nothing refused inside the permitted flow (refused.log empty)" "" "$(cat "$E16/refused.log")"
+echo "-- cleanup keeps the namespace when it cannot prove that no sandbox exists"
+for c in "cr-present:printf 'openshell/exp008d-$NR\n' >\"\$SIM/crs\"" "cr-unreadable:touch \"\$SIM/fail-crs\"" "full-d1-state:touch \"\$E16/done-create\""; do
+  newsim; E16=$HXD/run/$NR/e; for s in pre apply; do nrun stub-exec "$NR" "$s" >/dev/null; done; eval "${c#*:}"; : >"$SIM/kubectl-calls"
+  r=$(nrun stub-exec "$NR" cleanup); chk "cleanup ${c%%:*}: incomplete (rc 1, owner inspection)" 1 "$r"; hasnt "...${c%%:*}: namespace kept" "delete namespace" "$(cat "$SIM/kubectl-calls")"
+  [ ! -e "$SIM/openshell-calls" ] && ok "...${c%%:*}: still no openshell call" || bad "...${c%%:*}: openshell called"
+done
+echo "-- a later full-D1 herdr step in the same RUN collects the OpenShell pre-lists first"
+newsim; E16=$HXD/run/$NR/e; for s in pre apply net:dns idp net:verify; do nrun stub-exec "$NR" "$s" >/dev/null; done
+S stub-exec "$NR" herdr >"$SC/step.out" 2>&1 </dev/null
+[ -s "$E16/inv/pre/openshell-backfill.txt" ] && ok "backfill recorded" || bad "no backfill at herdr"
+hasnt "...inv/pre/sandboxes.txt no longer the not-used marker" "not-used(network-preflight-only)" "$(cat "$E16/inv/pre/sandboxes.txt")"
+has "...collected through the guarded O wrapper" "sandbox list --workspace exp008d" "$(cat "$SIM/openshell-calls" 2>/dev/null)"
+
+echo "-- wrappers refuse under the network scope even when called directly"
+wr() { L stub-exec "D1_SCOPE=net; mkdir -p \"\$E/rendered\"; $1; echo rc=\$?; cat \"\$E/refused.log\"" 2>&1; }
+for c in "O sandbox list --workspace exp008d" "O gateway list" "KXH endpoint" "KXP probe.invalid" "KXW ident" "KP3 abc123" "client_start" \
+         "KW -n \$NS set image statefulset/herdr herdr=ghcr.io/x/h@sha256:$(printf 'a%.0s' {1..64})" "KW -n \$NS delete pod herdr-0 --grace-period=30" \
+         "KW -n \$NS rollout status statefulset/herdr --timeout=5s" "KW -n \$NS delete pod p3 --wait=true --timeout=60s" \
+         "touch \$E/rendered/herdr-statefulset.yaml; KW apply -f \$E/rendered/herdr-statefulset.yaml" "touch \$E/rendered/p3-pod.yaml; KW apply -f \$E/rendered/p3-pod.yaml" \
+         "touch \$E/rendered/extra.yaml; KW apply -f \$E/rendered/extra.yaml"; do
+  newsim; o=$(wr "$c"); has "net scope refuses: ${c##*; }" "rc=97" "$o"; has "...reason names the scope" "network-preflight-only" "$o"
+  [ ! -e "$SIM/openshell-calls" ] && ! grep -q -E 'set image|exec |rollout|herdr-0|p3' "$SIM/kubectl-calls" 2>/dev/null && ok "...not executed" || bad "...executed: ${c##*; }"
+done
+sts="apiVersion: apps/v1\nkind: StatefulSet\nmetadata:\n  name: herdr\n  namespace: herdrnetes-exp008d-$NR\nspec: {}\n"
+pod="apiVersion: v1\nkind: Pod\nmetadata:\n  name: NAME\n  namespace: herdrnetes-exp008d-$NR\nspec:\n  containers:\n  - name: c\n    image: ghcr.io/x/h@sha256:$(printf 'b%.0s' {1..64})\n"
+newsim; o=$(wr "printf '$sts' >\$E/rendered/netcheck-pod.yaml; KW apply -f \$E/rendered/netcheck-pod.yaml"); has "a StatefulSet renamed to netcheck-pod.yaml is refused by the kind check" "rc=97" "$o"
+newsim; o=$(wr "printf '${pod//NAME/herdr}' >\$E/rendered/netcheck-pod.yaml; KW apply -f \$E/rendered/netcheck-pod.yaml"); has "a Pod not named netcheck is refused" "rc=97" "$o"
+newsim; o=$(wr "printf '${pod//NAME/netcheck}' >\$E/rendered/netcheck-pod.yaml; KW apply -f \$E/rendered/netcheck-pod.yaml"); has "the netcheck Pod itself is accepted (positive control)" "rc=0" "$o"
+o=$(L stub-exec "mkdir -p \"\$E/rendered\"; printf '$sts' >\$E/rendered/x.yaml; KW apply -f \$E/rendered/x.yaml; echo rc=\$?" 2>&1); has "full scope still accepts a run-namespace StatefulSet (full-D1 semantics unchanged)" "rc=0" "$o"
+
+echo "-- site-d1.env cannot change scope, mode, step, run, guards or IDP_CIDR under --net-only"
+newsim; printf 'D1_SCOPE=full\nD1_MODE=live\nSTEP=herdr\nARG=x\nRUN=0101-0101\nE=/nonexistent\nNS=herdrnetes-exp\nKW() { echo PWNED; }\nO() { echo PWNED; }\n_exec() { echo PWNED; }\n' >"$HXD/site-d1.env"
+r=$(nrun stub-exec "$NR" pre); chk "hostile site file: pre still runs as pre (exit 0)" 0 "$r"; hasnt "...no redefined guard ran" "PWNED" "$(cat "$SC/step.out")"
+r=$(nrun stub-exec "$NR" apply); chk "hostile site file: apply runs through the real KW" 0 "$r"; hasnt "...no PWNED" "PWNED" "$(cat "$SC/step.out")"
+has "...the namespace manifest was applied" "namespace.yaml" "$(cat "$SIM/kubectl-calls")"
+hasnt "...never the live namespace" "herdrnetes-exp " "$(cat "$SIM/kubectl-calls")"
+has "...evidence still in this RUN's tree" "MUTATE kubectl apply" "$(cat "$HXD/run/$NR/e/timeline.log")"
+hasnt "...no StatefulSet applied" "herdr-statefulset" "$(cat "$SIM/kubectl-calls")"
+newsim; echo 'IDP_CIDR=203.0.113.0/24' >"$HXD/site-d1.env"; r=$(nrun stub-exec "$NR" pre); chk "a site file that sets IDP_CIDR is refused under --net-only" 2 "$r"
+newsim; ln -s /dev/null "$HXD/site-d1.env"; r=$(nrun stub-exec "$NR" pre); chk "a symlinked site file is refused under --net-only" 2 "$r"
+
+echo "-- the approval record (pure check: no cluster, no git, fabricated inputs)"
+RV=$(printf '1%.0s' {1..40}); SH=$(printf '2%.0s' {1..64}); WS0=2026-12-01T14:00:00Z; WE0=2026-12-01T16:00:00Z; NOW=$(date -u -d 2026-12-01T15:00:00Z +%s)
+mkrec() { # mkrec <file> [key=value overrides...]: the 8-line record, mode 0600
+  local f=$1 run=$NR rev=$RV ctx=c1 uid=u1 sh=$SH ws=$WS0 we=$WE0 kv; shift
+  for kv in "$@"; do case $kv in run=*) run=${kv#*=} ;; rev=*) rev=${kv#*=} ;; ctx=*) ctx=${kv#*=} ;; uid=*) uid=${kv#*=} ;; sh=*) sh=${kv#*=} ;; ws=*) ws=${kv#*=} ;; we=*) we=${kv#*=} ;; esac; done
+  printf 'EXP008D-D1-NETWORK-PREFLIGHT-APPROVED-BY-OWNER/1\nrun=%s\nrevision=%s\ncontext=%s\nkube_system_uid=%s\nsite_env_sha256=%s\nwindow_start=%s\nwindow_end=%s\n' "$run" "$rev" "$ctx" "$uid" "$sh" "$ws" "$we" >"$f"; chmod 600 "$f"
+}
+RC=$SC/rec; mkdir -p "$RC"
+rc_chk() { # rc_chk <name> <expected-code> <file> [now] [window]
+  local o; o=$(L dry-run "netonly_record_check '$3' $NR c1 u1 $RV $SH ${4:-$NOW} ${5:-1}" 2>&1); chk "record: $1" "$2" "$o"; }
+mkrec "$RC/ok"; rc_chk "valid record accepted" ok "$RC/ok"
+rc_chk "missing" record:missing-or-not-regular "$RC/none"
+ln -s "$RC/ok" "$RC/link"; rc_chk "symlink refused" record:missing-or-not-regular "$RC/link"
+mkrec "$RC/gw"; chmod 664 "$RC/gw"; rc_chk "group-writable refused" record:group-or-world-writable "$RC/gw"
+mkrec "$RC/ro"; chmod 400 "$RC/ro"; rc_chk "mode 0400 accepted" ok "$RC/ro"
+: >"$RC/empty"; chmod 600 "$RC/empty"; rc_chk "empty refused" record:size "$RC/empty"
+{ cat "$RC/ok"; head -c 1100 /dev/zero | tr '\0' a; echo; } >"$RC/big"; chmod 600 "$RC/big"; rc_chk "over 1 KiB refused" record:size "$RC/big"
+sed 's/^run=/run=\r/' "$RC/ok" >"$RC/cr"; chmod 600 "$RC/cr"; rc_chk "carriage return refused" record:characters "$RC/cr"
+head -c -1 "$RC/ok" >"$RC/nonl"; chmod 600 "$RC/nonl"; rc_chk "missing final newline refused" record:characters "$RC/nonl"
+{ cat "$RC/ok"; echo '# note'; } >"$RC/cmt"; chmod 600 "$RC/cmt"; rc_chk "comment line refused" record:line-count "$RC/cmt"
+{ cat "$RC/ok"; echo; } >"$RC/blank"; chmod 600 "$RC/blank"; rc_chk "blank line refused" record:line-count "$RC/blank"
+sed '1s/.*/D1-approved-by-owner/' "$RC/ok" >"$RC/hdr"; chmod 600 "$RC/hdr"; rc_chk "the full-D1 approval line is not a network record" record:header "$RC/hdr"
+awk 'NR==2{a=$0;next} NR==3{print;print a;next} 1' "$RC/ok" >"$RC/order"; chmod 600 "$RC/order"; rc_chk "keys out of order refused" record:key-run "$RC/order"
+sed '4s/.*/run='"$NR"'/' "$RC/ok" >"$RC/dup"; chmod 600 "$RC/dup"; rc_chk "duplicate key refused" record:key-context "$RC/dup"
+mkrec "$RC/sub" run=11128-12001; rc_chk "substring RUN refused (exact match only)" record:mismatch-run "$RC/sub"
+mkrec "$RC/other" run=1129-0900; rc_chk "another RUN's record refused" record:mismatch-run "$RC/other"
+mkrec "$RC/rev" rev="$(printf '3%.0s' {1..40})"; rc_chk "other revision refused" record:mismatch-revision "$RC/rev"
+mkrec "$RC/ctx" ctx=c2; rc_chk "other context refused" record:mismatch-context "$RC/ctx"
+mkrec "$RC/uid" uid=u2; rc_chk "other kube-system UID refused" record:mismatch-kube_system_uid "$RC/uid"
+mkrec "$RC/sh" sh="$(printf '4%.0s' {1..64})"; rc_chk "changed site file refused" record:mismatch-site_env_sha256 "$RC/sh"
+mkrec "$RC/ectx" ctx=; rc_chk "empty context refused" record:key-context "$RC/ectx"
+rc_chk "before the window refused" record:outside-window "$RC/ok" "$(date -u -d 2026-12-01T13:59:59Z +%s)"
+rc_chk "at window_end refused (half-open window)" record:outside-window "$RC/ok" "$(date -u -d 2026-12-01T16:00:00Z +%s)"
+rc_chk "window start accepted" ok "$RC/ok" "$(date -u -d 2026-12-01T14:00:00Z +%s)"
+rc_chk "cleanup/report: an expired window is still accepted (window 0)" ok "$RC/ok" "$(date -u -d 2026-12-02T09:00:00Z +%s)" 0
+mkrec "$RC/w5" we=2026-12-01T19:00:01Z; rc_chk "window over 4 h refused" record:window-length "$RC/w5"
+mkrec "$RC/wrev" ws=2026-12-01T16:00:00Z we=2026-12-01T14:00:00Z; rc_chk "start after end refused" record:window-length "$RC/wrev"
+for wv in 2026-12-01T14:00:00 "2026-12-01 14:00:00Z" 2026-02-30T14:00:00Z 2026-12-01T14:00:00+00:00 "now"; do mkrec "$RC/wf" "ws=$wv"; rc_chk "window format '$wv' refused" record:window-format "$RC/wf"; done
+rc_chk "a non-numeric clock refused" record:bad-clock "$RC/ok" x
+
+echo "-- src_rev: the revision binding refuses a modified or extended checkout"
+GR=$SC/gitrepo; mkdir -p "$GR/stage-d/d1" "$GR/stage-d/k8s"; echo a >"$GR/stage-d/d1/f"; echo b >"$GR/stage-d/k8s/t.tmpl"
+git -C "$GR" init -q && git -C "$GR" add -A && git -C "$GR" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m t
+sr() { L dry-run "X008='$GR'; src_rev" 2>&1; }
+chk "src_rev on a clean checkout prints HEAD" "$(git -C "$GR" rev-parse HEAD)" "$(sr)"
+mkdir -p "$GR/stage-d/d1/__pycache__"; echo x >"$GR/stage-d/d1/__pycache__/c.pyc"; chk "src_rev ignores __pycache__" "$(git -C "$GR" rev-parse HEAD)" "$(sr)"
+echo x >"$GR/stage-d/k8s/extra.tmpl"; chk "src_rev refuses an untracked harness file" src:untracked-harness-file "$(sr)"; rm "$GR/stage-d/k8s/extra.tmpl"
+echo c >>"$GR/stage-d/d1/f"; chk "src_rev refuses a modified tracked file" src:tracked-changes "$(sr)"
+
+echo "-- live --net-only refusals (no cluster: they all stop before any kubectl call)"
+LH=$SC/lhome; LX=$LH/.cache/hxd; mkdir -p "$LX/d1-gateway"; cp "$GWFX2/in/metadata.json" "$GWFX2/in/ca.crt" "$GWFX2/in/server.crt" "$LX/d1-gateway/"
+printf 'CTX=c1\nPIN_KUBE_SYSTEM_UID=u1\nGATEWAY_SVC_DNS=gw.gwns.svc.cluster.local\nGATEWAY_NS=gwns\nGATEWAY_POD_LABEL_KEY=k\nGATEWAY_POD_LABEL_VALUE=v\nCRED_SECRET=c1\nPROBE_HOST=probe.invalid\nLIVE_HERDR_NS=livens\nSTORAGE_CLASS=sc1\nPOD_GATEWAY_NAME=gwx\nOIDC_EXPECT_ISSUER=https://idp.example.invalid/application/o/openshell/\nOIDC_EXPECT_CLIENT_ID=openshell-cli\nOIDC_EXPECT_AUDIENCE=openshell\nIMG_HA=ghcr.io/x/ha@sha256:%s\nIMG_HB=ghcr.io/x/hb@sha256:%s\nIMG_HB2=ghcr.io/x/hc@sha256:%s\n' "$(printf 'a%.0s' {1..64})" "$(printf 'b%.0s' {1..64})" "$(printf 'c%.0s' {1..64})" >"$LX/site-d1.env"
+# the fixture issuer is a placeholder (.invalid), which live refuses: use a test issuer that the fixture metadata does not carry only where the record is the subject
+sed -i 's|^OIDC_EXPECT_ISSUER=.*|OIDC_EXPECT_ISSUER=https://idp.test.example/o/|' "$LX/site-d1.env"
+lvn() { env -i HOME="$LH" PATH="$UVBIN:/usr/bin:/bin" D1_WORKSPACE=exp008d KUBECTL_BIN=/bin/true "$@" 2>&1; }
+o=$(lvn "$D/d1/staged1.sh" --live --net-only "$NR" pre); r=$?; chk "live --net-only with no network record refused (exit 2)" 2 "$r"; has "...names the network record" "owner-approval-d1-net-$NR" "$o"
+printf 'D1-approved-by-owner\n%s\n' "$NR" >"$LX/owner-approval-d1"
+o=$(lvn "$D/d1/staged1.sh" --live --net-only "$NR" pre); r=$?; chk "live --net-only does NOT fall back to owner-approval-d1" 2 "$r"; hasnt "...and did not reach the cluster step" "kube-system UID" "$o"
+rm -f "$LX/owner-approval-d1"
+SITESHA=$(sha256sum <"$LX/site-d1.env" | cut -c1-64); NWS=$(date -u -d '-30 min' +%FT%TZ); NWE=$(date -u -d '+60 min' +%FT%TZ)
+HEADREV=$(git -C "$X" rev-parse HEAD)
+printf 'EXP008D-D1-NETWORK-PREFLIGHT-APPROVED-BY-OWNER/1\nrun=%s\nrevision=%s\ncontext=c1\nkube_system_uid=u1\nsite_env_sha256=%s\nwindow_start=%s\nwindow_end=%s\n' "$NR" "$HEADREV" "$SITESHA" "$NWS" "$NWE" >"$LX/owner-approval-d1-net-$NR"; chmod 600 "$LX/owner-approval-d1-net-$NR"
+o=$(lvn "$D/d1/staged1.sh" --live "$NR" pre); r=$?; chk "plain --live never accepts the network record (exit 2)" 2 "$r"; has "...asks for the full D1 approval" "owner-approval-d1 containing" "$o"
+for s in herdr create ctl t1 t8 all; do o=$(lvn "$D/d1/staged1.sh" --live --net-only "$NR" "$s"); chk "live --net-only $s refused even with a valid record" 2 "$?"; done
+o=$(lvn HX_D1="$SC/elsewhere" "$D/d1/staged1.sh" --live --net-only "$NR" pre); chk "live --net-only refuses HX_D1 (record location is fixed)" 2 "$?"
+o=$(lvn LEASE_LIB=/dev/null "$D/d1/staged1.sh" --live --net-only "$NR" pre); chk "live --net-only refuses LEASE_LIB from the environment" 2 "$?"
+o=$(lvn KUBECTL_BIN=kubectl "$D/d1/staged1.sh" --live --net-only "$NR" pre); chk "live --net-only needs an absolute KUBECTL_BIN" 2 "$?"
+if [ -z "$(git -C "$X" status --porcelain --untracked-files=no -- . 2>&1)" ]; then
+  o=$(lvn "$D/d1/staged1.sh" --live --net-only "$NR" pre); r=$?; chk "valid record: authorization passes; pre then STOPs at the kube-system pin (exit 3, /bin/true kubectl)" 3 "$r"; has "...the pin, not the authorization, stopped it" "kube-system UID does not match" "$o"
+  o=$(lvn CTX=c2 "$D/d1/staged1.sh" --live --net-only "$NR" pre); r=$?; chk "valid record, different CTX in the environment: the site file's CTX wins and still matches (exit 3)" 3 "$r"
+  sed -i 's/^CTX=c1$/CTX=c2/' "$LX/site-d1.env"; o=$(lvn "$D/d1/staged1.sh" --live --net-only "$NR" pre); r=$?; chk "edited site file (hash no longer bound) refused" 2 "$r"; has "...reason" "site_env_sha256" "$o"; sed -i 's/^CTX=c2$/CTX=c1/' "$LX/site-d1.env"
+  o=$(lvn "$D/d1/staged1.sh" --live --net-only "$NR" cleanup); r=$?; [ "$r" != 2 ] && ok "cleanup passes the authorization with the same record (rc $r; no cluster here)" || bad "cleanup refused by authorization: $o"
+else
+  skip "live --net-only positive chain (needs a checkout with no tracked changes: the record binds HEAD)"
+fi
 echo "-- hygiene: no secrets, tokens, internal hostnames, or untracked placeholders"
 files=$(ls "$D"/k8s/* "$D"/d1/* "$T"/run.sh "$T"/stubs/* "$T"/golden/* 2>/dev/null)
 n1=$(grep -E -l 'sk-ant-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}' $files 2>/dev/null | wc -l); chk "no secret-shaped strings in k8s/, d1/, tests/d1" 0 "$n1"

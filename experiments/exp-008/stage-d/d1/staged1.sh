@@ -2,7 +2,9 @@
 # EXP-008 Stage D1 harness: the synthetic counter agent behind a real Kubernetes Herdr; NO model, NO spend.
 # D0 status: built and tested OFFLINE only. DRY-RUN IS THE DEFAULT AND THE ONLY MODE D0 EXERCISES.
 #
-#   staged1.sh [--dry-run|--stub-exec|--live] <RUN> <step> [arg]        RUN = MMDD-HHMM
+#   staged1.sh [--dry-run|--stub-exec|--live] [--net-only] <RUN> <step> [arg]        RUN = MMDD-HHMM
+#   --net-only   network preflight ONLY (pre, apply, net dns, idp, net verify, cleanup, report); with --live it needs the owner record
+#                $HX/owner-approval-d1-net-<RUN> (lib.sh netonly_record_check), never owner-approval-d1; every other step exits 2
 #
 #   steps (run in this order; each mutating step is single-attempt):
 #     pre      read-only guards, endpoint check, pre inventory, render manifests (Herdr image H_A)
@@ -41,20 +43,56 @@
 #   NEVER: port-forward, sandbox exec/forward/connect from the harness, provider/policy changes, loopback gateway endpoints
 set -uo pipefail
 HERE=$(cd "$(dirname "$(realpath "$0")")" && pwd)
-D1_MODE=dry-run
-case ${1:-} in --dry-run) D1_MODE=dry-run; shift ;; --stub-exec) D1_MODE=stub-exec; shift ;; --live) D1_MODE=live; shift ;; esac
-export D1_MODE
-[ "$#" -ge 2 ] || { echo "usage: staged1.sh [--dry-run|--stub-exec|--live] <RUN> <step> [arg]" >&2; exit 2; }
+D1_MODE=dry-run D1_SCOPE=full
+_m=0 _s=0
+while :; do  # at most one mode option and at most one --net-only, in either order, before <RUN>
+  case ${1:-} in
+  --dry-run | --stub-exec | --live) [ "$_m" = 0 ] || { echo "only one mode option" >&2; exit 2; }; _m=1; D1_MODE=${1#--}; shift ;;
+  --net-only) [ "$_s" = 0 ] || { echo "--net-only given twice" >&2; exit 2; }; _s=1; D1_SCOPE=net; shift ;;
+  *) break ;;
+  esac
+done
+readonly D1_MODE D1_SCOPE; export D1_MODE D1_SCOPE
+[ "$#" -ge 2 ] || { echo "usage: staged1.sh [--dry-run|--stub-exec|--live] [--net-only] <RUN> <step> [arg]" >&2; exit 2; }
 RUN=$1 STEP=$2 ARG=${3:-}
 case $STEP in net:*) ARG=${STEP#net:}; STEP=net ;; esac
 [[ $ARG =~ ^[A-Za-z0-9_-]{0,32}$ ]] || { echo "bad arg" >&2; exit 2; }
+# --net-only: the bounded network preflight and nothing else (d1-preflight.md 3.3). Refused before any side effect.
+if [ "$D1_SCOPE" = net ]; then
+  case $STEP in pre | apply | idp | cleanup | report) [ -z "$ARG" ] || { echo "--net-only: $STEP takes no argument" >&2; exit 2; } ;;
+  net) case $ARG in dns | verify) ;; *) echo "--net-only: net needs dns or verify" >&2; exit 2 ;; esac ;;
+  *) echo "--net-only: step '$STEP' is not permitted (only pre, apply, net dns, idp, net verify, cleanup, report)" >&2; exit 2 ;;
+  esac
+  # no code or library location from the environment under live --net-only
+  [ "$D1_MODE" != live ] || [ -z "${LEASE_LIB+x}${D1_HERE+x}" ] || { echo "refusing: LEASE_LIB/D1_HERE must not be set with --live --net-only" >&2; exit 2; }
+fi
 # shellcheck source=lib.sh
 . "$HERE/lib.sh" || exit 2
 d1_init "$RUN" || exit 2
 export STEP
 
 # ---- parameters (no internal names in the repository: the owner supplies them in $HX/site-d1.env)
-[ ! -r "$HX/site-d1.env" ] || . "$HX/site-d1.env"
+if [ "$D1_SCOPE" = net ]; then
+  # --net-only: the site file cannot move the run, change the step, or replace a guard: freeze them first. It is read ONCE; the
+  # bytes that are sourced are the bytes whose sha256 the owner's record binds. It must not carry IDP_CIDR (measured pod-side only).
+  readonly RUN NS SBX E R L HX WS GW_NS GWNAME D1_STEP0="$STEP" D1_ARG0="$ARG" D1_IDP0="${IDP_CIDR-}" D1_IDP0_SET="${IDP_CIDR+1}"
+  readonly -f K KW O _exec _kargv _flagbad _apply_scope_ok KXH KXP KXW KP3 client_start refuse stop fail once tx log _net_forbid \
+    netonly_gate netonly_record_check src_rev _utc_epoch d1_full_approval_ok sbx_discover inventory residue_inventory cleanup_all endpoint_ok
+  SITE_BUF= SITE_SHA=
+  if [ -e "$HX/site-d1.env" ]; then
+    [ ! -L "$HX/site-d1.env" ] && [ -f "$HX/site-d1.env" ] || { echo "refusing: $HX/site-d1.env is not a regular file" >&2; exit 2; }
+    SITE_BUF=$(cat "$HX/site-d1.env"; echo x); SITE_BUF=${SITE_BUF%x}
+    SITE_SHA=$(printf '%s' "$SITE_BUF" | sha256sum | cut -c1-64)
+    ! grep -q 'IDP_CIDR' <<<"$SITE_BUF" || { echo "refusing: site-d1.env must not set IDP_CIDR (it is measured by 'net dns' and passed to 'idp' only)" >&2; exit 2; }
+    # shellcheck source=/dev/null
+    . /dev/stdin <<<"$SITE_BUF"
+  fi
+  STEP=$D1_STEP0 ARG=$D1_ARG0
+  if [ -n "$D1_IDP0_SET" ]; then IDP_CIDR=$D1_IDP0; else unset IDP_CIDR; fi
+  readonly SITE_SHA
+else
+  [ ! -r "$HX/site-d1.env" ] || . "$HX/site-d1.env"
+fi
 # the site file must not move the run to another workspace after d1_init validated D1_WORKSPACE
 [ "${D1_WORKSPACE:-}" = "$WS" ] && ws_ok "$WS" || { echo "refusing: D1_WORKSPACE changed or unset after init ('${D1_WORKSPACE:-<unset>}' vs '$WS')" >&2; exit 2; }
 # live mode never runs on the placeholder defaults below: every site parameter must be set explicitly (site-d1.env or the environment)
@@ -69,6 +107,16 @@ if [ "$D1_MODE" = live ]; then
   case $OIDC_EXPECT_ISSUER in *.invalid/* | *.invalid) echo "live mode: OIDC_EXPECT_ISSUER still has its placeholder value" >&2; exit 2 ;; esac
   GW_REQUIRE_SERVER_CERT=1   # live: the public server certificate chain + Service-name check is mandatory
 fi
+# live --net-only: the owner's network-preflight record must bind this RUN, this checkout, the FINAL CTX (after the site file), the
+# kube-system pin, the site file and (except cleanup/report) the current UTC time. No fallback to owner-approval-d1.
+if [ "$D1_SCOPE" = net ] && [ "$D1_MODE" = live ]; then
+  [[ ${KUBECTL_BIN:-} = /* ]] && [ -x "$KUBECTL_BIN" ] && [ -n "${CTX:-}" ] && [ -n "${PIN_KUBE_SYSTEM_UID:-}" ] || { echo "live --net-only needs CTX, PIN_KUBE_SYSTEM_UID and an absolute, executable KUBECTL_BIN" >&2; exit 2; }
+  [ -n "$SITE_SHA" ] || { echo "live --net-only needs $HX/site-d1.env (the approval record binds its sha256)" >&2; exit 2; }
+  case $STEP in cleanup | report) _w=0 ;; *) _w=1 ;; esac
+  _why=$(netonly_gate "$_w" "$SITE_SHA") || { echo "network-preflight authorization refused: $_why ($HX/owner-approval-d1-net-$RUN)" >&2; exit 2; }
+  readonly CTX KUBECTL_BIN PIN_KUBE_SYSTEM_UID
+fi
+[ "$D1_SCOPE" = full ] || echo "$(date -u +%FT%TZ) scope=net mode=$D1_MODE step=$STEP${ARG:+ $ARG}" >>"$E/auth-scope"
 GATEWAY_SVC_DNS=${GATEWAY_SVC_DNS:-openshell.gateway-ns.svc.cluster.local}
 GATEWAY_NS=${GATEWAY_NS:-gateway-ns} GATEWAY_POD_LABEL_KEY=${GATEWAY_POD_LABEL_KEY:-app.kubernetes.io/name} GATEWAY_POD_LABEL_VALUE=${GATEWAY_POD_LABEL_VALUE:-openshell}
 CRED_SECRET=${CRED_SECRET:-exp008d-gateway-credential} PROBE_HOST=${PROBE_HOST:-example.com}
@@ -304,6 +352,7 @@ step_herdr() { # the StatefulSet: needs the owner's Secret (checked by NAME only
   once herdr
   # live: the network preflight must have passed in this run (protocol order); tests can require it with D1_REQUIRE_NET=1
   if [ "$D1_MODE" = live ] || [ "${D1_REQUIRE_NET:-0}" = 1 ]; then grep -qx pass "$E/obs/net-verify.verdict" 2>/dev/null || stop "network preflight 'net verify' has not passed in this run"; fi
+  inventory_openshell_backfill   # a RUN whose pre ran under --net-only gets its OpenShell pre-lists here, before any OpenShell mutation
   if ! dry; then K -n "$NS" get secret "$CRED_SECRET" -o name >/dev/null 2>&1 || stop "Secret $CRED_SECRET is not present in $NS (owner step)"; else K -n "$NS" get secret "$CRED_SECRET" -o name >/dev/null; fi
   if ! dry; then K -n "$NS" get configmap "$GW_CM" -o name >/dev/null 2>&1 || stop "ConfigMap $GW_CM is not present in $NS (apply step)"; else K -n "$NS" get configmap "$GW_CM" -o name >/dev/null; fi
   KW apply -f "$E/rendered/herdr-statefulset.yaml" || stop "apply herdr-statefulset failed"
@@ -486,7 +535,7 @@ step_report() {
   echo "events:"; [ -r "$E/events.tsv" ] && cat "$E/events.tsv"
   input_account
   echo "universal_automatic_recovery=$(universal_claim)"
-  [ -r "$E/obs/gates.txt" ] && cat "$E/obs/gates.txt"
+  if [ -r "$E/obs/gates.txt" ]; then cat "$E/obs/gates.txt"; fi   # a run without D-T steps (e.g. --net-only) has no gates: not an error
 }
 
 run_step() {
