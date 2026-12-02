@@ -534,11 +534,24 @@ t("P3 pod: own tmpfs state dir, restart Never, restricted context", any(v["name"
 t("P3 pod: uses script(1) pty and the run sandbox only", "script -qefc" in p3c["args"][0] and "hn-attach exp008d-1128-1200" in p3c["args"][0])
 pol = docs[("NetworkPolicy", "herdr-egress")]["spec"]["podSelector"]["matchLabels"]
 t("egress policy selects the egress-profile label (covers Herdr and P3)", pol == {"herdrnetes.io/egress-profile": "herdr"} and spec["template"]["metadata"]["labels"]["herdrnetes.io/egress-profile"] == "herdr")
+# RUN 1202-0727 regression: HN_ATTACH_STATE_DIR was the hn-attach-run emptyDir mount point itself (root-owned), so the
+# entrypoint's chmod 0700 failed (EPERM) and herdr-0 crash-looped. It must be a strict child of that mount (UID-1000-created),
+# and the harness's fixed hnlog script must read <that dir>/hn-attach.log (hn-attach writes $HN_ATTACH_STATE_DIR/hn-attach.log).
+def state_child(ctr, vols):
+    mp = [m["mountPath"] for m in ctr["volumeMounts"] if m["name"] == "hn-attach-run"]
+    sd = [e["value"] for e in ctr["env"] if e["name"] == "HN_ATTACH_STATE_DIR"]
+    ok = len(mp) == 1 and len(sd) == 1 and vols["hn-attach-run"]["emptyDir"].get("medium") == "Memory"
+    return (sd[0] if ok and sd[0].startswith(mp[0].rstrip("/") + "/") and "/.." not in sd[0] else None)
+sts_sd = state_child(c, vols)
+t("Herdr pod: HN_ATTACH_STATE_DIR is a strict child of the tmpfs hn-attach-run mount, not its root", sts_sd == "/run/hn-attach/state")
+t("P3 pod: HN_ATTACH_STATE_DIR is a strict child of its tmpfs hn-attach-run mount, not its root", sts_sd is not None and state_child(p3c, {v["name"]: v for v in p3s["volumes"]}) == sts_sd)
+hnlog = re.search(r"^\s*\[hnlog\]='cat -- (\S+) 2>/dev/null'$", open(sys.argv[2]).read(), re.M)
+t("harness hnlog reads <HN_ATTACH_STATE_DIR>/hn-attach.log", hnlog is not None and sts_sd is not None and hnlog.group(1) == sts_sd + "/hn-attach.log")
 bad = [n for n, ok in res if not ok]
 for n, ok in res: print(("ok   " if ok else "FAIL ") + n)
 sys.exit(1 if bad else 0)
 PY
-o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" UV_CACHE_DIR="$HOME/.cache/uv" uv run --no-project --offline --with pyyaml python -I "$SC/check.py" "$SC/r" 2>&1); rc=$?
+o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" UV_CACHE_DIR="$HOME/.cache/uv" uv run --no-project --offline --with pyyaml python -I "$SC/check.py" "$SC/r" "$D/d1/lib.sh" 2>&1); rc=$?
 while IFS= read -r l; do case $l in "ok   "*) PASS=$((PASS + 1)); echo "ok   manifest: ${l#ok   }" ;; "FAIL "*) FAIL=$((FAIL + 1)); echo "FAIL manifest: ${l#FAIL }" ;; *) [ -n "$l" ] && { FAIL=$((FAIL + 1)); echo "FAIL manifest check: $l"; } ;; esac; done <<<"$o"
 rm -rf "$SC/r2"; env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" RUN=1128-1200 HERDR_IMAGE=ghcr.io/x/h@sha256:$(printf 'a%.0s' {1..64}) GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=cred POD_GATEWAY_NAME=gwx IDP_CIDR=192.0.2.0/24 RENDER_ALLOW_PLACEHOLDER=1 "$D/k8s/render.sh" "$SC/r2" >/dev/null
 [ -e "$SC/r2/networkpolicy-idp.yaml" ] && ok "IDP_CIDR renders the optional IdP policy" || bad "idp policy missing"

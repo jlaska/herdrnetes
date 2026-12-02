@@ -358,7 +358,7 @@ declare -A HXS=(
   [session]='f=$(find /home/herdr -maxdepth 6 -name session.json 2>/dev/null | head -n 1); [ -n "$f" ] && cat -- "$f"'
   [backups]='for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done'
   [hclock]='date +%s%3N'
-  [hnlog]='cat -- /run/hn-attach/hn-attach.log 2>/dev/null'
+  [hnlog]='cat -- /run/hn-attach/state/hn-attach.log 2>/dev/null'
   # D1 credential-file preflight: who the container runs as, and the mounted Secret file's type, mode and owner, plus
   # whether this UID can OPEN it. `(: <f)` opens and closes without reading; the content is never read or printed.
   [credperm]='f=${HN_ATTACH_CRED_FILE:-/var/run/hn-attach/credential/env}; echo "uid=$(id -u) gid=$(id -g) groups=$(id -G | tr " " ,)"; if [ -e "$f" ]; then echo "target=$(stat -L -c "%F|%a|%u|%g" -- "$f")"; else echo "target=missing"; fi; if (: <"$f") 2>/dev/null; then echo "readable=yes"; else echo "readable=no"; fi'
