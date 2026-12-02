@@ -42,7 +42,7 @@ spec:
         - name: HN_ATTACH_CRED_FILE
           value: /var/run/hn-attach/credential/env
         - name: HN_ATTACH_STATE_DIR
-          value: /run/hn-attach
+          value: /run/hn-attach/state
         # Same non-secret gateway bootstrap as the Herdr pod (same ConfigMap, same paths).
         - name: OPENSHELL_SYSTEM_GATEWAY_DIR
           value: /etc/openshell-d1

@@ -37,7 +37,7 @@
 #   kubectl, only in the run namespace herdrnetes-exp008d-<RUN> (never herdrnetes-exp):
 #     apply -f $E/rendered/*.yaml (Namespace == run ns; Service, StatefulSet, NetworkPolicy in the run ns only)
 #     set image statefulset/herdr herdr=<name@sha256:digest>     delete pod herdr-0 --grace-period=30 | 0 --force
-#     rollout status statefulset/herdr --timeout=<N>s            delete pvc -l herdrnetes.io/run-id=<RUN>
+#     rollout status statefulset/herdr --timeout=<N>s            delete pvc -l herdrnetes.io/run-id=<RUN> --wait=false
 #     delete namespace <run ns> --wait=false  (only with this run's label)
 #   herdr (inside herdr-0): pane read|list|send-text|send-keys|close|split, workspace create, status/server status
 #   openshell (operator side): sandbox create (exact argv, once), sandbox delete (only the id this run created), get/list
@@ -87,7 +87,7 @@ if [ "$D1_SCOPE" = net ]; then
     D1_IDPS0="${IDP_CIDRS-}" D1_IDPS0_SET="${IDP_CIDRS+1}"
   readonly -f ip4_int ip4_ok ip4_in_cidr ip4_reserved ip4_private ip4_strict ip4_public_why _ip4_sort idp_cidrs_canon idp_dns_set idp_cidrs_ok idp_ip_verdict idp_cidr_ok net_verdict
   readonly -f K KW O _exec _kargv _flagbad _apply_scope_ok KXH KXP KXW KP3 client_start refuse stop fail once tx log _net_forbid \
-    netonly_gate netonly_record_check src_rev _utc_epoch d1_full_approval_ok sbx_discover inventory residue_inventory cleanup_all endpoint_ok
+    netonly_gate netonly_record_check src_rev _utc_epoch d1_full_approval_ok sbx_discover ns_ownership inventory residue_inventory cleanup_all endpoint_ok
   # NOT sourced: strict KEY=value lines, allowlisted keys, no shell metacharacters (a sourced file could redefine any guard or command).
   SITE_KEYS=" CTX KUBECTL_BIN OPENSHELL_BIN PIN_KUBE_SYSTEM_UID D1_WORKSPACE IMG_HA IMG_HB IMG_HB2 GATEWAY_NS GATEWAY_SVC_DNS GATEWAY_POD_LABEL_KEY GATEWAY_POD_LABEL_VALUE POD_GATEWAY_NAME OIDC_EXPECT_ISSUER OIDC_EXPECT_CLIENT_ID OIDC_EXPECT_AUDIENCE CRED_SECRET PROBE_HOST LIVE_HERDR_NS STORAGE_CLASS "
   # live: every site parameter must come from the hash-bound file, never from the environment (D1_WORKSPACE was validated already)

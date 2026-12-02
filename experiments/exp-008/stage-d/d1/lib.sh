@@ -258,7 +258,7 @@ KW() {
     case $f in
     "apply -f $E/rendered/namespace.yaml" | "apply -f $E/rendered/networkpolicy.yaml" | "apply -f $E/rendered/gateway-config.yaml" | \
       "apply -f $E/rendered/networkpolicy-idp.yaml" | "apply -f $E/rendered/netcheck-pod.yaml") w=1 ;;
-    "$nsx delete pod netcheck --wait=true --timeout=60s" | "$nsx delete pvc -l herdrnetes.io/run-id=$RUN" | "delete namespace $NS --wait=false") w=0 ;;
+    "$nsx delete pod netcheck --wait=true --timeout=60s" | "$nsx delete pvc -l herdrnetes.io/run-id=$RUN --wait=false" | "delete namespace $NS --wait=false") w=0 ;;
     *) refuse "KW $f (not permitted under network-preflight-only authorization)"; return 97 ;;
     esac
     if [ "$D1_MODE" = live ]; then
@@ -277,7 +277,9 @@ KW() {
     [[ ${f##*=} =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || { refuse "KW $f (image must be a digest)"; return 97; } ;;
   "$nsx delete pod $HPOD --grace-period=30" | "$nsx delete pod $HPOD --grace-period=0 --force") ;;
   "$nsx rollout status statefulset/$HSTS --timeout="[0-9]*s) ;;
-  "$nsx delete pvc -l herdrnetes.io/run-id=$RUN") ;;
+  # --wait=false (RUN 1202-0727): a blocking PVC delete waits on kubernetes.io/pvc-protection while a (crash-looping) StatefulSet pod
+  # still mounts the claim, and that pod only goes when the namespace is deleted AFTER this call: a circular wait (~78 min observed).
+  "$nsx delete pvc -l herdrnetes.io/run-id=$RUN --wait=false") ;;
   "$nsx delete pod p3 --wait=true --timeout=60s") ;;
   "$nsx delete pod netcheck --wait=true --timeout=60s") ;;
   "delete namespace $NS --wait=false")
@@ -358,7 +360,7 @@ declare -A HXS=(
   [session]='f=$(find /home/herdr -maxdepth 6 -name session.json 2>/dev/null | head -n 1); [ -n "$f" ] && cat -- "$f"'
   [backups]='for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done'
   [hclock]='date +%s%3N'
-  [hnlog]='cat -- /run/hn-attach/hn-attach.log 2>/dev/null'
+  [hnlog]='cat -- /run/hn-attach/state/hn-attach.log 2>/dev/null'
   # D1 credential-file preflight: who the container runs as, and the mounted Secret file's type, mode and owner, plus
   # whether this UID can OPEN it. `(: <f)` opens and closes without reading; the content is never read or printed.
   [credperm]='f=${HN_ATTACH_CRED_FILE:-/var/run/hn-attach/credential/env}; echo "uid=$(id -u) gid=$(id -g) groups=$(id -G | tr " " ,)"; if [ -e "$f" ]; then echo "target=$(stat -L -c "%F|%a|%u|%g" -- "$f")"; else echo "target=missing"; fi; if (: <"$f") 2>/dev/null; then echo "readable=yes"; else echo "readable=no"; fi'
@@ -1018,10 +1020,22 @@ residue_inventory() { # residue by run label / prefix; prints one line per findi
 #  1 local harness processes (the scripted Herdr client): only the PIDs this run recorded
 #  2 sandbox: discovery-gated; delete only when discovery=present (id/name/label guards re-checked inside O)
 #  3 wait for the sandbox and its workload pod to be gone (the workload pod lives outside the run namespace)
-#  4 run namespace: only if it carries this run's label; PVCs by label first, then the namespace
+#  4 run namespace: ownership is decided ONCE (ns_ownership) before any namespace-local delete. PVCs and the namespace are deleted only when
+#    sandbox discovery permitted teardown (rc=0) AND the namespace carries this run's label; otherwise BOTH are kept for the owner. PVCs go
+#    first, by label (--wait=false: never waits on a pod that mounts them), then the namespace.
 #  5 residue inventory, post inventory, restore-check verdict
+# ns_ownership: owned | absent | foreign:<label|unlabelled> | unknown:<why>. Only an explicit NotFound is "absent"; any other lookup failure is
+# "unknown" and never authorizes a delete. Dry-run cannot read the cluster and reports "owned" so the golden transcript shows the delete forms.
+ns_ownership() {
+  local lab err=$E/obs/ns-lookup.err
+  dry && { echo owned; return 0; }
+  if lab=$(K get namespace "$NS" -o jsonpath='{.metadata.labels.herdrnetes\.io/run-id}' 2>"$err"); then
+    [ "$lab" = "$RUN" ] && echo owned || echo "foreign:${lab:-unlabelled}"
+  elif grep -q -E '\(NotFound\)' "$err" 2>/dev/null; then echo absent
+  else echo unknown:namespace-lookup-failed; fi
+}
 cleanup_all() {
-  local disc rc=0
+  local disc own rc=0
   if [ -s "$E/client.pid" ]; then
     local p; p=$(cat "$E/client.pid")
     if [[ $p =~ ^[0-9]+$ ]] && ! dry; then kill -0 "$p" 2>/dev/null && kill "$p" 2>/dev/null; else tx "LOCAL kill-recorded-client-pid $p"; fi
@@ -1047,15 +1061,23 @@ cleanup_all() {
   fi
   # run namespace: only when this run applied it (done-apply is written BEFORE the apply, so a partial apply is covered)
   if [ -e "$E/done-apply" ]; then
-    # p3 exists only after create (t7a); --net-only cleanup reaches this point only when no full-D1 step ever ran
-    if [ "${D1_SCOPE:-full}" != net ] && K -n "$NS" get pod p3 -o name >/dev/null 2>&1; then KW -n "$NS" delete pod p3 --wait=true --timeout=60s >/dev/null 2>&1 || log "cleanup: p3 pod delete failed"; fi
-    K -n "$NS" get pod netcheck -o name >/dev/null 2>&1 && { KW -n "$NS" delete pod netcheck --wait=true --timeout=60s >/dev/null 2>&1 || log "cleanup: netcheck pod delete failed"; }
-    KW -n "$NS" delete pvc -l "herdrnetes.io/run-id=$RUN" >/dev/null 2>&1 || log "cleanup: pvc delete by label failed or refused"
-    if [ "$rc" = 0 ]; then
-      if dry || K get namespace "$NS" -o name >/dev/null 2>&1; then
+    own=$(ns_ownership); log "cleanup: run namespace ownership: $own"
+    case $own in
+    owned)
+      # p3 exists only after create (t7a); --net-only cleanup reaches this point only when no full-D1 step ever ran
+      if [ "${D1_SCOPE:-full}" != net ] && K -n "$NS" get pod p3 -o name >/dev/null 2>&1; then KW -n "$NS" delete pod p3 --wait=true --timeout=60s >/dev/null 2>&1 || log "cleanup: p3 pod delete failed"; fi
+      K -n "$NS" get pod netcheck -o name >/dev/null 2>&1 && { KW -n "$NS" delete pod netcheck --wait=true --timeout=60s >/dev/null 2>&1 || log "cleanup: netcheck pod delete failed"; }
+      if [ "$rc" = 0 ]; then
+        # nonblocking: the PVCs are marked for deletion and finish when the namespace deletion removes the pod that mounts them; the bounded
+        # namespace wait and residue_inventory (pv lines claimed by $NS) below decide whether anything is still outstanding
+        KW -n "$NS" delete pvc -l "herdrnetes.io/run-id=$RUN" --wait=false >/dev/null 2>&1 || log "cleanup: pvc delete by label failed or refused"
         KW delete namespace "$NS" --wait=false >/dev/null 2>&1 || { log "cleanup: namespace delete failed or refused"; rc=1; }
-      else log "cleanup: run namespace not present (apply never created it)"; fi
-    else log "cleanup: namespace kept because the sandbox is not confirmed gone (its workload pod is outside the namespace)"; fi
+      else log "cleanup: namespace and PVCs kept because the sandbox is not confirmed gone (its workload pod is outside the namespace)"; fi ;;
+    absent) log "cleanup: run namespace not present (apply never created it, or an earlier cleanup removed it)" ;;
+    *)
+      log "cleanup: namespace, PVCs and pods kept: run namespace ownership is $own (owner inspection required)"
+      echo "namespace $NS ownership=$own (namespace, PVCs and pods kept)" >>"$E/obs/residue-owner.txt"; rc=1 ;;
+    esac
   fi
   if ! dry && [ "$rc" = 0 ]; then
     local i=0; while [ "$i" -lt 45 ] && [ -n "$(K get namespace "$NS" -o name 2>/dev/null)" ]; do i=$((i + 1)); sleep "${POLL_S:-4}"; done

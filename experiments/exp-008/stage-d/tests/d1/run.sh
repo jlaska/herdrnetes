@@ -256,6 +256,7 @@ rm -f "$SIM/fail-rollout"; r=$(runstep cleanup); has "5c cleanup deleted the san
 newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; runstep create >/dev/null; touch "$SIM/delete-fail"; : >"$SIM/kubectl-calls"
 r=$(runstep cleanup); [ "$r" != 0 ] && ok "5d cleanup reports failure when the sandbox cannot be deleted (rc=$r)" || bad "5d cleanup returned 0"
 hasnt "5d namespace not deleted while the sandbox may remain" "delete namespace" "$(cat "$SIM/kubectl-calls")"
+hasnt "5d ...and no PVC delete call (PVCs kept with the namespace)" "delete pvc" "$(cat "$SIM/kubectl-calls")"
 # 5e: ambiguous discovery -> no delete at all
 newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; runstep create >/dev/null; touch "$SIM/get-fail"; : >"$SIM/openshell-calls"
 r=$(runstep cleanup); hasnt "5e ambiguous discovery: no delete attempted" "sandbox delete" "$(cat "$SIM/openshell-calls")"
@@ -288,6 +289,76 @@ newsim; upto; runstep create >/dev/null; chk "5j normal create: create-state=ver
 newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; r=$(runstep cleanup); r2=$(runstep cleanup)
 hasnt "5f every kubectl call in cleanup names only the run namespace, openshell or cluster-scoped reads" "herdrnetes-exp " "$(cat "$SIM/kubectl-calls")"
 mutating=$(grep -E ' (delete|apply|set|rollout) ' "$SIM/kubectl-calls" | grep -v -E 'herdrnetes-exp008d-1128-1200|apply -f .*/e/rendered/' | wc -l); chk "5f no mutating call outside the run namespace" 0 "$mutating"
+# 5l: run-labelled PVC deletion is nonblocking (RUN 1202-0727: a blocking `delete pvc` waited ~78 min on a CrashLoopBackOff pod that mounted the
+# claim and that only the later namespace delete would remove). Exact form only, in both scopes; the namespace, sandbox and restoration guards are unchanged.
+PVCOK='KW -n "$NS" delete pvc -l "herdrnetes.io/run-id=$RUN" --wait=false'
+for sc in full net; do
+  newsim; o=$(L dry-run "D1_SCOPE=$sc; $PVCOK; echo RC=\$?; grep -c . \"\$E/refused.log\"" 2>/dev/null)
+  chk "5l $sc-scope KW accepts the exact nonblocking PVC delete" "RC=0 0" "$(tr '\n' ' ' <<<"$o" | sed 's/ $//')"
+  refused "5l $sc-scope blocking PVC delete (no --wait=false)" dry-run "D1_SCOPE=$sc; KW -n \$NS delete pvc -l herdrnetes.io/run-id=\$RUN"
+  refused "5l $sc-scope PVC delete --wait=true" dry-run "D1_SCOPE=$sc; KW -n \$NS delete pvc -l herdrnetes.io/run-id=\$RUN --wait=true"
+  refused "5l $sc-scope PVC delete of another run's label" dry-run "D1_SCOPE=$sc; KW -n \$NS delete pvc -l herdrnetes.io/run-id=0101-0101 --wait=false"
+  refused "5l $sc-scope PVC delete by a label prefix of the run" dry-run "D1_SCOPE=$sc; KW -n \$NS delete pvc -l herdrnetes.io/run-id=1128 --wait=false"
+  refused "5l $sc-scope PVC delete --all --wait=false" dry-run "D1_SCOPE=$sc; KW -n \$NS delete pvc --all --wait=false"
+  refused "5l $sc-scope PVC delete by name" dry-run "D1_SCOPE=$sc; KW -n \$NS delete pvc workspace-herdr-0 --wait=false"
+  refused "5l $sc-scope PVC delete forced" dry-run "D1_SCOPE=$sc; KW -n \$NS delete pvc -l herdrnetes.io/run-id=\$RUN --wait=false --grace-period=0 --force"
+  refused "5l $sc-scope PVC delete in the live namespace" dry-run "D1_SCOPE=$sc; KW -n herdrnetes-exp delete pvc -l herdrnetes.io/run-id=\$RUN --wait=false"
+  refused "5l $sc-scope PVC delete in another run's namespace" dry-run "D1_SCOPE=$sc; KW -n herdrnetes-exp008d-0101-0101 delete pvc -l herdrnetes.io/run-id=\$RUN --wait=false"
+  refused "5l $sc-scope PVC delete without a namespace" dry-run "D1_SCOPE=$sc; KW delete pvc -l herdrnetes.io/run-id=\$RUN --wait=false"
+done
+chk "5l golden transcript carries the nonblocking PVC delete" 1 "$(grep -c -x -F 'KW -n herdrnetes-exp008d-1128-1200 delete pvc -l herdrnetes.io/run-id=1128-1200 --wait=false' "$T/golden/dry-all-transcript.txt")"
+chk "5l golden transcript has no blocking PVC delete" 0 "$(grep 'delete pvc' "$T/golden/dry-all-transcript.txt" | grep -c -v -- ' --wait=false$')"
+# a crash-looping herdr-0 still mounts the claim: cleanup must not wait on it, and must still delete the (labelled) namespace that releases it
+newsim; echo absent >"$SIM/phase"; upto; runstep create >/dev/null; touch "$SIM/pvc-mounted"; : >"$SIM/kubectl-calls"; t0=$(date +%s); r=$(runstep cleanup); t1=$(date +%s)
+chk "5l cleanup with the PVC still mounted completes (rc 0)" 0 "$r"; [ $((t1 - t0)) -lt 60 ] && ok "5l ...without a long wait ($((t1 - t0)) s)" || bad "5l cleanup took $((t1 - t0)) s"
+chk "5l ...no blocking PVC wait reached the cluster" absent "$([ -e "$SIM/pvc-blocking-wait" ] && echo present || echo absent)"
+has "5l ...PVC delete issued nonblocking" "delete pvc -l herdrnetes.io/run-id=1128-1200 --wait=false" "$(cat "$SIM/kubectl-calls")"
+chk "5l ...no other PVC delete form" 0 "$(grep 'delete pvc' "$SIM/kubectl-calls" | grep -c -v -- ' --wait=false$')"
+a=$(firstline "$SIM/kubectl-calls" "delete pvc"); b=$(firstline "$SIM/kubectl-calls" "delete namespace"); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && ok "5l ...then the namespace, which removes the pod" || bad "5l pvc [$a] / namespace [$b] order"
+chk "5l ...the pod that mounted the PVC is gone with the namespace" absent "$([ -e "$SIM/pvc-mounted" ] && echo present || echo absent)"
+chk "5l ...nothing refused" "" "$(cat "$HXD/run/1128-1200/e/refused.log")"
+has "5l ...restoration matches-pre when nothing is outstanding" "restoration=matches-pre" "$(cat "$HXD/run/1128-1200/e/obs/restoration.txt")"
+# 5m ownership guard (PR #61): PVCs and the namespace are deleted only when sandbox discovery permits teardown AND the namespace carries this
+# run's label. Every case below proves that NO PVC delete call reached the cluster, not merely that the namespace was kept.
+# another run's label -> namespace, PVCs and pods kept; cleanup incomplete; the decision is made before any KW call (nothing refused)
+newsim; echo absent >"$SIM/phase"; upto; runstep create >/dev/null; echo 0101-0101 >"$SIM/ns-label"; touch "$SIM/netcheck-exists"; : >"$SIM/kubectl-calls"; r=$(runstep cleanup)
+[ "$r" != 0 ] && ok "5m namespace with another run's label: cleanup incomplete (rc=$r)" || bad "5m namespace label mismatch reported clean"
+hasnt "5m ...namespace delete never reached the cluster" "delete namespace" "$(cat "$SIM/kubectl-calls")"
+hasnt "5m ...no PVC delete call" "delete pvc" "$(cat "$SIM/kubectl-calls")"
+hasnt "5m ...no pod delete call in a namespace this run does not own" "delete pod" "$(cat "$SIM/kubectl-calls")"
+has "5m ...owner residue names the foreign label" "ownership=foreign:0101-0101" "$(cat "$HXD/run/1128-1200/e/obs/residue-owner.txt")"
+chk "5m ...decided before any mutating call (nothing refused)" "" "$(cat "$HXD/run/1128-1200/e/refused.log")"
+# missing run label -> kept, no PVC delete
+newsim; echo absent >"$SIM/phase"; upto; runstep create >/dev/null; : >"$SIM/ns-label"; : >"$SIM/kubectl-calls"; r=$(runstep cleanup)
+[ "$r" != 0 ] && ok "5m namespace without the run label: cleanup incomplete (rc=$r)" || bad "5m unlabelled namespace: rc=$r"
+hasnt "5m ...unlabelled: namespace kept" "delete namespace" "$(cat "$SIM/kubectl-calls")"; hasnt "5m ...unlabelled: no PVC delete call" "delete pvc" "$(cat "$SIM/kubectl-calls")"
+has "5m ...unlabelled: owner residue" "ownership=foreign:unlabelled" "$(cat "$HXD/run/1128-1200/e/obs/residue-owner.txt")"
+# a failed namespace lookup (not NotFound) never authorizes a delete
+newsim; echo absent >"$SIM/phase"; upto; runstep create >/dev/null; touch "$SIM/fail-ns-lookup"; : >"$SIM/kubectl-calls"; r=$(runstep cleanup)
+[ "$r" != 0 ] && ok "5m namespace lookup failed: cleanup incomplete (rc=$r)" || bad "5m failed namespace lookup reported clean"
+hasnt "5m ...lookup failed: namespace kept" "delete namespace" "$(cat "$SIM/kubectl-calls")"; hasnt "5m ...lookup failed: no PVC delete call" "delete pvc" "$(cat "$SIM/kubectl-calls")"
+has "5m ...lookup failed: recorded as unknown, never absent" "ownership=unknown:namespace-lookup-failed" "$(cat "$HXD/run/1128-1200/e/obs/residue-owner.txt")"
+# namespace already absent: repeated cleanup stays safe and clean
+newsim; echo absent >"$SIM/phase"; upto; runstep create >/dev/null; r=$(runstep cleanup); chk "5m first cleanup: rc 0" 0 "$r"
+: >"$SIM/kubectl-calls"; r=$(runstep cleanup); chk "5m repeated cleanup with the namespace gone: rc 0" 0 "$r"
+hasnt "5m ...repeat: no PVC delete call" "delete pvc" "$(cat "$SIM/kubectl-calls")"; hasnt "5m ...repeat: no namespace delete call" "delete namespace" "$(cat "$SIM/kubectl-calls")"
+has "5m ...repeat: absence logged" "run namespace not present" "$(cat "$SC/step.out" "$HXD/run/1128-1200/e/"*.log 2>/dev/null)"
+# defense in depth unchanged: KW itself still refuses a namespace delete when the label is another run's
+newsim; o=$(L stub-exec 'mkdir -p "$E/obs"; touch "$SIM/ns-exists"; echo 0101-0101 >"$SIM/ns-label"; KW delete namespace "$NS" --wait=false; echo RC=$?' 2>&1); has "5m KW still refuses a namespace delete with another run's label" "RC=97" "$o"
+# ambiguous sandbox discovery keeps the namespace AND its PVCs (no PVC delete call)
+newsim; upto; runstep create >/dev/null; touch "$SIM/get-fail" "$SIM/pvc-mounted"; : >"$SIM/kubectl-calls"; : >"$SIM/openshell-calls"; r=$(runstep cleanup)
+[ "$r" != 0 ] && ok "5m ambiguous discovery: cleanup incomplete (rc=$r)" || bad "5m ambiguous discovery reported clean"
+hasnt "5m ...namespace kept" "delete namespace" "$(cat "$SIM/kubectl-calls")"; hasnt "5m ...no sandbox delete" "sandbox delete" "$(cat "$SIM/openshell-calls")"
+hasnt "5m ...ambiguous discovery: no PVC delete call" "delete pvc" "$(cat "$SIM/kubectl-calls")"
+chk "5l ...and cleanup did not block on the mounted PVC" absent "$([ -e "$SIM/pvc-blocking-wait" ] && echo present || echo absent)"
+has "5l ...restoration is not claimed clean" "restoration=NOT-CLEAN" "$(cat "$HXD/run/1128-1200/e/obs/restoration.txt")"
+# a Longhorn PV still claimed by the run namespace after the bounded namespace wait is residue: never a clean restoration claim
+newsim; echo absent >"$SIM/phase"; upto; runstep create >/dev/null; echo "pvc-0d1e herdrnetes-exp008d-1128-1200/workspace-herdr-0" >"$SIM/pvs"; r=$(runstep cleanup)
+has "5l outstanding PV is listed as residue" "pv pvc-0d1e" "$(cat "$HXD/run/1128-1200/e/obs/residue.txt")"
+has "5l ...restoration NOT-CLEAN (pvs inventory differs)" "restoration=NOT-CLEAN inventory:pvs providers:UNEXPECTED profiles:UNEXPECTED" "$(cat "$HXD/run/1128-1200/e/obs/restoration.txt")"
+hasnt "5l ...never matches-pre" "matches-pre" "$(cat "$HXD/run/1128-1200/e/obs/restoration.txt")"
+newsim; echo "pvc-0d1e herdrnetes-exp008d-1128-1200/workspace-herdr-0" >"$SIM/pvs"; upto; runstep create >/dev/null; r=$(runstep cleanup)
+has "5l PV present at pre AND post, still claimed by the run namespace: residue keeps it NOT-CLEAN" "restoration=NOT-CLEAN" "$(cat "$HXD/run/1128-1200/e/obs/restoration.txt")"
 
 echo "== 5g. Herdr events end to end in stub-exec (identity, automatic reattach, labels, gates)"
 evsetup() { newsim; touch "$SIM/dyn"; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; runstep create >/dev/null; Ee=$HXD/run/1128-1200/e; echo pw1 >"$Ee/obs/pane-p1"; cp "$SC/lease/ready.txt" "$SIM/pane-pw1"
@@ -534,11 +605,24 @@ t("P3 pod: own tmpfs state dir, restart Never, restricted context", any(v["name"
 t("P3 pod: uses script(1) pty and the run sandbox only", "script -qefc" in p3c["args"][0] and "hn-attach exp008d-1128-1200" in p3c["args"][0])
 pol = docs[("NetworkPolicy", "herdr-egress")]["spec"]["podSelector"]["matchLabels"]
 t("egress policy selects the egress-profile label (covers Herdr and P3)", pol == {"herdrnetes.io/egress-profile": "herdr"} and spec["template"]["metadata"]["labels"]["herdrnetes.io/egress-profile"] == "herdr")
+# RUN 1202-0727 regression: HN_ATTACH_STATE_DIR was the hn-attach-run emptyDir mount point itself (root-owned), so the
+# entrypoint's chmod 0700 failed (EPERM) and herdr-0 crash-looped. It must be a strict child of that mount (UID-1000-created),
+# and the harness's fixed hnlog script must read <that dir>/hn-attach.log (hn-attach writes $HN_ATTACH_STATE_DIR/hn-attach.log).
+def state_child(ctr, vols):
+    mp = [m["mountPath"] for m in ctr["volumeMounts"] if m["name"] == "hn-attach-run"]
+    sd = [e["value"] for e in ctr["env"] if e["name"] == "HN_ATTACH_STATE_DIR"]
+    ok = len(mp) == 1 and len(sd) == 1 and vols["hn-attach-run"]["emptyDir"].get("medium") == "Memory"
+    return (sd[0] if ok and sd[0].startswith(mp[0].rstrip("/") + "/") and "/.." not in sd[0] else None)
+sts_sd = state_child(c, vols)
+t("Herdr pod: HN_ATTACH_STATE_DIR is a strict child of the tmpfs hn-attach-run mount, not its root", sts_sd == "/run/hn-attach/state")
+t("P3 pod: HN_ATTACH_STATE_DIR is a strict child of its tmpfs hn-attach-run mount, not its root", sts_sd is not None and state_child(p3c, {v["name"]: v for v in p3s["volumes"]}) == sts_sd)
+hnlog = re.search(r"^\s*\[hnlog\]='cat -- (\S+) 2>/dev/null'$", open(sys.argv[2]).read(), re.M)
+t("harness hnlog reads <HN_ATTACH_STATE_DIR>/hn-attach.log", hnlog is not None and sts_sd is not None and hnlog.group(1) == sts_sd + "/hn-attach.log")
 bad = [n for n, ok in res if not ok]
 for n, ok in res: print(("ok   " if ok else "FAIL ") + n)
 sys.exit(1 if bad else 0)
 PY
-o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" UV_CACHE_DIR="$HOME/.cache/uv" uv run --no-project --offline --with pyyaml python -I "$SC/check.py" "$SC/r" 2>&1); rc=$?
+o=$(env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" UV_CACHE_DIR="$HOME/.cache/uv" uv run --no-project --offline --with pyyaml python -I "$SC/check.py" "$SC/r" "$D/d1/lib.sh" 2>&1); rc=$?
 while IFS= read -r l; do case $l in "ok   "*) PASS=$((PASS + 1)); echo "ok   manifest: ${l#ok   }" ;; "FAIL "*) FAIL=$((FAIL + 1)); echo "FAIL manifest: ${l#FAIL }" ;; *) [ -n "$l" ] && { FAIL=$((FAIL + 1)); echo "FAIL manifest check: $l"; } ;; esac; done <<<"$o"
 rm -rf "$SC/r2"; env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin" RUN=1128-1200 HERDR_IMAGE=ghcr.io/x/h@sha256:$(printf 'a%.0s' {1..64}) GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=k GATEWAY_POD_LABEL_VALUE=v CRED_SECRET=cred POD_GATEWAY_NAME=gwx IDP_CIDR=192.0.2.0/24 RENDER_ALLOW_PLACEHOLDER=1 "$D/k8s/render.sh" "$SC/r2" >/dev/null
 [ -e "$SC/r2/networkpolicy-idp.yaml" ] && ok "IDP_CIDR renders the optional IdP policy" || bad "idp policy missing"
@@ -1059,6 +1143,7 @@ echo "-- cleanup keeps the namespace when it cannot prove that no sandbox exists
 for c in "cr-present:printf 'openshell/exp008d-$NR\n' >\"\$SIM/crs\"" "cr-unreadable:touch \"\$SIM/fail-crs\"" "full-d1-state:touch \"\$E16/done-create\""; do
   newsim; E16=$HXD/run/$NR/e; for s in pre apply; do nrun stub-exec "$NR" "$s" >/dev/null; done; eval "${c#*:}"; : >"$SIM/kubectl-calls"
   r=$(nrun stub-exec "$NR" cleanup); chk "cleanup ${c%%:*}: incomplete (rc 1, owner inspection)" 1 "$r"; hasnt "...${c%%:*}: namespace kept" "delete namespace" "$(cat "$SIM/kubectl-calls")"
+  hasnt "...${c%%:*}: no PVC delete call" "delete pvc" "$(cat "$SIM/kubectl-calls")"
   [ ! -e "$SIM/openshell-calls" ] && ok "...${c%%:*}: still no openshell call" || bad "...${c%%:*}: openshell called"
 done
 echo "-- a later full-D1 herdr step in the same RUN collects the OpenShell pre-lists first"
