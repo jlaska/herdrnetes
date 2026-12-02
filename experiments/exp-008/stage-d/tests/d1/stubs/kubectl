@@ -6,8 +6,10 @@ case $a in
 *"apply -f "*) b=$(basename -- "${a##* }"); [ -e "$SIM/fail-apply-$b" ] && { echo "apply failed (injected)" >&2; exit 1; }; [ "$b" = namespace.yaml ] && { touch "$SIM/ns-exists"; echo 1128-1200 >"$SIM/ns-label"; }
   case $b in gateway-config.yaml) touch "$SIM/cm-exists" ;; networkpolicy-idp.yaml) touch "$SIM/idp-applied" ;; netcheck-pod.yaml) touch "$SIM/netcheck-exists"; echo x >>"$SIM/netcheck-applies" ;; esac; echo applied; exit 0 ;;
 *"delete pod netcheck"*) [ -e "$SIM/fail-delete-netcheck" ] && exit 1; [ -e "$SIM/netcheck-sticky" ] || rm -f "$SIM/netcheck-exists"; exit 0 ;;
-*"delete namespace"*) [ -e "$SIM/fail-delete-ns" ] && exit 1; rm -f "$SIM/ns-exists"; exit 0 ;;
-*"delete pvc"*) exit 0 ;;
+*"delete namespace"*) [ -e "$SIM/fail-delete-ns" ] && exit 1; rm -f "$SIM/ns-exists" "$SIM/pvc-mounted"; exit 0 ;;   # the namespace takes the pod that mounts the PVC
+# pvc-mounted: a (crash-looping) pod still mounts the claim, so kubernetes.io/pvc-protection holds it. A blocking delete would wait for a pod that
+# only the LATER namespace delete removes (RUN 1202-0727); the stub marks the circular wait and fails instead of hanging. --wait=false returns.
+*"delete pvc"*) case $a in *" --wait=false") exit 0 ;; esac; [ -e "$SIM/pvc-mounted" ] && { touch "$SIM/pvc-blocking-wait"; echo "timed out waiting for the condition (injected pvc-protection)" >&2; exit 1; }; exit 0 ;;
 *"delete pod"*) [ -e "$SIM/fail-delete-pod" ] && exit 1; exit 0 ;;
 *"set image"*) exit 0 ;;
 *"rollout status"*) [ -e "$SIM/dyn" ] && sleep 0.6; [ -e "$SIM/fail-rollout" ] && { echo "timed out (injected)" >&2; exit 1; }; exit 0 ;;
@@ -21,7 +23,7 @@ version) exit 0 ;;
 *"get namespaces -l"*) [ -e "$SIM/ns-exists" ] && echo namespace/x; exit 0 ;;
 *"get namespaces"*) cat "$SIM/ns-list" 2>/dev/null; [ -e "$SIM/ns-exists" ] && echo namespace/scratch; exit 0 ;;
 *"get sandboxes"*) [ -e "$SIM/fail-crs" ] && exit 1; cat "$SIM/crs" 2>/dev/null; exit 0 ;;
-*"get pv "*) cat "$SIM/pvs" 2>/dev/null; exit 0 ;;
+*"get pv "*) case $a in *"claimRef.name}"*) cat "$SIM/pvs" 2>/dev/null ;; *) awk '{split($2, c, "/"); print $1, c[1]}' "$SIM/pvs" 2>/dev/null ;; esac; exit 0 ;;   # $SIM/pvs: <pv> <ns>/<claim>
 *"get statefulset openshell"*) echo "gen=7" ;;
 *"get statefulset"*) echo "openshell gen=7" ;;
 *"get configmap exp008d-gateway-config"*) [ -e "$SIM/cm-exists" ] && { echo configmap/exp008d-gateway-config; exit 0; }; echo "Error from server (NotFound)" >&2; exit 1 ;;

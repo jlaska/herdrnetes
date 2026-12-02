@@ -288,6 +288,53 @@ newsim; upto; runstep create >/dev/null; chk "5j normal create: create-state=ver
 newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; r=$(runstep cleanup); r2=$(runstep cleanup)
 hasnt "5f every kubectl call in cleanup names only the run namespace, openshell or cluster-scoped reads" "herdrnetes-exp " "$(cat "$SIM/kubectl-calls")"
 mutating=$(grep -E ' (delete|apply|set|rollout) ' "$SIM/kubectl-calls" | grep -v -E 'herdrnetes-exp008d-1128-1200|apply -f .*/e/rendered/' | wc -l); chk "5f no mutating call outside the run namespace" 0 "$mutating"
+# 5l: run-labelled PVC deletion is nonblocking (RUN 1202-0727: a blocking `delete pvc` waited ~78 min on a CrashLoopBackOff pod that mounted the
+# claim and that only the later namespace delete would remove). Exact form only, in both scopes; the namespace, sandbox and restoration guards are unchanged.
+PVCOK='KW -n "$NS" delete pvc -l "herdrnetes.io/run-id=$RUN" --wait=false'
+for sc in full net; do
+  newsim; o=$(L dry-run "D1_SCOPE=$sc; $PVCOK; echo RC=\$?; grep -c . \"\$E/refused.log\"" 2>/dev/null)
+  chk "5l $sc-scope KW accepts the exact nonblocking PVC delete" "RC=0 0" "$(tr '\n' ' ' <<<"$o" | sed 's/ $//')"
+  refused "5l $sc-scope blocking PVC delete (no --wait=false)" dry-run "D1_SCOPE=$sc; KW -n \$NS delete pvc -l herdrnetes.io/run-id=\$RUN"
+  refused "5l $sc-scope PVC delete --wait=true" dry-run "D1_SCOPE=$sc; KW -n \$NS delete pvc -l herdrnetes.io/run-id=\$RUN --wait=true"
+  refused "5l $sc-scope PVC delete of another run's label" dry-run "D1_SCOPE=$sc; KW -n \$NS delete pvc -l herdrnetes.io/run-id=0101-0101 --wait=false"
+  refused "5l $sc-scope PVC delete by a label prefix of the run" dry-run "D1_SCOPE=$sc; KW -n \$NS delete pvc -l herdrnetes.io/run-id=1128 --wait=false"
+  refused "5l $sc-scope PVC delete --all --wait=false" dry-run "D1_SCOPE=$sc; KW -n \$NS delete pvc --all --wait=false"
+  refused "5l $sc-scope PVC delete by name" dry-run "D1_SCOPE=$sc; KW -n \$NS delete pvc workspace-herdr-0 --wait=false"
+  refused "5l $sc-scope PVC delete forced" dry-run "D1_SCOPE=$sc; KW -n \$NS delete pvc -l herdrnetes.io/run-id=\$RUN --wait=false --grace-period=0 --force"
+  refused "5l $sc-scope PVC delete in the live namespace" dry-run "D1_SCOPE=$sc; KW -n herdrnetes-exp delete pvc -l herdrnetes.io/run-id=\$RUN --wait=false"
+  refused "5l $sc-scope PVC delete in another run's namespace" dry-run "D1_SCOPE=$sc; KW -n herdrnetes-exp008d-0101-0101 delete pvc -l herdrnetes.io/run-id=\$RUN --wait=false"
+  refused "5l $sc-scope PVC delete without a namespace" dry-run "D1_SCOPE=$sc; KW delete pvc -l herdrnetes.io/run-id=\$RUN --wait=false"
+done
+chk "5l golden transcript carries the nonblocking PVC delete" 1 "$(grep -c -x -F 'KW -n herdrnetes-exp008d-1128-1200 delete pvc -l herdrnetes.io/run-id=1128-1200 --wait=false' "$T/golden/dry-all-transcript.txt")"
+chk "5l golden transcript has no blocking PVC delete" 0 "$(grep 'delete pvc' "$T/golden/dry-all-transcript.txt" | grep -c -v -- ' --wait=false$')"
+# a crash-looping herdr-0 still mounts the claim: cleanup must not wait on it, and must still delete the (labelled) namespace that releases it
+newsim; echo absent >"$SIM/phase"; upto; runstep create >/dev/null; touch "$SIM/pvc-mounted"; : >"$SIM/kubectl-calls"; t0=$(date +%s); r=$(runstep cleanup); t1=$(date +%s)
+chk "5l cleanup with the PVC still mounted completes (rc 0)" 0 "$r"; [ $((t1 - t0)) -lt 60 ] && ok "5l ...without a long wait ($((t1 - t0)) s)" || bad "5l cleanup took $((t1 - t0)) s"
+chk "5l ...no blocking PVC wait reached the cluster" absent "$([ -e "$SIM/pvc-blocking-wait" ] && echo present || echo absent)"
+has "5l ...PVC delete issued nonblocking" "delete pvc -l herdrnetes.io/run-id=1128-1200 --wait=false" "$(cat "$SIM/kubectl-calls")"
+chk "5l ...no other PVC delete form" 0 "$(grep 'delete pvc' "$SIM/kubectl-calls" | grep -c -v -- ' --wait=false$')"
+a=$(firstline "$SIM/kubectl-calls" "delete pvc"); b=$(firstline "$SIM/kubectl-calls" "delete namespace"); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && ok "5l ...then the namespace, which removes the pod" || bad "5l pvc [$a] / namespace [$b] order"
+chk "5l ...the pod that mounted the PVC is gone with the namespace" absent "$([ -e "$SIM/pvc-mounted" ] && echo present || echo absent)"
+chk "5l ...nothing refused" "" "$(cat "$HXD/run/1128-1200/e/refused.log")"
+has "5l ...restoration matches-pre when nothing is outstanding" "restoration=matches-pre" "$(cat "$HXD/run/1128-1200/e/obs/restoration.txt")"
+# namespace label guard unchanged: another run's label -> the namespace delete is refused (never executed), cleanup incomplete
+newsim; upto; runstep create >/dev/null; echo 0101-0101 >"$SIM/ns-label"; : >"$SIM/kubectl-calls"; r=$(runstep cleanup)
+[ "$r" != 0 ] && ok "5l namespace with another run's label: cleanup incomplete (rc=$r)" || bad "5l namespace label mismatch reported clean"
+hasnt "5l ...namespace delete never reached the cluster" "delete namespace" "$(cat "$SIM/kubectl-calls")"; has "5l ...refusal names the label" "namespace run label '0101-0101' != 1128-1200" "$(cat "$HXD/run/1128-1200/e/refused.log")"
+newsim; upto; runstep create >/dev/null; : >"$SIM/ns-label"; : >"$SIM/kubectl-calls"; r=$(runstep cleanup); [ "$r" != 0 ] && hasnt "5l namespace without the run label: kept" "delete namespace" "$(cat "$SIM/kubectl-calls")" || bad "5l unlabelled namespace: rc=$r"
+# ambiguous sandbox discovery still keeps the namespace (the nonblocking PVC delete does not widen what cleanup deletes)
+newsim; upto; runstep create >/dev/null; touch "$SIM/get-fail" "$SIM/pvc-mounted"; : >"$SIM/kubectl-calls"; : >"$SIM/openshell-calls"; r=$(runstep cleanup)
+[ "$r" != 0 ] && ok "5l ambiguous discovery: cleanup incomplete (rc=$r)" || bad "5l ambiguous discovery reported clean"
+hasnt "5l ...namespace kept" "delete namespace" "$(cat "$SIM/kubectl-calls")"; hasnt "5l ...no sandbox delete" "sandbox delete" "$(cat "$SIM/openshell-calls")"
+chk "5l ...and cleanup did not block on the mounted PVC" absent "$([ -e "$SIM/pvc-blocking-wait" ] && echo present || echo absent)"
+has "5l ...restoration is not claimed clean" "restoration=NOT-CLEAN" "$(cat "$HXD/run/1128-1200/e/obs/restoration.txt")"
+# a Longhorn PV still claimed by the run namespace after the bounded namespace wait is residue: never a clean restoration claim
+newsim; echo absent >"$SIM/phase"; upto; runstep create >/dev/null; echo "pvc-0d1e herdrnetes-exp008d-1128-1200/workspace-herdr-0" >"$SIM/pvs"; r=$(runstep cleanup)
+has "5l outstanding PV is listed as residue" "pv pvc-0d1e" "$(cat "$HXD/run/1128-1200/e/obs/residue.txt")"
+has "5l ...restoration NOT-CLEAN (pvs inventory differs)" "restoration=NOT-CLEAN inventory:pvs providers:UNEXPECTED profiles:UNEXPECTED" "$(cat "$HXD/run/1128-1200/e/obs/restoration.txt")"
+hasnt "5l ...never matches-pre" "matches-pre" "$(cat "$HXD/run/1128-1200/e/obs/restoration.txt")"
+newsim; echo "pvc-0d1e herdrnetes-exp008d-1128-1200/workspace-herdr-0" >"$SIM/pvs"; upto; runstep create >/dev/null; r=$(runstep cleanup)
+has "5l PV present at pre AND post, still claimed by the run namespace: residue keeps it NOT-CLEAN" "restoration=NOT-CLEAN" "$(cat "$HXD/run/1128-1200/e/obs/restoration.txt")"
 
 echo "== 5g. Herdr events end to end in stub-exec (identity, automatic reattach, labels, gates)"
 evsetup() { newsim; touch "$SIM/dyn"; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; runstep create >/dev/null; Ee=$HXD/run/1128-1200/e; echo pw1 >"$Ee/obs/pane-p1"; cp "$SC/lease/ready.txt" "$SIM/pane-pw1"

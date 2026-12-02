@@ -250,7 +250,7 @@ Owner steps after cleanup: revoke the run credential and delete its Secret if it
 - `kubectl`: run namespace only; `apply -f` of the rendered Namespace, Service, StatefulSet, NetworkPolicy, Pod (P3, netcheck) and the one
   ConfigMap `exp008d-gateway-config` (immutable, keys `metadata.json` and `ca.crt` only, no private key; a pod may mount no other ConfigMap and
   only those two keys; an empty manifest is refused); `set image` (digest only); `delete pod herdr-0` (grace 30, or 0 with force);
-  `delete pod p3|netcheck --wait=true --timeout=60s`; `rollout status`; `delete pvc -l <run label>`; `delete namespace <run ns>` (label-checked).
+  `delete pod p3|netcheck --wait=true --timeout=60s`; `rollout status`; `delete pvc -l <run label> --wait=false` (nonblocking: a pod still mounting the claim goes only with the namespace); `delete namespace <run ns>` (label-checked).
   Never `-n herdrnetes-exp`, `port-forward`, `scale`, `exec` outside the fixed scripts, or any client-redirecting option.
 - `kubectl exec`: fixed scripts only, in `herdr-0` or in **this** run's workload pod after a label and UID check (read-only identity capture).
 - `herdr`: `pane list|read|send-text|send-keys|close|split`, `workspace create`, `status server`. Printable operands only; keys `Enter|Escape|Up|Down`;

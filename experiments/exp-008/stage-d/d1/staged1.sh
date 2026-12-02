@@ -37,7 +37,7 @@
 #   kubectl, only in the run namespace herdrnetes-exp008d-<RUN> (never herdrnetes-exp):
 #     apply -f $E/rendered/*.yaml (Namespace == run ns; Service, StatefulSet, NetworkPolicy in the run ns only)
 #     set image statefulset/herdr herdr=<name@sha256:digest>     delete pod herdr-0 --grace-period=30 | 0 --force
-#     rollout status statefulset/herdr --timeout=<N>s            delete pvc -l herdrnetes.io/run-id=<RUN>
+#     rollout status statefulset/herdr --timeout=<N>s            delete pvc -l herdrnetes.io/run-id=<RUN> --wait=false
 #     delete namespace <run ns> --wait=false  (only with this run's label)
 #   herdr (inside herdr-0): pane read|list|send-text|send-keys|close|split, workspace create, status/server status
 #   openshell (operator side): sandbox create (exact argv, once), sandbox delete (only the id this run created), get/list

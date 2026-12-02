@@ -263,7 +263,7 @@ K -n herdrnetes-exp008d-1128-1200 get pod p3 -o name
 KW -n herdrnetes-exp008d-1128-1200 delete pod p3 --wait=true --timeout=60s
 K -n herdrnetes-exp008d-1128-1200 get pod netcheck -o name
 KW -n herdrnetes-exp008d-1128-1200 delete pod netcheck --wait=true --timeout=60s
-KW -n herdrnetes-exp008d-1128-1200 delete pvc -l herdrnetes.io/run-id=1128-1200
+KW -n herdrnetes-exp008d-1128-1200 delete pvc -l herdrnetes.io/run-id=1128-1200 --wait=false
 K get namespace herdrnetes-exp008d-1128-1200 -o jsonpath={.metadata.labels.herdrnetes\.io/run-id}
 KW delete namespace herdrnetes-exp008d-1128-1200 --wait=false
 K get namespaces -o name
