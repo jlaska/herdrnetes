@@ -18,7 +18,8 @@ case $a in
 *" logs "*) echo "p3 log: attached read-only" ;;
 version) exit 0 ;;
 *"get namespace kube-system"*) cat "$SIM/ks-uid" ;;
-*"get namespace "*labels*) cat "$SIM/ns-label" 2>/dev/null ;;
+*"get namespace "*labels*) [ -e "$SIM/fail-ns-lookup" ] && { echo "Unable to connect to the server (injected)" >&2; exit 1; }   # not NotFound: unknown, never absent
+  [ -e "$SIM/ns-exists" ] || { echo "Error from server (NotFound): namespaces not found" >&2; exit 1; }; cat "$SIM/ns-label" 2>/dev/null; exit 0 ;;
 *"get namespace "*"-o name"*) [ -e "$SIM/ns-exists" ] && { echo namespace/x; exit 0; }; echo "Error from server (NotFound)" >&2; exit 1 ;;
 *"get namespaces -l"*) [ -e "$SIM/ns-exists" ] && echo namespace/x; exit 0 ;;
 *"get namespaces"*) cat "$SIM/ns-list" 2>/dev/null; [ -e "$SIM/ns-exists" ] && echo namespace/scratch; exit 0 ;;

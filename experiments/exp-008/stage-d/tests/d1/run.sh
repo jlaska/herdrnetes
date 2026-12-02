@@ -256,6 +256,7 @@ rm -f "$SIM/fail-rollout"; r=$(runstep cleanup); has "5c cleanup deleted the san
 newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; runstep create >/dev/null; touch "$SIM/delete-fail"; : >"$SIM/kubectl-calls"
 r=$(runstep cleanup); [ "$r" != 0 ] && ok "5d cleanup reports failure when the sandbox cannot be deleted (rc=$r)" || bad "5d cleanup returned 0"
 hasnt "5d namespace not deleted while the sandbox may remain" "delete namespace" "$(cat "$SIM/kubectl-calls")"
+hasnt "5d ...and no PVC delete call (PVCs kept with the namespace)" "delete pvc" "$(cat "$SIM/kubectl-calls")"
 # 5e: ambiguous discovery -> no delete at all
 newsim; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; runstep create >/dev/null; touch "$SIM/get-fail"; : >"$SIM/openshell-calls"
 r=$(runstep cleanup); hasnt "5e ambiguous discovery: no delete attempted" "sandbox delete" "$(cat "$SIM/openshell-calls")"
@@ -317,15 +318,38 @@ a=$(firstline "$SIM/kubectl-calls" "delete pvc"); b=$(firstline "$SIM/kubectl-ca
 chk "5l ...the pod that mounted the PVC is gone with the namespace" absent "$([ -e "$SIM/pvc-mounted" ] && echo present || echo absent)"
 chk "5l ...nothing refused" "" "$(cat "$HXD/run/1128-1200/e/refused.log")"
 has "5l ...restoration matches-pre when nothing is outstanding" "restoration=matches-pre" "$(cat "$HXD/run/1128-1200/e/obs/restoration.txt")"
-# namespace label guard unchanged: another run's label -> the namespace delete is refused (never executed), cleanup incomplete
-newsim; upto; runstep create >/dev/null; echo 0101-0101 >"$SIM/ns-label"; : >"$SIM/kubectl-calls"; r=$(runstep cleanup)
-[ "$r" != 0 ] && ok "5l namespace with another run's label: cleanup incomplete (rc=$r)" || bad "5l namespace label mismatch reported clean"
-hasnt "5l ...namespace delete never reached the cluster" "delete namespace" "$(cat "$SIM/kubectl-calls")"; has "5l ...refusal names the label" "namespace run label '0101-0101' != 1128-1200" "$(cat "$HXD/run/1128-1200/e/refused.log")"
-newsim; upto; runstep create >/dev/null; : >"$SIM/ns-label"; : >"$SIM/kubectl-calls"; r=$(runstep cleanup); [ "$r" != 0 ] && hasnt "5l namespace without the run label: kept" "delete namespace" "$(cat "$SIM/kubectl-calls")" || bad "5l unlabelled namespace: rc=$r"
-# ambiguous sandbox discovery still keeps the namespace (the nonblocking PVC delete does not widen what cleanup deletes)
+# 5m ownership guard (PR #61): PVCs and the namespace are deleted only when sandbox discovery permits teardown AND the namespace carries this
+# run's label. Every case below proves that NO PVC delete call reached the cluster, not merely that the namespace was kept.
+# another run's label -> namespace, PVCs and pods kept; cleanup incomplete; the decision is made before any KW call (nothing refused)
+newsim; echo absent >"$SIM/phase"; upto; runstep create >/dev/null; echo 0101-0101 >"$SIM/ns-label"; touch "$SIM/netcheck-exists"; : >"$SIM/kubectl-calls"; r=$(runstep cleanup)
+[ "$r" != 0 ] && ok "5m namespace with another run's label: cleanup incomplete (rc=$r)" || bad "5m namespace label mismatch reported clean"
+hasnt "5m ...namespace delete never reached the cluster" "delete namespace" "$(cat "$SIM/kubectl-calls")"
+hasnt "5m ...no PVC delete call" "delete pvc" "$(cat "$SIM/kubectl-calls")"
+hasnt "5m ...no pod delete call in a namespace this run does not own" "delete pod" "$(cat "$SIM/kubectl-calls")"
+has "5m ...owner residue names the foreign label" "ownership=foreign:0101-0101" "$(cat "$HXD/run/1128-1200/e/obs/residue-owner.txt")"
+chk "5m ...decided before any mutating call (nothing refused)" "" "$(cat "$HXD/run/1128-1200/e/refused.log")"
+# missing run label -> kept, no PVC delete
+newsim; echo absent >"$SIM/phase"; upto; runstep create >/dev/null; : >"$SIM/ns-label"; : >"$SIM/kubectl-calls"; r=$(runstep cleanup)
+[ "$r" != 0 ] && ok "5m namespace without the run label: cleanup incomplete (rc=$r)" || bad "5m unlabelled namespace: rc=$r"
+hasnt "5m ...unlabelled: namespace kept" "delete namespace" "$(cat "$SIM/kubectl-calls")"; hasnt "5m ...unlabelled: no PVC delete call" "delete pvc" "$(cat "$SIM/kubectl-calls")"
+has "5m ...unlabelled: owner residue" "ownership=foreign:unlabelled" "$(cat "$HXD/run/1128-1200/e/obs/residue-owner.txt")"
+# a failed namespace lookup (not NotFound) never authorizes a delete
+newsim; echo absent >"$SIM/phase"; upto; runstep create >/dev/null; touch "$SIM/fail-ns-lookup"; : >"$SIM/kubectl-calls"; r=$(runstep cleanup)
+[ "$r" != 0 ] && ok "5m namespace lookup failed: cleanup incomplete (rc=$r)" || bad "5m failed namespace lookup reported clean"
+hasnt "5m ...lookup failed: namespace kept" "delete namespace" "$(cat "$SIM/kubectl-calls")"; hasnt "5m ...lookup failed: no PVC delete call" "delete pvc" "$(cat "$SIM/kubectl-calls")"
+has "5m ...lookup failed: recorded as unknown, never absent" "ownership=unknown:namespace-lookup-failed" "$(cat "$HXD/run/1128-1200/e/obs/residue-owner.txt")"
+# namespace already absent: repeated cleanup stays safe and clean
+newsim; echo absent >"$SIM/phase"; upto; runstep create >/dev/null; r=$(runstep cleanup); chk "5m first cleanup: rc 0" 0 "$r"
+: >"$SIM/kubectl-calls"; r=$(runstep cleanup); chk "5m repeated cleanup with the namespace gone: rc 0" 0 "$r"
+hasnt "5m ...repeat: no PVC delete call" "delete pvc" "$(cat "$SIM/kubectl-calls")"; hasnt "5m ...repeat: no namespace delete call" "delete namespace" "$(cat "$SIM/kubectl-calls")"
+has "5m ...repeat: absence logged" "run namespace not present" "$(cat "$SC/step.out" "$HXD/run/1128-1200/e/"*.log 2>/dev/null)"
+# defense in depth unchanged: KW itself still refuses a namespace delete when the label is another run's
+newsim; o=$(L stub-exec 'mkdir -p "$E/obs"; touch "$SIM/ns-exists"; echo 0101-0101 >"$SIM/ns-label"; KW delete namespace "$NS" --wait=false; echo RC=$?' 2>&1); has "5m KW still refuses a namespace delete with another run's label" "RC=97" "$o"
+# ambiguous sandbox discovery keeps the namespace AND its PVCs (no PVC delete call)
 newsim; upto; runstep create >/dev/null; touch "$SIM/get-fail" "$SIM/pvc-mounted"; : >"$SIM/kubectl-calls"; : >"$SIM/openshell-calls"; r=$(runstep cleanup)
-[ "$r" != 0 ] && ok "5l ambiguous discovery: cleanup incomplete (rc=$r)" || bad "5l ambiguous discovery reported clean"
-hasnt "5l ...namespace kept" "delete namespace" "$(cat "$SIM/kubectl-calls")"; hasnt "5l ...no sandbox delete" "sandbox delete" "$(cat "$SIM/openshell-calls")"
+[ "$r" != 0 ] && ok "5m ambiguous discovery: cleanup incomplete (rc=$r)" || bad "5m ambiguous discovery reported clean"
+hasnt "5m ...namespace kept" "delete namespace" "$(cat "$SIM/kubectl-calls")"; hasnt "5m ...no sandbox delete" "sandbox delete" "$(cat "$SIM/openshell-calls")"
+hasnt "5m ...ambiguous discovery: no PVC delete call" "delete pvc" "$(cat "$SIM/kubectl-calls")"
 chk "5l ...and cleanup did not block on the mounted PVC" absent "$([ -e "$SIM/pvc-blocking-wait" ] && echo present || echo absent)"
 has "5l ...restoration is not claimed clean" "restoration=NOT-CLEAN" "$(cat "$HXD/run/1128-1200/e/obs/restoration.txt")"
 # a Longhorn PV still claimed by the run namespace after the bounded namespace wait is residue: never a clean restoration claim
@@ -1119,6 +1143,7 @@ echo "-- cleanup keeps the namespace when it cannot prove that no sandbox exists
 for c in "cr-present:printf 'openshell/exp008d-$NR\n' >\"\$SIM/crs\"" "cr-unreadable:touch \"\$SIM/fail-crs\"" "full-d1-state:touch \"\$E16/done-create\""; do
   newsim; E16=$HXD/run/$NR/e; for s in pre apply; do nrun stub-exec "$NR" "$s" >/dev/null; done; eval "${c#*:}"; : >"$SIM/kubectl-calls"
   r=$(nrun stub-exec "$NR" cleanup); chk "cleanup ${c%%:*}: incomplete (rc 1, owner inspection)" 1 "$r"; hasnt "...${c%%:*}: namespace kept" "delete namespace" "$(cat "$SIM/kubectl-calls")"
+  hasnt "...${c%%:*}: no PVC delete call" "delete pvc" "$(cat "$SIM/kubectl-calls")"
   [ ! -e "$SIM/openshell-calls" ] && ok "...${c%%:*}: still no openshell call" || bad "...${c%%:*}: openshell called"
 done
 echo "-- a later full-D1 herdr step in the same RUN collects the OpenShell pre-lists first"
