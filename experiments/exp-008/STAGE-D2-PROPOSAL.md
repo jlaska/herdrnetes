@@ -1,6 +1,8 @@
 # EXP-008 Stage D2: real agent behind a Kubernetes Herdr (bounded proposal)
 
-> **Status: PROPOSAL. Agent-generated (Opus orchestrator), offline only, not approved.** This document is design and preparation only.
+> **Status: DESIGN DIRECTION APPROVED; OFFLINE IMPLEMENTATION AUTHORIZED; NO LIVE RUN AUTHORIZED** (owner review of `bd804d3`,
+> 2026-12-03; see [Amendment 1](#amendment-1-2026-12-03-owner-decisions-od-1od-6-and-clarifications)). Agent-generated (Opus orchestrator).
+> This document remains the design and decision record; the implementation is in a separate draft PR.
 > - It authorizes nothing. It does not change ADR-0001 or any requirement, and it does not mark a proposal accepted.
 > - **Not authorized and not done here:** Kubernetes mutations, credentials, provider or Console-key operations, model calls, a new
 >   RUN, an image rebuild, a live experiment, or an agent-initiated merge.
@@ -8,6 +10,38 @@
 > - Parent: [STAGE-D-PROPOSAL.md](STAGE-D-PROPOSAL.md) (Option A, owner decisions D-1…D-9). Tracking: [#39](https://github.com/jlaska/herdrnetes/issues/39), epic [#1](https://github.com/jlaska/herdrnetes/issues/1).
 
 Labels: **ACC** accepted by the owner, **OBS** observed evidence, **INF** inference, **HYP** hypothesis, **P** proposal, **OD** owner decision needed.
+
+## Amendment 1 (2026-12-03): owner decisions OD-1…OD-6 and clarifications
+
+The owner reviewed draft PR #65 at `bd804d3` (base `16d61ea`). **The D2 design direction is approved and offline implementation of
+C-01…C-21 is authorized. No live RUN is authorized.** Body text that a decision or clarification superseded is corrected in place below
+and listed here.
+
+| Decision | Owner decision | Where it landed |
+|---|---|---|
+| OD-1 | APPROVED: implement S1a and S1b | §4 (unchanged), §10 |
+| OD-2 | APPROVED: C-05 read-only `provider list` and `profile list`, names only | §7 C-05, §10 |
+| OD-3 | APPROVED: option (b), `STEP_SLEEP=2`, `MAX=250`; the original M3 requirement (two model-backed ledger steps in the measured window) is retained | §5 M3, §7 C-18, §10 |
+| OD-4 | **No** owner pause at S1b. A clean S1b permits autonomous continuation once a RUN is separately authorized | §8 (OC-4 removed), §10 |
+| OD-5 | APPROVED: `WALL_MAX=5400` | §8, §10 |
+| OD-6 | APPROVED: M5 is gating at D-T4a and D-T5a, evaluated after the M4 result is finalized | §5 M5, §7 C-11, §10 |
+
+**Clarification A: M3 outcomes (§5.1).** The two-step criterion is unchanged, but each M3 evaluation is reported as exactly one of:
+*continuity failure*, *M3 not demonstrated (window too short for the observed cadence)*, or *M3 PASS*. The actual server-unavailable
+interval is recorded separately from the interval that ends at client attachment. Two model calls not fitting inside an 8–12 s
+replacement is **not** evidence of architectural failure. The RUN stays single-attempt and bounded: no artificial outage extension, no
+extra scaling operation, no timeout manipulation and no second RUN.
+
+**Clarification B: what the scanner proves (§4.1).** S0, S1a, S1b and S2 are approved. The scanner detects only its defined patterns
+(the Anthropic key prefix and three-part JWTs, plus `oidc_token.json` by name). A clean result does **not** establish the absence of
+opaque values (for example OpenShell SSH session tokens, which are UUIDs, or arbitrary app passwords) from process arguments or
+environments. The trusted-Herdr versus isolated-sandbox boundary and the existing D2 security gates are preserved, and no report may
+claim comprehensive credential isolation from a clean v2 scan alone.
+
+**Clarification C: A′ control (§5.2).** D1 already showed that Herdr 0.9.5 restores the attachment by itself, which makes the manual
+control's attribution inconclusive (accepted protocol limitation, PR #62). In D2 the A′ control keeps its existing bounded behaviour:
+one attempt, no repetition to isolate it. Any transcript pollution it causes is recorded, and harness-generated user turns are never
+counted as model-driven task progress.
 
 ## 0. Summary
 
@@ -126,6 +160,20 @@ from `create`), but it comes before any harness input to the agent and early in 
 - `tests/d1/scan.sh` part B: decoy detection with PID, field and type attribution, sentinel non-disclosure, fixtures;
 - `tests/d1/scan-image.sh`: H_B image, dash, uid 1000.
 
+### 4.1 What a clean scan does and does not prove (Amendment 1, Clarification B)
+
+The v2 scan detects exactly three things: the Anthropic key prefix, a three-part JWT shape, and a file named `oidc_token.json`, within
+the Herdr pod's `/proc/*/{cmdline,environ}` and `/home/herdr`, `/run/herdr`, `/tmp`. A `clean` verdict means none of those patterns was
+found in the readable fields. It does **not** show that no other credential is present:
+- OpenShell SSH session tokens (UUIDs) are in `ssh-proxy --token` argv by design (SECURITY-PREREQS 9.2) and are not matched;
+- the OIDC client secret is in the environment of the `hn-attach` children (Amendment 2 of the parent) and is opaque;
+- arbitrary app passwords or other opaque values are not matched.
+
+Credential isolation in D2 therefore rests on the **combination** of the trusted-Herdr versus isolated-sandbox boundary (the model key
+lives only in the gateway provider, substituted by the proxy; FIND-094/095), the existing D2 security gates (D-T8 (ii)–(vii), the
+credential-refusal stop rule, workspace and endpoint guards) and the v2 scans as a pattern check. Reports state scan results as
+"no key-prefix, JWT or `oidc_token.json` match in readable fields", never as "no credentials present".
+
 **Residual (recorded, accepted by design):** detection sensitivity inside the live pod is not demonstrated by a live control. The argument
 rests on three things: the same image digest, the same invocation form (`sh -c` as a non-PID-1 child, uid 1000), and the same script bytes.
 
@@ -139,10 +187,42 @@ Each criterion names its evidence source. Each gate is evaluated by the harness 
 |---|---|---|---|---|
 | **M1** | Original agent process identity | `WXS[ident]` (Stage C X1 port): `claude` pid, `/proc/<pid>/stat` start, launcher nonce; workload pod UID; GetSandbox `main_process_started_at_ms` | every event (D-T1…D-T4b, A′) | Every element byte-identical to the `create` baseline. Any difference is **Lost** and STOP. An unreadable capture is *unmeasured* and STOP, never Lost |
 | **M2** | Original Claude conversation identity | `WXS[sid]`: `/sandbox/c/launch/sid`, `ls /sandbox/c/claude/projects/*/<SID>.jsonl` (exactly one), and the sha256 of the transcript's **first line** (the file is append-only) | every event, including D-T4b and D-T6 (identity-only gates) | Same SID, exactly one transcript at the same relative path, and the same first-line hash. A second transcript or a new SID is **Lost** (FIND-099/100 territory, not re-tested) |
-| **M3** | Model-driven progress while Herdr is absent | Ledger fetched with `WXS[ledger]` (Stage C X3L) and verified by `metrics.py ledger`. Model requests from the transcript (`metrics.py` assistant entries with `timestamp`). Window `[t_gone, t_client_attach]`, as D1 measured it | D-T4a, D-T5a, D-T5b (and D-T2 with no attachment) | The ledger hash chain verifies (no `chain-broken`). **≥ 2 ledger steps** whose model-request timestamps fall strictly inside the window (STAGE-D-PROPOSAL §6.1). Each counted step is backed by an assistant transcript entry inside the window with a distinct `message.id`. Feasibility depends on OD-3 and is **HYP, untested** (R-1). A task that has finished (`ALL … STEPS DONE`) before an event makes that event's M3 **unmeasured (task exhausted)** and STOPs; it is never scored as a Herdr failure |
+| **M3** | Model-driven progress while Herdr is absent | Ledger fetched with `WXS[ledger]` (Stage C X3L) and verified by `metrics.py ledger`. Model requests from the transcript (`metrics.py` assistant entries with `timestamp`). Window `[t_gone, t_client_attach]`, as D1 measured it | D-T4a, D-T5a, D-T5b (and D-T2 with no attachment) | The ledger hash chain verifies (no `chain-broken`). **≥ 2 ledger steps** whose model-request timestamps fall strictly inside the window (STAGE-D-PROPOSAL §6.1). Each counted step is backed by an assistant transcript entry inside the window with a distinct `message.id`. Feasibility depends on OD-3 and is **HYP, untested** (R-1). A task that has finished (`ALL … STEPS DONE`) before an event makes that event's M3 **unmeasured (task exhausted)** and STOPs; it is never scored as a Herdr failure. Outcome classes: §5.1 (Amendment 1) |
 | **M4** | Automatic restoration without harness intervention | D1 logic, unchanged: `hn_log_facts` (one start of the registered-resume form since the trigger, ≥ 1 connect by that pid), `sends_since(pane, t_trigger) = 0`, `manual_count_since = 0`, the resume argv baseline equal to GetSandbox | D-T4a, D-T5a (recorded at D-T5b, D-T6 and D-T4b) | As D1. The A′ control is never *Fully restored* |
 | **M5** | Usable input and continued work after restoration | **New, closing the D1 gap** ("usable input demonstrated at D-T7a, not at D-T4a"). After the M4 classification has been **finalized and frozen**, the harness waits for lease readiness and types one probe `PROBE-<8hex>` into the restored pane. `metrics4.py probe4` then requires the probe as a delivered user turn **in the same SID**, followed by an assistant reply `PROBE-<8hex> CODEWORD=<cw> LAST=<n>`. After the reply, ≥ 1 further ledger step | D-T4a and D-T5a; recorded at D-T5b, D-T6 and D-T4b | Delivered, replied in the same session, and the ledger advanced. The probe is ledgered as `post-restore-input` and is excluded from the M4 zero-send window by construction (C-11) |
 | **M6** | Credential isolation and full cleanup | S0, S1a and S1b (§4). D-T8: (i) S2 scan of the Herdr pod; (ii) sandbox environ shows placeholders only (Stage C X4, FIND-094 method); (iii) every model POST through the proxy with 0 credential refusals (FIND-095 method: transcript usage present, `refusals.log` empty, no auth error in the transcript); (iv) policy hash unchanged; (v) blocked destination still blocked from the sandbox (Stage C X5); (vi) Herdr-pod external egress blocked; (vii) gateway audit, method B, counts only (d1-preflight §5). Cleanup: `restoration=matches-pre`, provider and profile `removed`, residue inventory empty | S0, S1a, S1b, D-T8 and D-T9 | All clean. Any `hit` or `incomplete` STOPs. Owner confirms revocation of the Console key, the provider and profile deletion, the Authentik app password and the membership |
+
+### 5.1 M3 outcome classes (Amendment 1, Clarification A)
+
+A ledger step counts for M3 only when it is **model-backed**: the assistant transcript entry whose `tool_use` ran `./step.sh <n> …` has a
+timestamp strictly inside the window, and that `message.id` is distinct. Replies to harness probes, and any step whose triggering tool
+call cannot be matched, never count. `M` is the median interval between consecutive model-backed steps over the last 10 steps before the
+event's trigger.
+
+| Class | Condition | Meaning |
+|---|---|---|
+| **Continuity failure** | M1 or M2 changed, or the ledger chain does not verify, or the agent **stalled**: the largest gap between consecutive model-backed steps over `[t_gone − M, t_client_attach + M]` exceeds 3·M (the Stage C "frozen" rule) | Lost or progress failure. Gating FAIL |
+| **M3 not demonstrated (window-limited)** | No continuity failure, fewer than 2 model-backed steps inside the window, and the window is shorter than 3·M (at cadence M, a window of 3·M is the shortest that guarantees two whole step requests) | The task kept working at its normal cadence, but the replacement was too fast to fit two steps. **Not** an architectural failure, and **not** a PASS |
+| **M3 PASS** | No continuity failure and ≥ 2 model-backed steps strictly inside the window | Gating pass |
+| (progress failure) | No stall and no identity change, fewer than 2 steps, but the window was ≥ 3·M | Insufficient progress despite an adequate window. Gating FAIL |
+| *unmeasured* | Transcript or ledger unreadable, task exhausted, `M` not computable (fewer than 3 prior steps) | STOP |
+
+**Intervals recorded separately (both events and both D2 windows):**
+- **Measured window** `[t_gone, t_client_attach]`: as in D1; M3 is evaluated on it.
+- **Server-unavailable interval** `[t_server_gone, t_pod_ready]`: `t_server_gone` is the first read-only observation that pod `herdr-0`
+  is absent or carries a new UID (polled every 0.5 s between the trigger and `rollout status`; an upper bound on when the old server
+  stopped). `t_pod_ready` is the Ready condition of the new pod. Both, and the model-backed step count inside each, are reported. M3
+  does not gate on this interval.
+
+A run whose only non-PASS gate is a window-limited M3 is reported as **"run-level PASS not established: M3 not demonstrated
+(window-limited)"**, listing the windows, `M`, and the steps in each. It is never rounded up to a PASS or down to a continuity failure.
+
+### 5.2 A′ control in D2 (Amendment 1, Clarification C)
+
+Unchanged from D1: one manual `hn-attach <S>` typed at A′-T4a, the D1 attribution rules, CONTROL-INCONCLUSIVE when Herdr restored the
+pane by itself. If the pane was already auto-restored, the typed line reaches the live Claude session as a user turn. D2 records that
+as `input_pollution=<count>` in the A′ evidence (judged from the transcript, C-19), excludes those turns from M3 and M5, and makes no
+second attempt. No model tokens are spent trying to isolate the control.
 
 **Run-level PASS (D2, real agent)** is the parent §6.3 definition plus M5 at D-T4a and D-T5a and the three scan checkpoints:
 - D-T1, D-T2, D-T3, D-T4a (M1, M2, M3, M4, M5), D-T5a (M1, M2, M3, M4, M5), D-T7a (input ownership only), D-T8 (all items), D-T9;
@@ -228,8 +308,7 @@ Principles:
 | 3 | **`scan0` (S0)** | harness | `clean`, or STOP |
 | OC-3b | **Only after S0 is clean:** create the dedicated Console key in the capped workspace ($5), then the provider and profile with `owner-provider.sh create` (C-17). The value is never shown to the harness or the agent | OWNER | owner signals "provider ready" |
 | 4 | `create` (C-03/C-04), Kata gate, **S1a** | harness | Kata `pass`; S1a `clean`, or STOP |
-| 5 | `ctl`: A′-T1 attach, input-ready, **S1b**, then probe 1 | harness | S1b `clean`, or STOP **before the first probe** |
-| OC-4 | (optional, **OD-4**) the owner reviews the S1b metadata before any probe | OWNER | continue or cleanup |
+| 5 | `ctl`: A′-T1 attach, input-ready, **S1b**, then probe 1 | harness | S1b `clean`, or STOP **before the first probe**. A clean S1b continues autonomously (OD-4: no owner pause) |
 | 6 | A′-T2, A′-T3, A′-T4a, release; `t1`, `t2`, `t3`, `t4a` (+M5), `t5a` (+M5), `t6`, `t5b`, `t7a`, `t7b`, `t4b` | harness | §5 gates; stop rules; spend check |
 | 7 | `t8` (**S2**, full D-T8) | harness | all items |
 | 8 | `cleanup` (repeatable), `report` | harness | `restoration=matches-pre` |
@@ -264,15 +343,15 @@ Principles:
 
 | Id | Decision | Agent recommendation |
 |---|---|---|
-| OD-1 | Split the "after `create`" checkpoint into S1a (end of `create`) and S1b (first attachment active, before the first probe) | **Accept both** |
-| OD-2 | Read-only `provider list` in the harness (C-05), or owner-supplied provider and profile lists | **C-05** (read-only, names only); it removes a manual residue step |
-| OD-3 | Task cadence for M3: (a) keep the accepted cadence and accept that M3 almost certainly fails at D-T4a and D-T5a; (b) **a D2 task variant (C-18) with `STEP_SLEEP=2` and `MAX=250`**, recorded per attempt as in C4, M3 unchanged; (c) relax M3 to ≥ 1 step in the window plus an unbroken chain across it | **(b), with (c) recorded alongside as a non-gating field.** (b) keeps the parent §6.1 criterion literal, but whether it fits is untested (R-1): the gate may still fail at about 5–10 s per step, and that would be reported as a FAIL with the measured step interval. (c) as a gate would weaken an accepted criterion and needs an explicit owner amendment |
-| OD-4 | An owner pause after S1b, before any probe | Optional; recommended for the first D2 RUN only |
-| OD-5 | `WALL_MAX` 5400 s | Keep (D1 used 954 s) |
-| OD-6 | M5 (post-restore input) **gating** at D-T4a and D-T5a | **Gating.** It is the owner's stated criterion, and the gap D1 left |
+| OD-1 | Split the "after `create`" checkpoint into S1a and S1b | **DECIDED: approved** (Amendment 1) |
+| OD-2 | Read-only `provider list`/`profile list` in the harness (C-05) | **DECIDED: approved, names only** |
+| OD-3 | **DECIDED: option (b), `STEP_SLEEP=2`, `MAX=250`, original M3 retained; outcomes per §5.1.** Original options: Task cadence for M3: (a) keep the accepted cadence and accept that M3 almost certainly fails at D-T4a and D-T5a; (b) **a D2 task variant (C-18) with `STEP_SLEEP=2` and `MAX=250`**, recorded per attempt as in C4, M3 unchanged; (c) relax M3 to ≥ 1 step in the window plus an unbroken chain across it | **(b), with (c) recorded alongside as a non-gating field.** (b) keeps the parent §6.1 criterion literal, but whether it fits is untested (R-1): the gate may still fail at about 5–10 s per step, and that would be reported as a FAIL with the measured step interval. (c) as a gate would weaken an accepted criterion and needs an explicit owner amendment |
+| OD-4 | An owner pause after S1b | **DECIDED: no pause**; a clean S1b continues autonomously within a separately authorized RUN |
+| OD-5 | `WALL_MAX` 5400 s | **DECIDED: approved** |
+| OD-6 | M5 gating at D-T4a and D-T5a | **DECIDED: approved**, evaluated after M4 is finalized |
 
-**Readiness recommendation:** **READY FOR OWNER REVIEW of this proposal; NOT READY TO EXECUTE D2.** The path to an executable D2 is:
-1. OD-1…OD-6;
+**Readiness recommendation (updated by Amendment 1):** design approved; **NOT READY TO EXECUTE D2.** The remaining path is:
+1. ~~OD-1…OD-6~~ decided;
 2. an offline implementation PR for C-01…C-21, with C-16 tests green and the D1 golden unchanged;
 3. an independent Sonnet security review of that PR;
 4. OC-2 authorization.
