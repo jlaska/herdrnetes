@@ -1,0 +1,56 @@
+e2444f4 EXP-008 Stage D1: T8 secret scan v2 - no self-match, metadata-only hits, incomplete never clean (agent-generated; offline only; not approved)
+== 0. image identity and shell
+FAIL local image id equals the published H_B config digest: expected [sha256:e7a844eff3cfc3dc012b7b4e0e63674de3bb44117642185327c098d8abe01791] got [e7a844eff3cfc3dc012b7b4e0e63674de3bb44117642185327c098d8abe01791]
+info: sh=/usr/bin/dash uid=1000
+coreutils=9.7-3 dash=0.5.12-12 findutils=4.10.0-3 grep=3.11-4 
+ok   /bin/sh is dash
+info: PID 1 = sleep 3600 
+== 1. pinned (dcc77e4) scan under dash: self-match reproduced
+ok   pinned scan, no secret anywhere: proc_hits 1
+== 2. v2 clean baseline
+     | scan_version 2
+     | proc_root /proc
+     | self_pid 30
+     | proc_pids 2
+     | proc_hits 0
+     | proc_hit_fields 0
+     | proc_unreadable 0
+     | proc_gone 0
+     | files_with_key_or_jwt /home/herdr 0 ok
+     | files_with_key_or_jwt /run/herdr 0 ok
+     | files_with_key_or_jwt /tmp 0 ok
+     | oidc_token_json 0 ok
+     | scan_complete 1
+ok   exec rc 0
+ok   proc_hits 0 (no self-match under dash)
+ok   no unreadable field, scan_complete
+ok   no scan_error
+ok   verdict clean
+== 3. synthetic detection (key in environ, JWT in argv, JWT in a /tmp file)
+<podman-detached-exec-id>
+     | proc_hit pid=65 comm=sh field=cmdline type=jwt
+     | proc_hit pid=65 comm=sh field=environ type=key_prefix
+     | proc_hits 1
+     | proc_hit_fields 2
+     | files_with_key_or_jwt /home/herdr 0 ok
+     | files_with_key_or_jwt /run/herdr 0 ok
+     | files_with_key_or_jwt /tmp 0 ok
+ok   key prefix in environ of the decoy
+ok   JWT in cmdline of the decoy
+ok   exactly one process, two fields
+FAIL /tmp file counted: expected [1 ok] got [0 ok]
+ok   no synthetic value in the output
+ok   verdict hit
+== 4. fail-closed
+<podman-detached-exec-id>
+ok   other-UID process: environ reported unreadable
+ok   ...verdict incomplete (never clean)
+ok   unreadable file in /tmp: file-scan error
+ok   ...verdict incomplete
+FAIL key file next to the unreadable file: hit is not downgraded: expected [hit] got [incomplete]
+ok   truncated output: verdict incomplete
+ok   failed exec with empty output: verdict incomplete
+ok   tools missing from PATH: verdict incomplete
+ok   baseline clean again after cleanup
+
+PASS 20 / FAIL 3

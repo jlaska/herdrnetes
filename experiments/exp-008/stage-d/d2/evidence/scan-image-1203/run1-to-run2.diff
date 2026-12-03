@@ -1,0 +1,29 @@
+--- scan-image-run1.sh
++++ tests/d1/scan-image.sh
+@@ -26,7 +26,7 @@
+ SCANRUN() { X --user 1000 "$CTR" sh -c "$SCAN"; }           # the exact KXH form
+ 
+ echo "== 0. image identity and shell"
+-id=$(podman image inspect "$IMG" --format '{{.Id}}'); chk "local image id equals the published H_B config digest" "$WANT_ID" "$id"
++id=$(podman image inspect "$IMG" --format '{{.Id}}'); id=sha256:${id#sha256:}; chk "local image id equals the published H_B config digest" "$WANT_ID" "$id"
+ podman run -d --name "$CTR" --network=none --cap-drop=all --security-opt no-new-privileges --user 1000:1000 --read-only --tmpfs /tmp:rw,mode=1777 \
+   --entrypoint /bin/sh "$IMG" -c 'exec sleep 3600' >/dev/null || { echo "cannot start container"; exit 2; }
+ echo "info: $(X "$CTR" sh -c 'echo sh=$(readlink -f /bin/sh) uid=$(id -u); dpkg-query -W -f "\${Package}=\${Version} " dash grep coreutils findutils 2>/dev/null')"
+@@ -46,7 +46,7 @@
+ echo "== 3. synthetic detection (key in environ, JWT in argv, JWT in a /tmp file)"
+ X -d --user 1000 "$CTR" env -i "X_TOKEN=$FK" sh -c 'unset X_TOKEN; sleep 600; :' decoy "--token=$FJ"
+ for _ in $(seq 50); do dp=$(X "$CTR" sh -c 'for d in /proc/[0-9]*; do tr "\0" " " <$d/cmdline 2>/dev/null | grep -q " decoy " && echo ${d#/proc/}; done' | head -n 1); [ -n "$dp" ] && break; sleep 0.1; done
+-X --user 1000 "$CTR" sh -c 'cat >/tmp/note.txt' <<<"note $FJ"
++X -i --user 1000 "$CTR" sh -c 'cat >/tmp/note.txt' <<<"note $FJ"
+ o=$(SCANRUN); printf '%s\n' "$o" >"$SC/d.txt"; echo "$o" | grep -E '^(proc_hit|proc_hits|proc_hit_fields|files_with)' | sed 's/^/     | /'
+ has "key prefix in environ of the decoy" "proc_hit pid=$dp comm=sh field=environ type=key_prefix" "$o"
+ has "JWT in cmdline of the decoy" "proc_hit pid=$dp comm=sh field=cmdline type=jwt" "$o"
+@@ -67,7 +67,7 @@
+ o=$(SCANRUN); printf '%s\n' "$o" >"$SC/f2.txt"
+ chk "unreadable file in /tmp: file-scan error" "0 error" "$(awk '$1 == "files_with_key_or_jwt" && $2 == "/tmp" {print $3, $4}' <<<"$o")"
+ chk "...verdict incomplete" incomplete "$(verdict "$SC/f2.txt")"
+-X --user 1000 "$CTR" sh -c 'cat >/tmp/k.txt' <<<"x $FK"
++X -i --user 1000 "$CTR" sh -c 'cat >/tmp/k.txt' <<<"x $FK"
+ o=$(SCANRUN); printf '%s\n' "$o" >"$SC/f3.txt"
+ chk "key file next to the unreadable file: hit is not downgraded" hit "$(verdict "$SC/f3.txt")"
+ X --user 0 "$CTR" rm -f /tmp/rootonly /tmp/k.txt
