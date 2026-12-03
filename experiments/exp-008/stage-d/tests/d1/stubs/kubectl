@@ -8,7 +8,13 @@ a="$*"
 #   fail-hnattach-text.<k> the k-th `send-text <p> hn-attach ...` fails with pane_not_found (no Enter follows from the harness)
 #   resume-on-fail         ...and Herdr's registered resume starts hn-attach in that pane by itself (expected=<baseline>)
 #   attach-registered      a harness-typed hn-attach logs the registered-resume form (expected=1000) instead of expected=none
-#   attach-fails           Enter after `hn-attach` starts nothing
+#   attach-fails[.<k>]     Enter after `hn-attach` (every one, or only the k-th) starts nothing
+#   attach-nobaseline.<k>  the k-th harness-typed hn-attach logs no baseline line (attribution unknown)
+#   ack-same-tick          a delivered ACK carries the CURRENT highest n (input read in the same tick; the pinned counter allows it)
+#   attach-pane.<k>        the k-th harness-typed hn-attach logs this pane id instead (an instance in another pane)
+#   resume-on-restart      deleting herdr-0 also starts a registered-resume instance (expected=1000) in pw1, as Herdr 0.9.5 may
+#   fail-hnlog-after-restart  deleting herdr-0 makes later hn-attach log reads fail
+#   restart-exited-instance   deleting herdr-0 also logs a harness-form instance in pw9 that connected and exited rc=12 (exit-class path)
 #   close-retains          `pane close` does not end the pane's hn-attach instances (the attachment survives the close)
 #   pod-tmpfs              deleting herdr-0 empties the hn-attach log (the restarted pod has a fresh tmpfs)
 #   fail-hnlog / fail-counter-log   reading the hn-attach log / the counter log fails (exec error)
@@ -18,12 +24,12 @@ sim_pane() { awk -v k="$1" '{for (i = 1; i < NF; i++) if ($i == k) {print $(i + 
 sim_line() { printf 'hn-attach: event=%s sandbox=%s %s pid=%s ts=%s\n' "$1" "$SIM_SBX" "$2" "$3" "$(sim_ts)" >>"$SIM/hnlog"; }
 sim_start() { # sim_start <pane> <expected>
   local pid; pid=$(( $(cat "$SIM/next-pid" 2>/dev/null || echo 500) + 1 )); echo "$pid" >"$SIM/next-pid"
-  sim_line start "ppid=1 tty=p pane=$1" "$pid"; sim_line baseline "started_time=1000 expected=$2 phase=Ready" "$pid"; sim_line connect "n=1" "$pid"; }
+  sim_line start "ppid=1 tty=p pane=$1" "$pid"; [ "$2" = nobaseline ] || sim_line baseline "started_time=1000 expected=$2 phase=Ready" "$pid"; sim_line connect "n=1" "$pid"; }
 sim_done() { local pid; for pid in $(sed -n "s/.* event=start .* pane=$1 .*pid=\([0-9]*\) ts=.*/\1/p" "$SIM/hnlog" 2>/dev/null); do sim_line done "rc=129" "$pid"; done; }
 sim_maxn() { awk '{ if (match($0, / n=[0-9]+/)) { v = substr($0, RSTART + 3, RLENGTH - 3) + 0; if (v > m) m = v } } END { printf "%.0f\n", m + 0 }' "$SIM/counter.log" 2>/dev/null; }
 sim_mark() { # sim_mark <pane> <word>
   [ -e "$SIM/deliver" ] && [ ! -e "$SIM/drop-input" ] && [ ! -e "$SIM/drop-input-$1" ] || return 0
-  local b m n id; b=$(cat "$SIM/dyn-base" 2>/dev/null || echo 0); m=$(sim_maxn); n=$(( (b > ${m:-0} ? b : ${m:-0}) + 1 ))
+  local b m n id; b=$(cat "$SIM/dyn-base" 2>/dev/null || echo 0); m=$(sim_maxn); n=$(( (b > ${m:-0} ? b : ${m:-0}) + 1 )); [ -e "$SIM/ack-same-tick" ] && n=$((n - 1))
   id="pid=$(sed -n 's/^pid=//p' "$SIM/ident") start=$(sed -n 's/^start=//p' "$SIM/ident") nonce=$(sed -n 's/^nonce=//p' "$SIM/ident")"
   echo "$(date +%s.%N) t ACK $2 $id n=$n" >>"$SIM/counter.log"; [ -e "$SIM/ack-not-in-pane" ] || printf 'mark %s\nACK %s %s n=%s\n' "$2" "$2" "$id" "$n" >>"$SIM/pane-$1"; }
 case $a in
@@ -34,7 +40,7 @@ case $a in
 # pvc-mounted: a (crash-looping) pod still mounts the claim, so kubernetes.io/pvc-protection holds it. A blocking delete would wait for a pod that
 # only the LATER namespace delete removes (RUN 1202-0727); the stub marks the circular wait and fails instead of hanging. --wait=false returns.
 *"delete pvc"*) case $a in *" --wait=false") exit 0 ;; esac; [ -e "$SIM/pvc-mounted" ] && { touch "$SIM/pvc-blocking-wait"; echo "timed out waiting for the condition (injected pvc-protection)" >&2; exit 1; }; exit 0 ;;
-*"delete pod"*) [ -e "$SIM/fail-delete-pod" ] && exit 1; case $a in *"delete pod herdr-0"*) [ -e "$SIM/pod-tmpfs" ] && : >"$SIM/hnlog" ;; esac; exit 0 ;;   # pod-tmpfs: the new Herdr pod starts with an empty hn-attach log (tmpfs)
+*"delete pod"*) [ -e "$SIM/fail-delete-pod" ] && exit 1; case $a in *"delete pod herdr-0"*) [ -e "$SIM/pod-tmpfs" ] && : >"$SIM/hnlog"; [ -e "$SIM/resume-on-restart" ] && sim_start pw1 1000; [ -e "$SIM/fail-hnlog-after-restart" ] && touch "$SIM/fail-hnlog"; [ -e "$SIM/restart-exited-instance" ] && { sim_start pw9 none; sim_line done "rc=12" "$(cat "$SIM/next-pid")"; } ;; esac; exit 0 ;;   # pod-tmpfs: the new Herdr pod starts with an empty hn-attach log (tmpfs)
 *"set image"*) exit 0 ;;
 *"rollout status"*) [ -e "$SIM/dyn" ] && sleep 0.6; [ -e "$SIM/fail-rollout" ] && { echo "timed out (injected)" >&2; exit 1; }; exit 0 ;;
 *" wait "*) [ -e "$SIM/fail-wait" ] && exit 1; exit 0 ;;
@@ -95,7 +101,10 @@ version) exit 0 ;;
   *"pane send-keys"*) p=$(sim_pane send-keys)
     case $a in *" Enter")
       if [ -e "$SIM/pending-$p" ]; then t=$(cat "$SIM/pending-$p"); rm -f "$SIM/pending-$p"
-        case $t in hn-attach*) [ -e "$SIM/attach-fails" ] || sim_start "$p" "$([ -e "$SIM/attach-registered" ] && echo 1000 || echo none)" ;; "mark "*) sim_mark "$p" "${t#mark }" ;; esac
+        case $t in hn-attach*) k=$(( $(cat "$SIM/hnattach-enters" 2>/dev/null || echo 0) + 1 )); echo "$k" >"$SIM/hnattach-enters"
+            [ -e "$SIM/attach-pane.$k" ] && p=$(cat "$SIM/attach-pane.$k")
+            [ -e "$SIM/attach-fails" ] || [ -e "$SIM/attach-fails.$k" ] || sim_start "$p" "$(if [ -e "$SIM/attach-registered" ]; then echo 1000; elif [ -e "$SIM/attach-nobaseline.$k" ]; then echo nobaseline; else echo none; fi)" ;;
+          "mark "*) sim_mark "$p" "${t#mark }" ;; esac
       fi ;; esac ;;
   *"pane close"*) p=$(sim_pane close); echo "$p" >>"$SIM/closed-panes"; [ -e "$SIM/close-retains" ] || sim_done "$p" ;;
   *"pane list"*) sed -n 's/.* event=start .* pane=\([^ ]*\) .*/\1/p' "$SIM/hnlog" 2>/dev/null | sort -u | grep -v -x -F -f "$SIM/closed-panes" 2>/dev/null | jq -R -s -c '{result: {panes: [split("\n")[] | select(. != "") | {pane_id: .}]}}' ;;

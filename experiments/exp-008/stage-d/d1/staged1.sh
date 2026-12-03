@@ -189,13 +189,13 @@ manual_attach() {
   [ "$r" = delivered ]
 }
 manual_count_since() { awk -v t="$1" '$1 >= t && $3 == "manual-hn-attach" {n++} END {print n + 0}' "$E/manual.log" 2>/dev/null || echo 0; }
-# verify_ack <pane> <word> <tag> [after_n]: Stage A matching adapted to `herdr pane read`. Returns
-#   0  the agent-side ACK (bound to the attempt: n >= after_n when given) carries the baseline pid/start/nonce AND is in the pane (wrap-aware)
+# verify_ack <pane> <word> <tag> [min_n]: Stage A matching adapted to `herdr pane read`. Returns
+#   0  the agent-side ACK (bound to the attempt: n >= min_n when given, see type_when_ready) carries the baseline pid/start/nonce AND is in the pane (wrap-aware)
 #   1  no such ACK in the counter log (the probe did not reach the counter, or not yet)
 #   2  the ACK is in the counter log with the baseline identity but not in the pane capture (pane verification/replay failed)
 #   3  the ACK carries a pid/start/nonce different from the baseline (process-identity evidence from the counter itself)
 verify_ack() {
-  local pane=$1 word=$2 tag=$3 an=${4:-} exp
+  local pane=$1 word=$2 tag=$3 an=${4:-} exp   # an = min_n
   fetch_acks
   if dry; then log "DRY: would verify ACK $word in $pane"; return 0; fi
   exp=$(agent_ack_line "$word" "$an"); nz "$exp" || { log "no agent-side ACK for $word${an:+ with n>=$an}"; return 1; }
@@ -205,9 +205,9 @@ verify_ack() {
   cap_pane "$pane" "$tag"
   ack_rows_match "$L/cap/$tag.txt" "$exp" >"$E/obs/$tag-ackmatch.txt" || return 2
 }
-# probe_delivery <pane> <word> <tag> <after_n> -> delivered | not-delivered | pane-unverified | ack-identity-differs | unmeasured
+# probe_delivery <pane> <word> <tag> <min_n> -> delivered | not-delivered | pane-unverified | ack-identity-differs | unmeasured
 # Positive, bounded proof that THIS probe reached the counter: polls verify_ack at most ACK_WAIT_POLLS times (nap 2 apart) while no bound
-# ACK exists. Nothing is re-sent. An empty after_n (counter log unreadable before the send) is `unmeasured`, never delivered.
+# ACK exists. Nothing is re-sent. An empty min_n (counter log unreadable before the send) is `unmeasured`, never delivered.
 probe_delivery() {
   local i=0 rc
   if dry; then verify_ack "$1" "$2" "$3" "${4:-}"; echo delivered; return 0; fi
@@ -303,7 +303,7 @@ herdr_event() {
     elif dry; then EV_REATTACH=manual
     elif grep -q -v ' expected=none ' <<<"$man_inst" && [ -n "$man_inst" ]; then EV_REATTACH=manual-unattributed
     elif grep -q -x -E "[0-9]+ expected=none connected=1 pane=$base_pane" <<<"$man_inst"; then EV_REATTACH=manual   # connected, harness-typed, in THIS pane
-    else EV_REATTACH=none; fi
+    else EV_REATTACH=manual-unattributed; fi   # delivered, but no connected harness-typed instance in the control pane: never manual, never none
     man_cls=$EV_REATTACH
   elif dry; then EV_REATTACH=auto
   elif [ "${f_starts:-0}" = 1 ] && [ "${f_conn:-0}" -ge 1 ] && [ "$(sends_since "$base_pane" "$t0")" = 0 ] && [ "$(manual_count_since "$man0")" = 0 ]; then EV_REATTACH=auto
@@ -323,8 +323,11 @@ herdr_event() {
     local ex; ex=$(sed -n 's/.* expected=\([0-9a-z]*\).*/\1/p' <<<"$hf")
     [ -z "$ex" ] || [ "$ex" = none ] || [ "$ex" = "$bms" ] || note_identity_change "$ev: restored hn-attach expected=$ex differs from baseline $bms"
   fi
-  # an inconclusive manual control stays inconclusive whatever the wrapper's exit class says (it never becomes manual or none)
-  case $man_cls in manual-undelivered | manual-unattributed) EV_REATTACH=$man_cls ;; esac
+  # manual mode (A'): the result is manual ONLY when it was positively attributed above AND the wrapper did not end the attachment;
+  # every other outcome stays or becomes inconclusive (never a silent fallback to manual or none). D-T4a (auto mode) is unaffected.
+  if [ "$RESTORE_MODE" = manual ]; then
+    if [ "$man_cls" = manual ] && [ "$EV_REATTACH" = manual ]; then :; elif [ "$man_cls" = manual-undelivered ]; then EV_REATTACH=manual-undelivered; else EV_REATTACH=manual-unattributed; fi
+  fi
   EV_IDENT=$(ident_gate "$ev-post")
   [ "${EV_TERMINAL:-0}" != 1 ] || EV_IDENT=terminal
   KXW ptysize >"$E/obs/$ev-ptysize.txt" 2>&1   # observed PTY size (likely the 120x40 headless size until a client resizes): recorded, never gated
@@ -537,7 +540,7 @@ step_t1() { # D-T1 attach (also A-prime-T1). Every tag is the event name, so D-T
   P1=$(pane_new p1)
   ta=$(ems); manual_attach "$P1" || stop "$ev: hn-attach was not delivered to $P1 (manual action attempted, not confirmed: $(tail -n 1 "$E/manual.log"))"
   wait_ready "$P1" "$ev" "$ta" "${READY_TIMEOUT:-300}" || stop "$ev: pane never became input-ready ($(cat "$E/obs/$ev-ready.txt" 2>/dev/null))"
-  if type_when_ready "$P1" "$w" "$ev-tw"; then d=$(probe_delivery "$P1" "$w" "$ev-ack" "$TW_AFTER_N"); else d=not-sent; fi
+  if type_when_ready "$P1" "$w" "$ev-tw"; then d=$(probe_delivery "$P1" "$w" "$ev-ack" "$TW_MIN_N"); else d=not-sent; fi
   id=$(ident_measure "$ev-post")
   t1_record "$ev" "$id" "$d"
   stop_rules
@@ -557,7 +560,7 @@ step_t3() { # D-T3 reattach: replay contains output from before the close; same 
   wait_ready "$P1" "$1" "$ta" "${READY_TIMEOUT:-300}" || stop "$1: not input-ready"
   local r; r=$(ident_gate "$1-post"); local replay=ok
   if ! dry; then fetch_acks; local old; old=$(agent_ack_line probe1); cap_pane "$P1" "$1-replay"; ack_rows_match "$L/cap/$1-replay.txt" "$old" >/dev/null || replay=missing; fi
-  if type_when_ready "$P1" probe3 "$1-tw"; then d=$(probe_delivery "$P1" probe3 "$1-ack" "$TW_AFTER_N"); else d=not-sent; fi
+  if type_when_ready "$P1" probe3 "$1-tw"; then d=$(probe_delivery "$P1" probe3 "$1-ack" "$TW_MIN_N"); else d=not-sent; fi
   [ "$d" = delivered ] || replay="$replay,ack-$d"
   if [ "$d" = ack-identity-differs ]; then note_identity_change "$1: probe3 ACK carries another pid/start/nonce"; r=changed; fi
   case $d in delivered | ack-identity-differs) record_event "$1" "$r" na not-applicable "replay=$replay (manual attach by the harness)" ;;

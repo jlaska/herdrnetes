@@ -889,7 +889,7 @@ classify() {
   case $2 in auto) echo "Fully restored" ;; manual | none) echo "Recoverable with manual action" ;; na) echo "Not a restore event (identity unchanged)" ;;
   # manual-mode control whose manual action was attempted but not confirmed delivered, or whose restore cannot be attributed to it (FIND-A)
   manual-undelivered) echo "Inconclusive control (manual action not delivered)" ;;
-  manual-unattributed) echo "Inconclusive control (restore not attributable to the manual action)" ;;
+  manual-unattributed) echo "Inconclusive control (no restore attributable to the manual action)" ;;
   *) echo "UNCLASSIFIED"; return 1 ;; esac
 }
 # record_event <event> <identity> <reattach> <schema> <note> [delivery]: schema and reattach are recorded separately
@@ -906,7 +906,7 @@ gate() {
   D-T6 | D-T5b) [ "$2" = same ] && [ "${5:-na}" = ok ] && echo PASS || echo FAIL ;;   # identity + counter progress; reattach and schema recorded only
   D-T5a) [ "$2" = same ] && [ "${5:-na}" = ok ] && [ "$3" = auto ] && echo PASS || echo FAIL ;;   # clean control: identity + >=2 ticks + automatic reattach
   D-T4a) [ "$2" = same ] && [ "$3" = auto ] && [ "${4:-}" = acquired ] && echo PASS || echo FAIL ;;
-  A-prime-*) case $3 in manual-undelivered | manual-unattributed) echo CONTROL-INCONCLUSIVE ;; *) echo CONTROL ;; esac ;;
+  A-prime-*) [ "$3" = manual ] && echo CONTROL || echo CONTROL-INCONCLUSIVE ;;   # only a positively attributed manual restore is a CONTROL
   *) [ "$2" = same ] && echo PASS || echo FAIL ;;
   esac
 }
@@ -954,18 +954,30 @@ pane_lease() {
 }
 # type_when_ready <pane> <word> [cap-tag]: the line `mark <word>` is typed ONLY when the pane is input-ready; otherwise it is recorded as
 # withheld (never sent). Returns 0 sent, 1 withheld, 2 send failed. Delivery is judged separately, from the agent side, and is BOUND to
-# this attempt: TW_AFTER_N is the counter's highest n read immediately before the send (recorded as after_n=<n> in inputs.tsv); only an
-# ACK <word> with n >= after_n counts, so a same-word ACK from an earlier phase never satisfies it. after_n is empty when the counter
-# log could not be read (delivery is then unmeasured, never assumed).
-TW_AFTER_N=
+# this attempt by TW_MIN_N, computed from the counter read immediately before the send:
+#   after_n      the highest counter n in that read (COUNT or ACK rows)
+#   prior_ack_n  the highest n of an `ACK <word>` row already in that read (0 when none)
+#   min_n        max(after_n, prior_ack_n + 1); only an `ACK <word>` with n >= min_n is this attempt's delivery
+# Why both terms (pinned counter, experiments/exp-006/exec-image/counter.sh): each loop does n=n+1, logs `COUNT n`, then waits <= 1 s for
+# input; a `mark <w>` line read in that wait is ACKed with the SAME n, and the loop then logs COUNT n+1 at once. So a genuine new ACK can
+# carry n == after_n (input read in the window after the last COUNT the pre-send read saw), and `>` would reject it; but a stale same-word
+# ACK can also carry n == after_n (logged just before the read, before COUNT n+1). A word's ACK rows are unique and strictly increasing in
+# n, so excluding every same-word ACK already present (prior_ack_n + 1) removes the stale case without rejecting the genuine one.
+# All three are empty when the counter log could not be read (delivery is then unmeasured, never assumed). Recorded in inputs.tsv.
+TW_AFTER_N= TW_PRIOR_ACK_N= TW_MIN_N=
 type_when_ready() {
   local st; st=$(pane_lease "$1" "${3:-tw-$2}"); dry && st=ready
-  TW_AFTER_N=
+  TW_AFTER_N= TW_PRIOR_ACK_N= TW_MIN_N=
   if [ "$st" = ready ]; then
     fetch_acks; TW_AFTER_N=$(counter_last_n)
+    if [ -n "$TW_AFTER_N" ]; then
+      TW_PRIOR_ACK_N=$(awk -v w="$2" '{ i = index($0, "ACK " w " pid="); if (!i) next; s = substr($0, i); if (match(s, / n=[0-9]+$/)) { v = substr(s, RSTART + 3) + 0; if (v > m) m = v } } END { printf "%.0f\n", m + 0 }' "$E/agent-acks.txt")
+      [[ $TW_PRIOR_ACK_N =~ ^[0-9]+$ ]] && TW_MIN_N=$(( TW_AFTER_N > TW_PRIOR_ACK_N + 1 ? TW_AFTER_N : TW_PRIOR_ACK_N + 1 )) || TW_AFTER_N= TW_PRIOR_ACK_N=   # no silent weakening
+    fi
     lease_note_key "$E/keys.log" input-ready "mark $2+Enter"
-    if KH pane send-text "$1" "mark $2" && KH pane send-keys "$1" Enter; then echo "$(ems) $1 $2 sent after_n=$TW_AFTER_N" >>"$E/inputs.tsv"; return 0; fi
-    echo "$(ems) $1 $2 send-failed after_n=$TW_AFTER_N" >>"$E/inputs.tsv"; return 2
+    local b="after_n=$TW_AFTER_N prior_ack_n=$TW_PRIOR_ACK_N min_n=$TW_MIN_N"
+    if KH pane send-text "$1" "mark $2" && KH pane send-keys "$1" Enter; then echo "$(ems) $1 $2 sent $b" >>"$E/inputs.tsv"; return 0; fi
+    echo "$(ems) $1 $2 send-failed $b" >>"$E/inputs.tsv"; return 2
   fi
   echo "$(ems) $1 $2 withheld lease=$st" >>"$E/inputs.tsv"; return 1
 }
@@ -1000,34 +1012,37 @@ counter_last_n() {
   [ "$(cat "$E/agent-acks.rc" 2>/dev/null)" = 0 ] && [ -e "$E/agent-acks.txt" ] || return 0
   awk '{ if (match($0, / n=[0-9]+/)) { v = substr($0, RSTART + 3, RLENGTH - 3) + 0; if (v > m) m = v } } END { if (m > 0) printf "%.0f\n", m }' "$E/agent-acks.txt"
 }
-# agent_ack_line <word> [after_n]: the LAST `ACK <word> pid=... n=<n>` in the counter log, from "ACK" on; with after_n, only rows whose
-# n >= after_n (bound to one attempt)
+# agent_ack_line <word> [min_n] [upper]: the LAST `ACK <word> pid=... n=<n>` in the counter log, from "ACK" on; with min_n, only rows whose
+# n >= min_n (bound to one attempt; type_when_ready) and, with upper, n < upper (input_account: below the next same-word send)
 agent_ack_line() {
-  awk -v w="$1" -v an="${2:-}" '{ i = index($0, "ACK " w " pid="); if (!i) next; s = substr($0, i)
-      if (an != "") { if (!match(s, / n=[0-9]+$/)) next; if (substr(s, RSTART + 3) + 0 < an + 0) next }
+  awk -v w="$1" -v an="${2:-}" -v ub="${3:-}" '{ i = index($0, "ACK " w " pid="); if (!i) next; s = substr($0, i)
+      if (an != "") { if (!match(s, / n=[0-9]+$/)) next; v = substr(s, RSTART + 3) + 0; if (v < an + 0) next; if (ub != "" && v >= ub + 0) next }
       l = s } END { if (l != "") print l }' "$E/agent-acks.txt" 2>/dev/null
 }
 # input_account: sent / withheld / noop-discarded counts and DELIVERED (agent-side ACK for a sent word). Delivered only when the counter log
-# shows the ACK; with after_n recorded (every send since the RUN 1202-1636 fix), only an ACK with n >= after_n counts (a same-word ACK from
-# an earlier phase is not delivery). A send recorded with an empty after_n is `unbound` (not delivered); rows from older runs without the
+# shows the ACK BOUND to that send: the same rule as verify_ack, `ACK <word>` with n >= min_n (type_when_ready). A send recorded with an
+# empty min_n is `unbound` (not delivered). Rows written before min_n existed fall back to after_n; rows from older runs with neither
 # field keep the legacy word match.
 input_account() {
   dry && { echo "dry-run: input accounting not measured"; return 0; }
-  local out=$E/obs/input-account.txt w an s=0 wh=0 nd=0 dl=0 snd=0 rp=0 rpd=0 ub=0 sf=0 _t _p
+  local out=$E/obs/input-account.txt w an up s=0 wh=0 nd=0 dl=0 snd=0 rp=0 rpd=0 ub=0 sf=0 _t _p
   : >"$out"
   [ -r "$E/inputs.tsv" ] || { echo "sent=0 withheld=0 noop_discarded=0 delivered=0 sent_not_delivered=0 readonly_probes=0 readonly_probes_delivered=0 unbound=0 send_failed=0" >"$out"; cat "$out"; return; }
   rp=$(awk '$4 == "probe-readonly"' "$E/inputs.tsv" | wc -l); rpd=0
   if [ -r "$E/agent-acks.txt" ]; then for w in $(awk '$4 == "probe-readonly" {print $3}' "$E/inputs.tsv"); do grep -q -F -e "ACK $w " "$E/agent-acks.txt" && rpd=$((rpd + 1)); done; fi
   s=$(awk '$4 == "sent"' "$E/inputs.tsv" | wc -l); wh=$(awk '$4 == "withheld"' "$E/inputs.tsv" | wc -l); nd=$(awk '$3 == "noop"' "$E/inputs.tsv" | wc -l)
   sf=$(awk '$4 == "send-failed"' "$E/inputs.tsv" | wc -l)
-  while read -r _t _p w an; do
+  while read -r _t _p w an up; do
     case $an in
+    min_n=[0-9]*) [ -n "$(agent_ack_line "$w" "${an#min_n=}" "${up#upper=}")" ] && dl=$((dl + 1)) || snd=$((snd + 1)) ;;
     after_n=[0-9]*) [ -n "$(agent_ack_line "$w" "${an#after_n=}")" ] && dl=$((dl + 1)) || snd=$((snd + 1)) ;;
-    after_n=*) ub=$((ub + 1)); snd=$((snd + 1)) ;;
+    min_n=* | after_n=*) ub=$((ub + 1)); snd=$((snd + 1)) ;;
     *) grep -q -F -e "ACK $w " "$E/agent-acks.txt" 2>/dev/null && dl=$((dl + 1)) || snd=$((snd + 1)) ;;
     esac
-  done < <(awk '$4 == "sent" {print $1, $2, $3, ($5 == "" ? "legacy" : $5)}' "$E/inputs.tsv")
-  echo "sent=$s withheld=$wh noop_discarded=$nd delivered=$dl sent_not_delivered=$snd readonly_probes=$rp readonly_probes_delivered=$rpd unbound=$ub send_failed=$sf (delivered = ACK present in the counter log, bound to the attempt by after_n)" >"$out"; cat "$out"
+  # each bound send's window ends at the next send of the same word (its min_n): a LATER same-word ACK never credits an EARLIER send
+  done < <(awk '$4 == "sent" { b = ($5 == "" ? "legacy" : $5); for (i = 5; i <= NF; i++) if ($i ~ /^min_n=/) b = $i; r[++k] = $1 " " $2 " " $3 " " b; wd[k] = $3; mn[k] = b }
+    END { for (j = k; j >= 1; j--) { u = (wd[j] in nx) ? nx[wd[j]] : ""; print r[j], "upper=" u; if (mn[j] ~ /^min_n=[0-9]+$/) nx[wd[j]] = substr(mn[j], 7) } }' "$E/inputs.tsv")
+  echo "sent=$s withheld=$wh noop_discarded=$nd delivered=$dl sent_not_delivered=$snd readonly_probes=$rp readonly_probes_delivered=$rpd unbound=$ub send_failed=$sf (delivered = ACK present in the counter log, bound to the attempt by min_n)" >"$out"; cat "$out"
 }
 fetch_acks() { KXW log >"$E/agent-acks.txt" 2>"$E/agent-acks.err"; echo "$?" >"$E/agent-acks.rc"; }
 

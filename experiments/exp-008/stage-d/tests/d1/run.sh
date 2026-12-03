@@ -379,10 +379,10 @@ evsetup; rm -f "$SIM/dyn"; r=$(H_A_APPROVED=1 runstep t6); has "T6 with no count
 evsetup; printf 'pid=999\nstart=1\nnonce=zzzz\nprocstart=1\n' >"$SIM/ident"; r=$(H_A_APPROVED=1 runstep t6); chk "T6 with a changed counter identity stops (exit 3)" 3 "$r"
 has "T6 labeled Lost" "Lost" "$(cat "$Ee/events.tsv")"; has "T6 gate FAIL" "D-T6 FAIL" "$(cat "$Ee/obs/gates.txt")"
 r=$(runstep t4b); chk "no further event runs after the identity-change STOP (exit 4: previous step stopped)" 4 "$r"
-# no attachment is connected before A'-T1 (the precondition added for RUN 1202-1636 FIND-B); the stub delivers typed input and models hn-attach
-evsetup; : >"$SIM/hnlog"; touch "$SIM/deliver"; { cat "$SC/lease/ready.txt"; echo "ACK probe1 pid=100 start=4242 nonce=abcd n=5"; echo "ACK probe3 pid=100 start=4242 nonce=abcd n=9"; } >"$SIM/pane-pw1"
+# no attachment is connected before A'-T1 (the precondition added for RUN 1202-1636 FIND-B); the stub delivers typed input and models hn-attach (and the restarted Herdr pod starts with a fresh hn-attach log, as live)
+evsetup; : >"$SIM/hnlog"; touch "$SIM/deliver" "$SIM/pod-tmpfs"; { cat "$SC/lease/ready.txt"; echo "ACK probe1 pid=100 start=4242 nonce=abcd n=5"; echo "ACK probe3 pid=100 start=4242 nonce=abcd n=9"; } >"$SIM/pane-pw1"
 printf '1.0 t ACK probe1 pid=100 start=4242 nonce=abcd n=5\n1.1 t ACK probe3 pid=100 start=4242 nonce=abcd n=9\n' >"$SIM/counter.log"; r=$(runstep ctl); chk "A' control (manual hn-attach) completes" 0 "$r"; has "A' T4a labeled Recoverable with manual action" "Recoverable with manual action" "$(grep A-prime-T4a "$Ee/events.tsv")"
-hasnt "A' control never labeled Fully restored" "Fully restored" "$(cat "$Ee/events.tsv")"; has "A' T4a gate is CONTROL" "A-prime-T4a CONTROL" "$(cat "$Ee/obs/gates.txt")"
+hasnt "A' control never labeled Fully restored" "Fully restored" "$(cat "$Ee/events.tsv")"; chk "A' T4a gate is CONTROL (exact line)" "A-prime-T4a CONTROL" "$(grep "^A-prime-T4a " "$Ee/obs/gates.txt")"
 
 
 echo "== 5g2. RUN 1202-1636 regressions: ctl release, input ownership, attempt-bound delivery, D-T1 classification, A'-T4a manual accounting"
@@ -444,7 +444,7 @@ chk "R8 no Enter followed the failed send-text (it is the last send)" "pw1 text 
 has "R8 the registered-resume instance is recorded" "expected=1000" "$(cat "$Ee/obs/A-prime-T4a-manual.txt")"
 ctlsetup; touch "$SIM/attach-registered"; r=$(runstep ctl); chk "R8b delivered manual action, but a registered-resume-form instance: ctl completes" 0 "$r"
 has "R8b ...A'-T4a not attributable to the manual action" "A-prime-T4a	same	manual-unattributed" "$(cat "$Ee/events.tsv")"
-ctlsetup; runstep ctl >/dev/null; has "R8c delivered and attributable manual action stays CONTROL (Recoverable with manual action)" "A-prime-T4a	same	manual	no-new-backup	Recoverable with manual action" "$(cat "$Ee/events.tsv")"; has "R8c ...gate CONTROL" "A-prime-T4a CONTROL" "$(cat "$Ee/obs/gates.txt")"
+ctlsetup; runstep ctl >/dev/null; has "R8c delivered and attributable manual action stays CONTROL (Recoverable with manual action)" "A-prime-T4a	same	manual	no-new-backup	Recoverable with manual action" "$(cat "$Ee/events.tsv")"; chk "R8c ...gate CONTROL (exact line)" "A-prime-T4a CONTROL" "$(grep "^A-prime-T4a " "$Ee/obs/gates.txt")"
 # 9. D-T4a: zero manual actions and zero sends still required for automatic
 evsetup; r=$(runstep t4a); chk "R9 D-T4a automatic restore completes" 0 "$r"; has "R9 D-T4a gate PASS" "D-T4a PASS" "$(cat "$Ee/obs/gates.txt")"
 chk "R9 D-T4a: zero harness sends" 0 "$(grep -c . "$Ee/sends.log" 2>/dev/null || echo 0)"; chk "R9 D-T4a: zero manual actions" 0 "$(grep -c . "$Ee/manual.log" 2>/dev/null || echo 0)"
@@ -460,6 +460,63 @@ ctlsetup; printf 'pid=999\nstart=1\nnonce=zzzz\nprocstart=1\n' >"$SIM/ident"; to
 has "R13 ...still Lost (the counter's own ACK is identity evidence)" "D-T1	changed	na	not-applicable	Lost" "$(cat "$Ee/events.tsv")"
 ctlsetup; touch "$SIM/drop-input"; r=$(ACK_WAIT_POLLS=2 runstep ctl); chk "R14 an undelivered A'-T1 probe STOPs ctl (exit 3)" 3 "$r"
 has "R14 ...A'-T1 classified Probe not delivered (never Lost)" "A-prime-T1	same	na	not-applicable	Probe not delivered (identity unchanged)" "$(cat "$Ee/events.tsv")"
+
+echo "== 5g3. PR #62 owner review: A' attribution fallback (R1) and the stale-ACK equality boundary (R2)"
+# R1: only a positively attributed manual restore is CONTROL; nothing falls back to manual or none
+ctlsetup; touch "$SIM/attach-fails.3"; r=$(runstep ctl); a4=$(grep '^A-prime-T4a	' "$Ee/events.tsv")
+has "OR1 delivered manual action, NO instance started: A'-T4a inconclusive (manual-unattributed)" "A-prime-T4a	same	manual-unattributed" "$a4"
+hasnt "OR1 ...never none" "	none	" "$a4"; hasnt "OR1 ...never Recoverable with manual action" "Recoverable with manual action" "$a4"
+has "OR1 ...gate CONTROL-INCONCLUSIVE" "A-prime-T4a CONTROL-INCONCLUSIVE" "$(cat "$Ee/obs/gates.txt")"
+chk "OR1 ...and the control-pane release cannot be verified (no instance of the pane in the log): STOP" 3 "$r"; has "OR1 ...named" "release unverifiable" "$(cat "$Ee/STOPPED")"
+ctlsetup; touch "$SIM/attach-nobaseline.3"; r=$(runstep ctl); a4=$(grep '^A-prime-T4a	' "$Ee/events.tsv")
+chk "OR2 unknown attribution (instance without a baseline line): ctl completes" 0 "$r"
+has "OR2 ...A'-T4a inconclusive (manual-unattributed)" "A-prime-T4a	same	manual-unattributed" "$a4"; has "OR2 ...gate CONTROL-INCONCLUSIVE" "A-prime-T4a CONTROL-INCONCLUSIVE" "$(cat "$Ee/obs/gates.txt")"
+has "OR2 ...attribution recorded as unknown" "expected=unknown connected=1 pane=pw1" "$(cat "$Ee/obs/A-prime-T4a-manual.txt")"
+ctlsetup; r=$(runstep ctl); chk "OR3 valid manual control (delivered, harness-typed, connected in the control pane): ctl completes" 0 "$r"
+has "OR3 ...A'-T4a manual, Recoverable with manual action" "A-prime-T4a	same	manual	no-new-backup	Recoverable with manual action" "$(cat "$Ee/events.tsv")"; chk "OR3 ...gate CONTROL (exact line)" "A-prime-T4a CONTROL" "$(grep "^A-prime-T4a " "$Ee/obs/gates.txt")"; hasnt "OR3 ...not inconclusive" "INCONCLUSIVE" "$(cat "$Ee/obs/gates.txt")"
+chk "OR4 gate: anything but manual is CONTROL-INCONCLUSIVE (none, undelivered, unattributed)" "CONTROL-INCONCLUSIVE CONTROL-INCONCLUSIVE CONTROL-INCONCLUSIVE CONTROL" "$(L stub-exec 'echo $(gate A-prime-T4a same none acquired ok) $(gate A-prime-T4a same manual-undelivered acquired ok) $(gate A-prime-T4a same manual-unattributed acquired ok) $(gate A-prime-T4a same manual acquired ok)')"
+# R2: ACK binding min_n = max(after_n, prior_ack_n + 1); the pinned counter ACKs with the CURRENT tick n
+W2='echo wpod-1 >"$E/wpod"; echo sid-1 >"$E/sbx_id"; echo wuid-1 >"$E/wuid"; echo agent >"$E/wctr";'
+newsim; touch "$SIM/dyn" "$SIM/deliver" "$SIM/drop-input"; cp "$SC/lease/ready.txt" "$SIM/pane-pw1"; printf '1.0 t ACK q1 pid=100 start=4242 nonce=abcd n=5\n' >"$SIM/counter.log"
+o=$(L stub-exec "$W2"' type_when_ready pw1 q1; fetch_acks; echo "B=[$(agent_ack_line q1 "$TW_MIN_N")]"; input_account' 2>&1)
+has "OQ1 stale ACK with n < after_n is not delivery" "B=[]" "$o"; has "OQ1 ...accounting agrees" "delivered=0 sent_not_delivered=1" "$o"
+newsim; touch "$SIM/deliver" "$SIM/drop-input"; cp "$SC/lease/ready.txt" "$SIM/pane-pw1"; printf '1.0 t COUNT n=50\n1.1 t ACK q2 pid=100 start=4242 nonce=abcd n=50\n' >"$SIM/counter.log"
+o=$(L stub-exec "$W2"' type_when_ready pw1 q2; fetch_acks; echo "B=[$(agent_ack_line q2 "$TW_MIN_N")] OLD=[$(agent_ack_line q2 "$TW_AFTER_N")]"; tail -n 1 "$E/inputs.tsv"; input_account' 2>&1)
+has "OQ2 stale ACK with n == after_n is not delivery" "B=[]" "$o"; has "OQ2 ...(the former n >= after_n rule would have accepted it)" "OLD=[ACK q2 pid=100 start=4242 nonce=abcd n=50]" "$o"
+has "OQ2 ...binding recorded" "sent after_n=50 prior_ack_n=50 min_n=51" "$o"; has "OQ2 ...accounting agrees" "delivered=0 sent_not_delivered=1" "$o"
+newsim; touch "$SIM/deliver" "$SIM/ack-same-tick"; cp "$SC/lease/ready.txt" "$SIM/pane-pw1"; printf '1.0 t COUNT n=50\n' >"$SIM/counter.log"
+o=$(L stub-exec "$W2"' type_when_ready pw1 q3; fetch_acks; echo "B=[$(agent_ack_line q3 "$TW_MIN_N")]"; tail -n 1 "$E/inputs.tsv"; input_account' 2>&1)
+has "OQ3 genuine new ACK in the same tick (n == after_n) IS delivery" "B=[ACK q3 pid=100 start=4242 nonce=abcd n=50]" "$o"; has "OQ3 ...min_n = after_n when no prior same-word ACK" "after_n=50 prior_ack_n=0 min_n=50" "$o"; has "OQ3 ...accounting agrees" "delivered=1 sent_not_delivered=0" "$o"
+newsim; touch "$SIM/deliver"; cp "$SC/lease/ready.txt" "$SIM/pane-pw1"; printf '1.0 t ACK q4 pid=100 start=4242 nonce=abcd n=40\n1.1 t COUNT n=50\n' >"$SIM/counter.log"
+o=$(L stub-exec "$W2"' type_when_ready pw1 q4; fetch_acks; echo "B=[$(agent_ack_line q4 "$TW_MIN_N")]"; input_account' 2>&1)
+has "OQ3b genuine new ACK after an older same-word ACK is delivery (the new n)" "B=[ACK q4 pid=100 start=4242 nonce=abcd n=51]" "$o"; has "OQ3b ...accounting agrees" "delivered=1 sent_not_delivered=0" "$o"
+newsim; touch "$SIM/deliver" "$SIM/fail-counter-log"; cp "$SC/lease/ready.txt" "$SIM/pane-pw1"
+o=$(L stub-exec "$W2"' type_when_ready pw1 q5; echo "MIN=[$TW_MIN_N]"; tail -n 1 "$E/inputs.tsv"; input_account' 2>&1)
+has "OQ4 unreadable counter read: no binding" "MIN=[]" "$o"; has "OQ4 ...recorded empty" "after_n= prior_ack_n= min_n=" "$o"; has "OQ4 ...unbound, never delivered" "delivered=0 sent_not_delivered=1 readonly_probes=0 readonly_probes_delivered=0 unbound=1" "$o"
+newsim; touch "$SIM/deliver"; cp "$SC/lease/ready.txt" "$SIM/pane-pw1"
+o=$(L stub-exec "$W2"' type_when_ready pw1 q6; echo "MIN=[$TW_MIN_N]"; input_account' 2>&1)
+has "OQ4b empty counter read: no binding (a running counter always has rows)" "MIN=[]" "$o"; has "OQ4b ...unbound, never delivered" "delivered=0 sent_not_delivered=1 readonly_probes=0 readonly_probes_delivered=0 unbound=1" "$o"
+ctlsetup; touch "$SIM/ack-same-tick"; r=$(runstep t1); chk "OQ5 D-T1 with a same-tick ACK: delivered (exit 0)" 0 "$r"; runstep report >/dev/null
+has "OQ5 ...report accounting agrees with verification" "delivered=1 sent_not_delivered=0" "$(cat "$Ee/obs/input-account.txt")"
+ctlsetup; touch "$SIM/drop-input"; r=$(ACK_WAIT_POLLS=2 runstep t1); runstep report >/dev/null
+has "OQ5b D-T1 not delivered: report accounting agrees with the event" "delivered=0 sent_not_delivered=1" "$(cat "$Ee/obs/input-account.txt")"
+# R1 coverage (independent review): exit-class rewrite, unreadable log, another pane, mixed log
+ctlsetup; touch "$SIM/restart-exited-instance"; r=$(runstep ctl); a4=$(grep '^A-prime-T4a	' "$Ee/events.tsv")
+has "OR5 attributable manual instance present..." "expected=none connected=1 pane=pw1" "$(cat "$Ee/obs/A-prime-T4a-manual.txt")"
+has "OR5 ...but the wrapper exit class ends the restore (rc=12): inconclusive, never none" "A-prime-T4a	same	manual-unattributed" "$a4"; chk "OR5 ...gate" "A-prime-T4a CONTROL-INCONCLUSIVE" "$(grep '^A-prime-T4a ' "$Ee/obs/gates.txt")"
+ctlsetup; touch "$SIM/fail-hnlog-after-restart"; r=$(runstep ctl); a4=$(grep '^A-prime-T4a	' "$Ee/events.tsv")
+has "OR6 unreadable hn-attach log after the restart: A'-T4a inconclusive" "A-prime-T4a	same	manual-unattributed" "$a4"; chk "OR6 ...and the release STOPs (unverifiable)" 3 "$r"
+ctlsetup; echo pw7 >"$SIM/attach-pane.3"; r=$(runstep ctl); a4=$(grep '^A-prime-T4a	' "$Ee/events.tsv")
+has "OR7 connected harness-typed instance in ANOTHER pane: not attributable" "A-prime-T4a	same	manual-unattributed" "$a4"; chk "OR7 ...gate" "A-prime-T4a CONTROL-INCONCLUSIVE" "$(grep '^A-prime-T4a ' "$Ee/obs/gates.txt")"
+ctlsetup; touch "$SIM/resume-on-restart"; r=$(runstep ctl); a4=$(grep '^A-prime-T4a	' "$Ee/events.tsv")
+chk "OR8 mixed log (registered resume + valid manual instance): ctl completes" 0 "$r"; has "OR8 ...not attributable" "A-prime-T4a	same	manual-unattributed" "$a4"; chk "OR8 ...gate" "A-prime-T4a CONTROL-INCONCLUSIVE" "$(grep '^A-prime-T4a ' "$Ee/obs/gates.txt")"
+# R2 coverage: the prior_ack_n + 1 branch accepting a genuine ACK; a later same-word ACK never credits an earlier undelivered send
+newsim; touch "$SIM/deliver"; cp "$SC/lease/ready.txt" "$SIM/pane-pw1"; printf '1.0 t COUNT n=50\n1.1 t ACK q8 pid=100 start=4242 nonce=abcd n=50\n' >"$SIM/counter.log"
+o=$(L stub-exec "$W2"' type_when_ready pw1 q8; fetch_acks; echo "B=[$(agent_ack_line q8 "$TW_MIN_N")]"; tail -n 1 "$E/inputs.tsv"; input_account' 2>&1)
+has "OQ3c prior same-word ACK at after_n: min_n = prior + 1 and the genuine new ACK (n=51) is delivery" "B=[ACK q8 pid=100 start=4242 nonce=abcd n=51]" "$o"; has "OQ3c ...binding" "after_n=50 prior_ack_n=50 min_n=51" "$o"; has "OQ3c ...accounting agrees" "delivered=1 sent_not_delivered=0" "$o"
+newsim; touch "$SIM/dyn" "$SIM/deliver" "$SIM/drop-input"; cp "$SC/lease/ready.txt" "$SIM/pane-pw1"
+o=$(L stub-exec "$W2"' type_when_ready pw1 q9; rm -f "$SIM/drop-input"; type_when_ready pw1 q9; fetch_acks; input_account' 2>&1)
+has "OQ6 same word sent twice, only the second delivered: the later ACK does not credit the earlier send" "delivered=1 sent_not_delivered=1" "$o"
 
 echo "== 5h. D-T7a input ownership, D-T7b, D-T8 (stub-exec)"
 t7setup() { evsetup; printf '%b' "$(hl start 'ppid=1 tty=p pane=pw1' 77)$(hl connect 'n=1' 77)$(hl start 'ppid=1 tty=p pane=pw2' 78)$(hl connect 'n=1' 78)" >"$SIM/hnlog"; cp "$SC/lease/ready.txt" "$SIM/pane-pw1"; cp "$SC/lease/ro.txt" "$SIM/pane-pw2.0"; cp "$SC/lease/ro.txt" "$SIM/pane-pw2.1"; cp "$SC/lease/ro.txt" "$SIM/pane-pw2.2"; cp "$SC/lease/ready.txt" "$SIM/pane-pw2"

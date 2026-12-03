@@ -162,7 +162,7 @@ Per event, from `classify <identity> <reattach> [delivery]`:
 | same, probe `not-sent`/`not-delivered` (D-T1) | `na` | *Probe not delivered (identity unchanged)* (STOP; never Lost) |
 | same, probe `pane-unverified` (D-T1) | `na` | *Probe delivered, pane verification failed (identity unchanged)* (STOP) |
 | same, A' manual action attempted but not confirmed delivered | `manual-undelivered` | *Inconclusive control (manual action not delivered)*, gate CONTROL-INCONCLUSIVE |
-| same, A' restore not attributable (a registered-resume-form instance `expected=<baseline>` started since the trigger) | `manual-unattributed` | *Inconclusive control (restore not attributable to the manual action)*, gate CONTROL-INCONCLUSIVE |
+| same, A' manual action delivered but no restore attributable to it: a registered-resume-form (`expected=<baseline>`) or unknown-form instance started since the trigger, no connected harness-typed instance in the control pane, or the attributed instance ended | `manual-unattributed` | *Inconclusive control (no restore attributable to the manual action)*, gate CONTROL-INCONCLUSIVE |
 | same | `auto` (hn-attach started by itself, zero harness sends to the pane, zero manual actions) | **Fully restored** |
 | same | `manual` (the harness typed `hn-attach`) or `none` | **Recoverable with manual action** |
 | same | `na` (attach and pane-close events) | not a restore event |
@@ -170,6 +170,10 @@ Per event, from `classify <identity> <reattach> [delivery]`:
 Rules:
 
 - A path that needed any manual action is **never** labeled *Fully restored*. The A' control is *Recoverable with manual action* by definition.
+- **Owner decisions (PR #62 review, 2026-12-03):** an A' control that is CONTROL-INCONCLUSIVE does **not** stop the experiment, and it is
+  never counted as a successful manual-restore control (gate CONTROL only for reattach `manual`). A failed control-pane release, an identity
+  change, a credential refusal and every other existing stop rule still stop the RUN. That manual restoration cannot be isolated on Herdr
+  0.9.5 (its registered resume may relaunch hn-attach by itself after a pod restart) is an **accepted protocol limitation**.
 - `report` prints `universal_automatic_recovery=not-claimed (...)` unless **every** restore event was automatic with unchanged identity,
   and even then only "for the recorded events".
 - D-T4b and D-T6 **gate on unchanged identity only**. Automatic reattach, lease acquisition and session-schema compatibility are
@@ -193,9 +197,12 @@ as `lease_basis=` in `<event>-ready.txt`. Every keystroke is ledgered with `leas
 - `wait_ready` polls; on each read-only reading it sends one recorded no-op key (counted **discarded**); it records
   `attach_to_ready_ms` (elapsed from the client attach), or `timeout`.
 - Delivery is judged from the agent side only: a token is **delivered** when its `ACK <word> ... n=<n>` is in the counter log **with
-  n >= after_n**, where `after_n` is the highest counter n read immediately before that send (`inputs.tsv`). A same-word ACK from an
-  earlier phase never counts. A sent token with no bound ACK is `sent_not_delivered` (an anomaly, recorded); a send whose `after_n` could
-  not be read is `unbound` (never delivered). D-T1/D-T3 poll for the bound ACK at most `ACK_WAIT_POLLS` times and never re-send.
+  n >= min_n**. From the counter read immediately before that send: `after_n` = its highest n, `prior_ack_n` = the highest n of an
+  `ACK <word>` row already in it (0 if none), `min_n = max(after_n, prior_ack_n + 1)` (all three in `inputs.tsv`). The pinned counter
+  (`experiments/exp-006/exec-image/counter.sh`) ACKs with the CURRENT tick n and logs `COUNT n+1` right after an ACK, so a genuine new ACK
+  may equal `after_n` (kept) while a same-word ACK already in the read is excluded (PR #62 owner review R2). A sent token with no bound ACK
+  is `sent_not_delivered` (an anomaly, recorded); a send whose counter read failed or was empty is `unbound` (never delivered). In
+  `input_account` each send's window ends at the next send of the same word, so a later same-word ACK never credits an earlier send. D-T1/D-T3 poll for the bound ACK at most `ACK_WAIT_POLLS` times and never re-send.
 - Before D-T1 (and A'-T1) creates its pane, no hn-attach instance may be connected (`no_prior_attachment`), else STOP.
 - D-T7a gates on **ownership**: P1's token is delivered; the P2 and P3 tokens are not; after P1 closes, P2's next keystroke wins the lease
   and is delivered (`p2late`). PTY size before and after (`stty` in the workload) is a **separate observation** in
