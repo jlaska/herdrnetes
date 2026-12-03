@@ -371,9 +371,47 @@ declare -A HXS=(
   # Gateway bootstrap preflight (booleans and PUBLIC-file hashes only; the credential file is read for two non-secret
   # keys by exact-line match and a count of unexpected key NAMES; nothing from it is printed). @GW@ = the rendered name.
   [gwcfg]='d=@DIR@; g=@GW@; f=${HN_ATTACH_CRED_FILE:-/var/run/hn-attach/credential/env}; m=$d/gateways/$g/metadata.json; c=$d/gateways/$g/mtls/ca.crt; [ "${OPENSHELL_SYSTEM_GATEWAY_DIR-}" = "$d" ] && echo env_sgd=match || echo env_sgd=mismatch; [ "${HN_ATTACH_MTLS_DIR-}" = "$d/gateways/$g/mtls" ] && echo env_mtls=match || echo env_mtls=mismatch; for x in meta:$m ca:$c; do k=${x%%:*}; p=${x#*:}; if [ -f "$p" ]; then echo "${k}_sha256=$(sha256sum <"$p" | cut -d" " -f1)"; [ -w "$p" ] && echo "${k}_writable=yes" || echo "${k}_writable=no"; else echo "${k}_sha256=missing"; fi; done; echo "top=$(ls -A -- "$d" 2>/dev/null | grep -v "^\.\." | tr "\n" ,)"; echo "gws=$(ls -A -- "$d/gateways" 2>/dev/null | tr "\n" ,)"; echo "mtls=$(ls -A -- "$d/gateways/$g/mtls" 2>/dev/null | tr "\n" ,)"; if ! (: <"$f") 2>/dev/null; then echo cred_gw=unreadable; else n=$(grep -c "^OPENSHELL_GATEWAY=" -- "$f"); if [ "$n" = 0 ]; then echo cred_gw=missing; elif [ "$n" != 1 ]; then echo cred_gw=multiple; elif grep -qxF "OPENSHELL_GATEWAY=$g" -- "$f"; then echo cred_gw=match; else echo cred_gw=mismatch; fi; n=$(grep -c "^OPENSHELL_SYSTEM_GATEWAY_DIR=" -- "$f"); if [ "$n" = 0 ]; then echo cred_sgd=absent; elif [ "$n" = 1 ] && grep -qxF "OPENSHELL_SYSTEM_GATEWAY_DIR=$d" -- "$f"; then echo cred_sgd=match; else echo cred_sgd=mismatch; fi; echo "cred_unexpected=$(grep -cvE "^(OPENSHELL_OIDC_CLIENT_SECRET|OPENSHELL_GATEWAY|OPENSHELL_WORKSPACE|OPENSHELL_SYSTEM_GATEWAY_DIR)=|^$" -- "$f")"; fi'
-  [scan]='n=0; for p in /home/herdr /run/herdr /tmp; do c=$(grep -rIlE "sk-ant-|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+" -- $p 2>/dev/null | wc -l); echo "files_with_key_or_jwt $p $c"; done; echo "oidc_token_json $(find /home/herdr /run/herdr /tmp -name oidc_token.json 2>/dev/null | wc -l)"; e=0; for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline; do tr "\0" "\n" <$f 2>/dev/null | grep -qE "sk-ant-|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+" && e=$((e+1)); done; echo "proc_hits $e"'
 )
 HXS[credws]=${HXS[credws]//@WS@/$D1_APPROVED_WORKSPACE}
+# ---- D-T8 secret scan, version 2 (D1 T8 closeout; replaces the RUN 1203-0956 scan, which matched itself).
+# The old script carried the literal key prefix in its own text; `sh -c "$s"` puts that text in the scanning shell's
+# /proc/<pid>/cmdline, so every run reported proc_hits >= 1, and the count was of matching FILES (cmdline+environ), not processes.
+# Invariants (tests/d1/scan.sh):
+#   - neither pattern occurs in this script text or in any helper's argv: both are assembled at run time in unexported
+#     shell variables and reach grep on stdin (`-f -`) from the printf builtin; no literal, no env, no temp file;
+#   - /proc is scanned FIRST, from one glob snapshot, before the file scan runs any grep with a pattern;
+#   - output is metadata only: pid, sanitized comm (<=15 of [A-Za-z0-9._-], `redacted` if it is itself secret-shaped),
+#     field (cmdline|environ), type (key_prefix|jwt). Matched values, file names and environment are never printed;
+#   - an unreadable field, a grep error, a missing tool or truncated output is reported, and secret_scan_verdict turns it
+#     into `incomplete`, never `clean`. A process that exits between the snapshot and the read is `proc_gone` (reported).
+# @PROC@ and @DIRS@ are fixed (/proc, the three D-T8 directories); the offline tests render them against fixtures.
+HXS_SCAN_TMPL='P=@PROC@; k=sk; k="$k-ant-"; c="[A-Za-z0-9_-]"; j="ey""J$c+[.]$c+[.]$c+"; '
+HXS_SCAN_TMPL+='echo "scan_version 2"; echo "proc_root $P"; echo "self_pid $$"; '
+HXS_SCAN_TMPL+='for t in grep tr cut wc find; do command -v $t >/dev/null 2>&1 || echo "scan_error missing-$t"; done; '
+HXS_SCAN_TMPL+='n=0; h=0; hf=0; u=0; g=0; '
+HXS_SCAN_TMPL+='for d in "$P"/[0-9]*; do [ -d "$d" ] || continue; p=${d##*/}; case $p in *[!0-9]*) continue;; esac; n=$((n+1)); x=0; '
+HXS_SCAN_TMPL+='m=$(tr -cd "A-Za-z0-9._-" <"$d/comm" 2>/dev/null | cut -c1-15); case $m in "") m=unknown;; *"$k"*|*ey[J]*) m=redacted;; esac; '
+HXS_SCAN_TMPL+='for fl in cmdline environ; do f=$d/$fl; r=0; '
+HXS_SCAN_TMPL+='for t in key_prefix jwt; do if [ $t = key_prefix ]; then printf "%s\n" "$k" | grep -qazF -f - -- "$f" 2>/dev/null; else printf "%s\n" "$j" | grep -qazE -f - -- "$f" 2>/dev/null; fi; s=$?; '
+HXS_SCAN_TMPL+='if [ $s = 0 ]; then echo "proc_hit pid=$p comm=$m field=$fl type=$t"; hf=$((hf+1)); x=1; elif [ $s != 1 ]; then r=1; fi; done; '
+HXS_SCAN_TMPL+='if [ $r = 1 ]; then if [ -d "$d" ]; then echo "proc_unreadable pid=$p comm=$m field=$fl"; u=$((u+1)); else echo "proc_gone pid=$p field=$fl"; g=$((g+1)); fi; fi; done; '
+HXS_SCAN_TMPL+='[ $x = 0 ] || h=$((h+1)); done; '
+HXS_SCAN_TMPL+='echo "proc_pids $n"; echo "proc_hits $h"; echo "proc_hit_fields $hf"; echo "proc_unreadable $u"; echo "proc_gone $g"; '
+HXS_SCAN_TMPL+='o=0; oe=ok; for q in @DIRS@; do if [ ! -e "$q" ]; then echo "files_with_key_or_jwt $q 0 absent"; continue; fi; '
+HXS_SCAN_TMPL+='l=$(printf "%s\n%s\n" "$k" "$j" | grep -rIlE -f - -- "$q" 2>/dev/null); s=$?; c=0; [ -z "$l" ] || c=$(printf "%s\n" "$l" | wc -l | tr -d " "); '
+HXS_SCAN_TMPL+='case $s in 0|1) st=ok;; *) st=error;; esac; echo "files_with_key_or_jwt $q $c $st"; '
+HXS_SCAN_TMPL+='z=$(find "$q" -name oidc_token.json 2>/dev/null) || oe=error; [ -z "$z" ] || o=$((o+$(printf "%s\n" "$z" | wc -l))); done; '
+HXS_SCAN_TMPL+='echo "oidc_token_json $o $oe"; echo "scan_complete 1"'
+HXS_SCAN_DIRS='/home/herdr /run/herdr /tmp'
+# scan_render <proc-root> <dirs>: the scan script for a /proc root and a space-separated directory list (fixed in live use).
+# Arguments are restricted to absolute paths of [A-Za-z0-9/._-] (no glob, quote, '&' or word-splitting surprises).
+scan_render() {
+  local a s
+  for a in $1 $2; do [[ $a =~ ^/[A-Za-z0-9/._-]+$ ]] || { echo "scan_render: refused path" >&2; return 1; }; done
+  [[ $1 != *" "* ]] || { echo "scan_render: refused proc root" >&2; return 1; }
+  s=${HXS_SCAN_TMPL//@PROC@/"$1"}; printf '%s' "${s//@DIRS@/"$2"}"
+}
+HXS[scan]=$(scan_render /proc "$HXS_SCAN_DIRS")
 HXS[gwcfg]=${HXS[gwcfg]//@DIR@/$GW_CFG_DIR}   # @GW@ is bound by gwcfg_bind once the site's POD_GATEWAY_NAME is validated
 gw_name_ok() { [[ ${1:-} =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,62}$ ]] && [ "$1" != . ] && [ "$1" != .. ]; }
 gwcfg_bind() { gw_name_ok "${1:-}" || return 1; case ${HXS[gwcfg]} in *@GW@*) HXS[gwcfg]=${HXS[gwcfg]//@GW@/$1} ;; esac; }
@@ -1075,6 +1113,7 @@ stop_rules() { # called between events; no spend rule in D1 (no model)
   [ $(( ($(ems) - T_START) / 1000 )) -le "$WALL_MAX" ] || stop "wall clock over ${WALL_MAX}s"
   [ ! -e "$E/obs/identity-changed" ] || stop "identity change recorded: $(cat "$E/obs/identity-changed")"
   [ ! -e "$E/obs/secret-hit" ] || stop "key/JWT/oidc_token found outside the excluded paths: $(cat "$E/obs/secret-hit")"
+  [ ! -e "$E/obs/secret-scan-incomplete" ] || stop "T8 secret scan incomplete or ambiguous (isolation unmeasured, not clean): $(cat "$E/obs/secret-scan-incomplete")"
   [ ! -e "$E/obs/policy-changed" ] || stop "sandbox policy hash changed"
   [ ! -e "$E/obs/credential-refusal" ] || stop "credential refusal: $(cat "$E/obs/credential-refusal")"
   n=$(wc -l <"$E/refused.log"); [ "$n" = 0 ] || stop "refusals=$n"
@@ -1085,8 +1124,44 @@ scan_hnlog_for_refusal() { # an authentication or permission refusal in the hn-a
   grep -q -i -E 'unauthenticated|permissiondenied|permission denied|result=auth_failed|credential (was )?(refused|rejected)' "$1" 2>/dev/null && { echo "hn-attach log shows a credential refusal" >"$E/obs/credential-refusal"; return 0; }
   return 1
 }
-# secret_scan_ok <scan-output>: every count must be 0 (counts only; content is never captured)
-secret_scan_ok() { awk '$1 == "files_with_key_or_jwt" && $3 != 0 {b = 1} $1 == "oidc_token_json" && $2 != 0 {b = 1} $1 == "proc_hits" && $2 != 0 {b = 1} END {exit b}' "$1"; }
+# secret_scan_verdict <scan-output> [dirs]: prints hit|incomplete|clean (exit 1|2|0). Metadata only; content is never captured.
+#   hit         any proc_hit, any file count > 0, or any oidc_token.json (the existing security STOP: obs/secret-hit)
+#   incomplete  not a version-2 scan, missing or truncated output (no scan_complete), a missing tool, no PID examined,
+#               an unreadable field, a file-scan or find error, a directory missing from the output, or counts that do not
+#               agree with the per-process lines. Never reported as clean (STOP: obs/secret-scan-incomplete).
+#               Malformed input is incomplete too: a non-integer count, a duplicated count or directory line, a
+#               per-process proc_unreadable line that the count does not agree with.
+#   A hit outranks incomplete: a genuine match is never hidden by another defect (a file count > 0 is a hit even when
+#   grep -r also reported a read error for that directory, since GNU grep exits 2 then).
+secret_scan_verdict() {
+  awk -v dirs="${2:-$HXS_SCAN_DIRS}" '
+    BEGIN {nd = split(dirs, want, " ")}
+    $1 ~ /^(scan_version|scan_complete|proc_pids|proc_hits|proc_hit_fields|oidc_token_json)$/ || ($1 == "proc_unreadable" && NF == 2) {if (cnt[$1]++) inc = 1}
+    $1 == "scan_version" {v = $2}
+    $1 == "scan_error" {inc = 1}
+    $1 == "scan_complete" && $2 == 1 {done = 1}
+    $1 == "proc_hit" {hit = 1; nhl++; for (i = 2; i <= NF; i++) if ($i ~ /^pid=[0-9]+$/) pids[$i] = 1}
+    $1 == "proc_pids" {pp = $2; seen["pp"] = 1}
+    $1 == "proc_hits" {ph = $2; seen["ph"] = 1}
+    $1 == "proc_hit_fields" {pf = $2; seen["pf"] = 1}
+    $1 == "proc_unreadable" && NF == 2 {pu = $2; seen["pu"] = 1}
+    $1 == "proc_unreadable" && NF > 2 {nul++}
+    $1 == "files_with_key_or_jwt" {if (got[$2]++) inc = 1; if ($3 ~ /^[0-9]+$/) {if ($3 + 0 > 0) hit = 1} else inc = 1; if ($4 != "ok" && $4 != "absent") inc = 1}
+    $1 == "oidc_token_json" {seen["oi"] = 1; if ($2 ~ /^[0-9]+$/) {if ($2 + 0 > 0) hit = 1} else inc = 1; if ($3 != "ok") inc = 1}
+    END {
+      if (v != "2" || !done) inc = 1
+      for (k in want) if (!(want[k] in got)) inc = 1
+      split("pp ph pf pu oi", req, " "); for (k in req) if (!(req[k] in seen)) inc = 1
+      if (pp !~ /^[0-9]+$/ || pp + 0 < 1 || pu !~ /^[0-9]+$/ || pu + 0 != 0 || nul + 0 != pu + 0) inc = 1
+      if (ph !~ /^[0-9]+$/ || pf !~ /^[0-9]+$/) inc = 1
+      np = 0; for (k in pids) np++
+      if (ph + 0 > 0) hit = 1
+      if (ph + 0 != np || pf + 0 != nhl) inc = 1
+      if (hit) {print "hit"; exit 1}
+      if (inc) {print "incomplete"; exit 2}
+      print "clean"; exit 0
+    }' "$1"
+}
 policy_hash() { jq -S '.spec.policy // .policy // .sandbox.spec.policy // empty' "$1" 2>/dev/null | sha256sum | cut -d' ' -f1; }
 
 # ---------------------------------------------------------------- inventory and cleanup

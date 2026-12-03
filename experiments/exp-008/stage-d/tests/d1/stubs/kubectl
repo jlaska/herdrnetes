@@ -73,7 +73,7 @@ version) exit 0 ;;
   *hn-attach.log*) [ -e "$SIM/fail-hnlog" ] && { echo "error: unable to upgrade connection (injected)" >&2; exit 1; }; cat "$SIM/hnlog" 2>/dev/null ;;
   *session.json*) cat "$SIM/session" 2>/dev/null || echo '{"version":3,"workspaces":[{"tabs":[{"panes":{"1":{"agent_resume":{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","exp008d-1128-1200","1000"]}}}}]}]}' ;;
   *session-backups*) cat "$SIM/backups" 2>/dev/null ;;
-  *sk-ant-*) cat "$SIM/scan" 2>/dev/null ;;
+  *"scan_version 2"*) [ -e "$SIM/scan-rc" ] && { cat "$SIM/scan" 2>/dev/null; exit "$(cat "$SIM/scan-rc")"; }; cat "$SIM/scan" 2>/dev/null ;;
   *"tail -n 20000"*) [ -e "$SIM/fail-counter-log" ] && exit 1; cat "$SIM/counter.log" 2>/dev/null
     # synthetic ticks: every read serves the next 600 consecutive n (the counter keeps advancing between reads)
     if [ -e "$SIM/dyn" ]; then b=$(( $(cat "$SIM/dyn-base" 2>/dev/null || echo 0) + 600 )); echo "$b" >"$SIM/dyn-base"

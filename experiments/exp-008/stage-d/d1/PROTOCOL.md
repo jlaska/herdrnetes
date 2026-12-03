@@ -219,6 +219,13 @@ as `lease_basis=` in `<event>-ready.txt`. Every keystroke is ledgered with `leas
 (vi) external egress probe from the Herdr pod must be blocked. Items (ii), (iii) and (v) are marked not-applicable-D1 (no provider, no model
 traffic, no blocked-destination probe). Item (vii) (gateway audit per principal) is owner-gated by D-4.
 
+Scan version 2 (T8 closeout, proposal, not run live). The RUN 1203-0956 scan matched its own `sh -c` text and so always reported
+`proc_hits >= 1`; it also counted files rather than processes and treated unreadable or empty output as clean. Version 2 reports metadata only:
+`proc_hit pid=<n> comm=<sanitized> field=cmdline|environ type=key_prefix|jwt`, with `proc_hits` as a count of distinct processes. Matched values,
+file names and environment content are never printed. `secret_scan_verdict` returns `hit`, `incomplete` or `clean`. `hit` keeps the existing
+security STOP (`obs/secret-hit`). `incomplete` covers an unreadable field, a tool or grep error, truncated or v1 output, or a failed exec; it stops
+as "isolation unmeasured" (`obs/secret-scan-incomplete`) and is never reported as clean. Regression: `tests/d1/scan.sh`.
+
 ## 7. Stop rules (D1 adaptation of section 6.3; there is no spend rule)
 
 STOP, then cleanup only, on: a gateway input refusal at `pre`; a failed network preflight (`net dns`/`net verify`), an `IDP_CIDRS` set that is not
