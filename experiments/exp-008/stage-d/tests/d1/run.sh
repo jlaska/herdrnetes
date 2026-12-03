@@ -534,10 +534,16 @@ r=$(runstep t7a); has "T7a: a delivered read-only P2 token is an ownership FAIL"
 t7setup; printf '1.1 t ACK p2late pid=1 start=1 nonce=n n=9\n' >"$SIM/counter.log"; r=$(runstep t7a); has "T7a: P1 token not delivered is FAIL" "p1-token-not-delivered" "$(cat "$Ee/obs/t7a-ownership.txt")"
 t7setup; printf '1.0 t ACK p1tok pid=1 start=1 nonce=n n=5\n' >"$SIM/counter.log"; r=$(runstep t7a); has "T7a: no lease handoff token is FAIL" "handoff-token-not-delivered" "$(cat "$Ee/obs/t7a-ownership.txt")"
 t7setup; r=$(runstep t7b); chk "T7b is recorded only" 0 "$r"; has "T7b expectation documented" "shared_lease_token_delivered" "$(cat "$Ee/obs/t7b.txt")"
-evsetup; printf 'files_with_key_or_jwt /home/herdr 0\nfiles_with_key_or_jwt /tmp 0\noidc_token_json 0\nproc_hits 0\n' >"$SIM/scan"; r=$(runstep t8); chk "T8 clean scan, blocked egress, same policy" 0 "$r"; has "T8 marks the not-D1 items" "not-applicable-D1" "$(cat "$Ee/obs/t8-items.txt")"
-evsetup; printf 'files_with_key_or_jwt /home/herdr 1\noidc_token_json 0\nproc_hits 0\n' >"$SIM/scan"; r=$(runstep t8); chk "T8: a key-shaped string in the Herdr pod STOPs" 3 "$r"
-evsetup; printf 'proc_hits 0\n' >"$SIM/scan"; echo reachable >"$SIM/egress"; r=$(runstep t8); chk "T8: external egress from the Herdr pod reachable STOPs" 3 "$r"
-evsetup; printf 'proc_hits 0\n' >"$SIM/scan"; printf '{"id":"sid-1","name":"exp008d-1128-1200","workspace":"exp008d","labels":{"exp008.run":"1128-1200"},"spec":{"policy":{"changed":true}}}' >"$SIM/sbx-json"; echo base >"$Ee/obs/policy-hash-base.txt"; r=$(runstep t8); chk "T8: sandbox policy hash change STOPs" 3 "$r"
+SCAN_CLEAN='scan_version 2\nproc_root /proc\nself_pid 7\nproc_pids 5\nproc_hits 0\nproc_hit_fields 0\nproc_unreadable 0\nproc_gone 0\nfiles_with_key_or_jwt /home/herdr 0 ok\nfiles_with_key_or_jwt /run/herdr 0 absent\nfiles_with_key_or_jwt /tmp 0 ok\noidc_token_json 0 ok\nscan_complete 1\n'   # a complete version-2 scan with nothing found
+evsetup; printf "$SCAN_CLEAN" >"$SIM/scan"; r=$(runstep t8); chk "T8 clean scan, blocked egress, same policy" 0 "$r"; has "T8 marks the not-D1 items" "not-applicable-D1" "$(cat "$Ee/obs/t8-items.txt")"
+evsetup; printf "${SCAN_CLEAN/\/home\/herdr 0 ok//home/herdr 1 ok}" >"$SIM/scan"; r=$(runstep t8); chk "T8: a key-shaped file in the Herdr pod STOPs" 3 "$r"; [ -e "$Ee/obs/secret-hit" ] && ok "  ...as a secret hit" || bad "  no obs/secret-hit"
+evsetup; printf "${SCAN_CLEAN/proc_hits 0\\nproc_hit_fields 0/proc_hit pid=9 comm=ssh field=cmdline type=jwt\\nproc_hits 1\\nproc_hit_fields 1}" >"$SIM/scan"; r=$(runstep t8); chk "T8: a v2 /proc hit STOPs" 3 "$r"; [ -e "$Ee/obs/secret-hit" ] && ok "  ...as a secret hit (existing security STOP)" || bad "  no obs/secret-hit"; has "  ...the stop names the rule" "found outside the excluded paths" "$(cat "$SC/step.out")"
+evsetup; printf 'files_with_key_or_jwt /home/herdr 0\nfiles_with_key_or_jwt /run/herdr 0\nfiles_with_key_or_jwt /tmp 0\noidc_token_json 0\nproc_hits 0\n' >"$SIM/scan"; r=$(runstep t8); chk "T8: a pinned (v1) all-zero scan is not clean: STOPs" 3 "$r"; [ -e "$Ee/obs/secret-scan-incomplete" ] && ok "  ...as incomplete, not as a hit" || bad "  no obs/secret-scan-incomplete"; [ ! -e "$Ee/obs/secret-hit" ] && ok "  ...and no secret hit is recorded" || bad "  secret-hit recorded for an incomplete scan"
+evsetup; : >"$SIM/scan"; r=$(runstep t8); chk "T8: empty scan output STOPs as incomplete" 3 "$r"; has "  ...the stop says unmeasured, not clean" "isolation unmeasured, not clean" "$(cat "$SC/step.out")"
+evsetup; printf "${SCAN_CLEAN/proc_unreadable 0/proc_unreadable pid=3 comm=x field=environ\\nproc_unreadable 1}" >"$SIM/scan"; r=$(runstep t8); chk "T8: an unreadable process field STOPs as incomplete" 3 "$r"; [ -e "$Ee/obs/secret-scan-incomplete" ] && ok "  ...recorded as incomplete" || bad "  not recorded as incomplete"
+evsetup; printf "$SCAN_CLEAN" >"$SIM/scan"; echo 1 >"$SIM/scan-rc"; r=$(runstep t8); chk "T8: a complete-looking scan with a failed exec STOPs as incomplete" 3 "$r"; [ -e "$Ee/obs/secret-scan-incomplete" ] && ok "  ...recorded as incomplete (exec_rc)" || bad "  failed exec not recorded"
+evsetup; printf "$SCAN_CLEAN" >"$SIM/scan"; echo reachable >"$SIM/egress"; r=$(runstep t8); chk "T8: external egress from the Herdr pod reachable STOPs" 3 "$r"
+evsetup; printf "$SCAN_CLEAN" >"$SIM/scan"; printf '{"id":"sid-1","name":"exp008d-1128-1200","workspace":"exp008d","labels":{"exp008.run":"1128-1200"},"spec":{"policy":{"changed":true}}}' >"$SIM/sbx-json"; echo base >"$Ee/obs/policy-hash-base.txt"; r=$(runstep t8); chk "T8: sandbox policy hash change STOPs" 3 "$r"
 
 echo "== 5i. final hn-attach contract: resume argv, log facts, exit codes, restore timing"
 SJ() { # SJ <argv-json> [source] [agent] [path-variant]: a session.json in the exact schema-3 shape
@@ -662,13 +668,18 @@ newsim; o=$(sr 'true'); has "stop_rules: clean state continues" SURVIVED "$o"
 newsim; o=$(sr 'echo "x K delete" >>"$E/refused.log"'); chk "stop rule: allowlist refusal (action outside the allowlist)" "" "$(grep -c SURVIVED <<<"$o" | sed 's/^0$//;s/^1$/SURVIVED/')"; has "  names the refusal" "outside the allowlist" "$o"
 newsim; o=$(sr 'note_identity_change T4a'); has "stop rule: identity change" "identity change recorded" "$o"; hasnt "  does not continue" SURVIVED "$o"
 newsim; o=$(sr 'echo hit >"$E/obs/secret-hit"'); has "stop rule: key/JWT outside excluded paths" "found outside the excluded paths" "$o"
+newsim; o=$(sr 'echo x >"$E/obs/secret-scan-incomplete"'); has "stop rule: incomplete secret scan" "secret scan incomplete or ambiguous" "$o"; hasnt "  does not continue" SURVIVED "$o"
 newsim; o=$(sr 'echo c >"$E/obs/policy-changed"'); has "stop rule: sandbox policy change" "policy hash changed" "$o"
 newsim; o=$(sr 'echo "rpc error: Unauthenticated" >"$E/hn.log"; scan_hnlog_for_refusal "$E/hn.log"'); has "stop rule: credential refusal in the hn-attach log" "credential refusal" "$o"
 newsim; o=$(L stub-exec 'WALL_MAX=0; T_START=$(( $(ems) - 5000 )); stop_rules; echo SURVIVED' 2>&1); has "stop rule: wall clock" "wall clock" "$o"
-printf 'files_with_key_or_jwt /home/herdr 0\nfiles_with_key_or_jwt /tmp 0\noidc_token_json 0\nproc_hits 0\n' >"$SC/scan0.txt"; printf 'files_with_key_or_jwt /home/herdr 0\noidc_token_json 1\nproc_hits 0\n' >"$SC/scan1.txt"; printf 'proc_hits 2\n' >"$SC/scan2.txt"
-chk "secret scan: all zero is clean" CLEAN "$(L dry-run "secret_scan_ok $SC/scan0.txt && echo CLEAN || echo HIT")"
-chk "secret scan: oidc_token.json found" HIT "$(L dry-run "secret_scan_ok $SC/scan1.txt && echo CLEAN || echo HIT")"
-chk "secret scan: /proc hit" HIT "$(L dry-run "secret_scan_ok $SC/scan2.txt && echo CLEAN || echo HIT")"
+printf "$SCAN_CLEAN" >"$SC/scan0.txt"; printf "${SCAN_CLEAN/oidc_token_json 0 ok/oidc_token_json 1 ok}" >"$SC/scan1.txt"; printf 'proc_hits 2\n' >"$SC/scan2.txt"
+chk "secret scan: complete v2, all zero is clean" clean "$(L dry-run "secret_scan_verdict $SC/scan0.txt")"
+chk "secret scan: oidc_token.json found" hit "$(L dry-run "secret_scan_verdict $SC/scan1.txt")"
+chk "secret scan: a /proc count alone is a hit" hit "$(L dry-run "secret_scan_verdict $SC/scan2.txt")"
+echo "== 5h2. T8 secret-scan regression (tests/d1/scan.sh: root cause + v2 scanner)"
+so=$(env -i HOME="$HOME" PATH="/usr/bin:/bin" bash "$T/scan.sh" 2>&1); src=$?
+grep -E '^(FAIL|SKIP) ' <<<"$so"; sl=$(tail -n 1 <<<"$so")
+[ "$src" = 0 ] && ok "scan.sh: $sl" || bad "scan.sh: $sl"
 # ticks and identity compare
 printf '1000.100 2026 COUNT n=1\n1001.100 2026 COUNT n=2\n1002.100 2026 COUNT n=3\n1003.100 2026 COUNT n=4\n' >"$SC/ctr.log"
 chk "ticks strictly inside the window" "ticks=2 consecutive=yes" "$(L dry-run "ticks_in_window $SC/ctr.log 1000500 1003000 0")"
@@ -1434,7 +1445,7 @@ n6=$(grep -n -E '(^|[^A-Za-z_])(kubectl|openshell) [a-z]' "$D/d1/staged1.sh" | g
 chk "counter image digest pinned in sandbox-counter.env" 1 "$(grep -c 'herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16$' "$D/k8s/sandbox-counter.env")"
 chk "counter digest matches the one recorded by Stage B" 1 "$(grep -c '9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16' "$X/k8s/stageb.sh")"
 SCB=$(command -v shellcheck || true); [ -n "$SCB" ] || bad "shellcheck is not on PATH (required)"
-EXE=$(PATH="$PATH:$(dirname -- "${SCB:-/nonexistent/x}")" EI dry-run env PATH="$UVBIN:/usr/bin:/bin:$(dirname -- "${SCB:-/nonexistent/x}")" shellcheck -S error "$D/d1/lib.sh" "$D/d1/staged1.sh" "$D/d1/owner-identity-check.sh" "$D/k8s/render.sh" "$T/run.sh" "$T/stubs/kubectl" "$T/stubs/openshell" "$T/stubs/openshell-owner" "$T/gwfixture.sh" 2>&1); [ -z "$EXE" ] && ok "shellcheck -S error clean" || { bad "shellcheck: $(head -n 5 <<<"$EXE")"; }
+EXE=$(PATH="$PATH:$(dirname -- "${SCB:-/nonexistent/x}")" EI dry-run env PATH="$UVBIN:/usr/bin:/bin:$(dirname -- "${SCB:-/nonexistent/x}")" shellcheck -S error "$D/d1/lib.sh" "$D/d1/staged1.sh" "$D/d1/owner-identity-check.sh" "$D/k8s/render.sh" "$T/run.sh" "$T/scan.sh" "$T/stubs/kubectl" "$T/stubs/openshell" "$T/stubs/openshell-owner" "$T/gwfixture.sh" 2>&1); [ -z "$EXE" ] && ok "shellcheck -S error clean" || { bad "shellcheck: $(head -n 5 <<<"$EXE")"; }
 for f in "$D/d1/lib.sh" "$D/d1/staged1.sh" "$D/d1/owner-identity-check.sh" "$D/k8s/render.sh" "$T/run.sh"; do bash -n "$f" && ok "bash -n $(basename -- "$f")" || bad "bash -n $f"; done
 
 if [ "${RUN_EXISTING:-0}" = 1 ]; then

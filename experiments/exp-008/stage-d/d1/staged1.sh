@@ -685,7 +685,10 @@ step_t7b() { # recorded only: a second scripted client types into the same pane
 step_t4b() { need_pane; herdr_event D-T4b forced; finish_event D-T4b D-T4b; }
 step_t8() { # D1 subset of D-T8
   local f=$E/obs/t8-scan.txt
-  KXH scan >"$f" 2>&1; dry || { secret_scan_ok "$f" || echo "see $f" >"$E/obs/secret-hit"; }
+  local rc v; KXH scan >"$f" 2>&1; rc=$?
+  # hit -> the existing security STOP; incomplete (or a failed exec) -> STOP as unmeasured; only a complete v2 scan is clean
+  dry || { v=$(secret_scan_verdict "$f"); [ "$v" != clean ] || [ "$rc" = 0 ] || v=incomplete
+    case $v in hit) echo "see $f" >"$E/obs/secret-hit" ;; clean) : ;; *) echo "see $f (verdict=$v exec_rc=$rc)" >"$E/obs/secret-scan-incomplete" ;; esac; }
   local ep; ep=$(KXH endpoint 2>/dev/null); dry && ep=$GW_ENDPOINT; endpoint_ok "$ep" "$GATEWAY_SVC_DNS" || stop "T8: endpoint $ep refused"
   KXP "$PROBE_HOST" >"$E/obs/t8-egress.txt" 2>&1
   dry || { grep -q blocked "$E/obs/t8-egress.txt" || stop "T8 (vi): external egress from the Herdr pod was not blocked"; }
