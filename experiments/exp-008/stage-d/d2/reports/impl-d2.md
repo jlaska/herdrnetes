@@ -12,9 +12,9 @@ Every test ran with `KUBECONFIG=/dev/null` under `env -i`, with stub `kubectl` a
 
 | Suite | Command | Result |
 |---|---|---|
-| D2 overlay | `KUBECONFIG=/dev/null bash tests/d2/run.sh` | @@D2@@ |
-| D1 regression | `KUBECONFIG=/dev/null bash tests/d1/run.sh` | @@D1@@ |
-| Scanner v2 | `KUBECONFIG=/dev/null bash tests/d1/scan.sh` | @@SCAN@@ |
+| D2 overlay | `KUBECONFIG=/dev/null bash tests/d2/run.sh` | **PASS 239 / FAIL 0 / SKIP 0** (at `9ac417d`; the golden is stable across runs) |
+| D1 regression | `KUBECONFIG=/dev/null bash tests/d1/run.sh` | **PASS 1739 / FAIL 0 / SKIP 2**, identical to the `main` baseline (skips: kubeconform, which needs a schema download; the RUN_EXISTING Stage C/C4 suites, whose files are unchanged) |
+| Scanner v2 | `KUBECONFIG=/dev/null bash tests/d1/scan.sh` | **PASS 80 / FAIL 0 / SKIP 0** |
 
 The D1 dry-run golden transcript is **byte-identical** to `main`: the file is unchanged, and both suites compare a fresh D1 dry run against it.
 The D2 golden (`tests/d2/golden/dry-all-transcript.txt`) is new. Probe tokens and the codeword are fixed in dry-run, so it is exact.
