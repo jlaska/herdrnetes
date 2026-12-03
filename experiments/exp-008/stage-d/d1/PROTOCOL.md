@@ -114,7 +114,7 @@ record says `verdict=pass`. A run that ends after item 5 (network preflight only
 | 1v | `net verify` | the same pod again; then **owner creates the Secret** | IdP host 443 ok **and every approved address 443 ok** (`idp_ip_443 <addr> ok`), pod-resolved set still **equal** to the approved set (a changed or added address is a STOP, never a policy extension), gateway ok, external still blocked. TCP reachability only, not TLS or OIDC |
 | 1b | `herdr` | `net verify` passed (live), Secret and ConfigMap present (by name), apply StatefulSet, rollout, reads back `HN_GATEWAY_ENDPOINT` from the pod and re-checks it; **credential-file preflight** (below); **gateway bootstrap preflight** `gwcfg` (mounted `metadata.json`/`ca.crt` sha256 equal the validated inputs, read-only, nothing else in the registry or `mtls/`, env paths, credential selects the same gateway and carries no unexpected key). File checks only: **no** gateway connection, TLS or OIDC happens here | Kubernetes readiness only; **not** evidence about sessions, TLS or authentication |
 | 2 | `create` | `openshell sandbox create` of the pinned counter (no provider, no model); records sandbox id, workload pod, policy hash, baseline identity; **Kata early-stop gate**: the one workload pod (same UID, `boundary-pair` = sandbox id, role `workload`) has `spec.runtimeClassName` exactly `kata`, baseline identity captured, `ptysize` read succeeds; `obs/kata-gate.txt` | id and pod discovered; Kata gate `verdict=pass` or STOP (the verified sandbox stays tracked for guarded cleanup) |
-| 3 | `ctl` | **A' control**: D-T1, D-T2, D-T3, then D-T4a with a MANUAL `hn-attach` typed by the harness | recorded as CONTROL; class is *Recoverable with manual action* |
+| 3 | `ctl` | **A' control**: D-T1, D-T2, D-T3, then D-T4a with a MANUAL `hn-attach` typed by the harness; then **ctl release**: the last control pane is closed once and the release verified (no hn-attach connected, pane not listed, identity unchanged, counter advanced) | recorded as CONTROL (*Recoverable with manual action*) only for a delivered, attributable manual action; otherwise CONTROL-INCONCLUSIVE. A failed release STOPs before `t1` |
 | 4 | `t1 t2 t3` | **A**: attach (typed `hn-attach`), pane close (counter keeps ticking), reattach (replay contains earlier ACK) | identity unchanged |
 | 5 | `t4a` | graceful Herdr pod replacement (grace 30 s); the harness sends **nothing** to the restored pane | identity, automatic reattach and lease (see 4) |
 | 6 | `t5a` | **D-T5a** control: digest-only H_B to H_B2 (same binary); baseline image is H_B (0.9.5) | identity + at least 2 counter ticks + automatic reattach (clean control) |
@@ -153,11 +153,16 @@ The three Herdr image transitions are kept **distinct** and follow the amended p
 
 ## 4. Classification and what may be claimed
 
-Per event, from `classify <identity> <reattach>`:
+Per event, from `classify <identity> <reattach> [delivery]`:
 
 | Identity | Reattach | Label |
 |---|---|---|
-| changed or terminal | any | **Lost** |
+| changed or terminal (independent capture, or an ACK whose pid/start/nonce differ from the baseline) | any | **Lost** |
+| unmeasured (the identity capture failed) | any | *Identity not measured* (STOP; never Lost) |
+| same, probe `not-sent`/`not-delivered` (D-T1) | `na` | *Probe not delivered (identity unchanged)* (STOP; never Lost) |
+| same, probe `pane-unverified` (D-T1) | `na` | *Probe delivered, pane verification failed (identity unchanged)* (STOP) |
+| same, A' manual action attempted but not confirmed delivered | `manual-undelivered` | *Inconclusive control (manual action not delivered)*, gate CONTROL-INCONCLUSIVE |
+| same, A' restore not attributable (a registered-resume-form instance `expected=<baseline>` started since the trigger) | `manual-unattributed` | *Inconclusive control (restore not attributable to the manual action)*, gate CONTROL-INCONCLUSIVE |
 | same | `auto` (hn-attach started by itself, zero harness sends to the pane, zero manual actions) | **Fully restored** |
 | same | `manual` (the harness typed `hn-attach`) or `none` | **Recoverable with manual action** |
 | same | `na` (attach and pane-close events) | not a restore event |
@@ -179,13 +184,19 @@ A pane is **not input-ready** until `openshell: input enabled` is the latest lea
 `lease_state` is a pure mapping of `lease_classify` from `../local/lease.sh` (hn-attach agent): read-only, input-ready, uncertain. There is **no fallback**:
 `lib.sh` fails hard if the library cannot be sourced. `lease_classify` returns input-ready also when no marker was printed (an uncontested attach prints none), and a
 pane that has not connected yet also shows no marker, so the harness additionally requires an `event=connect` in the hn-attach log before it calls a pane ready
-(the log is shared by every hn-attach in the pod, so this is necessary, not sufficient). Every keystroke is ledgered with `lease_note_key` (`keys.log`).
+(the log is shared by every hn-attach in the pod, so this is necessary, not sufficient). With **no** marker, `pane_lease` also requires that this pane's
+instance is the **only** connected hn-attach in the pod (`uncontested-no-marker`); no marker while another instance is still connected is
+`contested` and nothing is typed (RUN 1202-1636, FIND-B: a retained A' attachment). The basis (`marker`, `uncontested-no-marker`) is recorded
+as `lease_basis=` in `<event>-ready.txt`. Every keystroke is ledgered with `lease_note_key` (`keys.log`).
 
 - `type_when_ready` types a token only when ready. Otherwise the token is **withheld** (never sent) and ledgered.
 - `wait_ready` polls; on each read-only reading it sends one recorded no-op key (counted **discarded**); it records
   `attach_to_ready_ms` (elapsed from the client attach), or `timeout`.
-- Delivery is judged from the agent side only: a token is **delivered** when its `ACK <word> ...` is in the counter log.
-  A sent token with no ACK is `sent_not_delivered` (an anomaly, recorded).
+- Delivery is judged from the agent side only: a token is **delivered** when its `ACK <word> ... n=<n>` is in the counter log **with
+  n >= after_n**, where `after_n` is the highest counter n read immediately before that send (`inputs.tsv`). A same-word ACK from an
+  earlier phase never counts. A sent token with no bound ACK is `sent_not_delivered` (an anomaly, recorded); a send whose `after_n` could
+  not be read is `unbound` (never delivered). D-T1/D-T3 poll for the bound ACK at most `ACK_WAIT_POLLS` times and never re-send.
+- Before D-T1 (and A'-T1) creates its pane, no hn-attach instance may be connected (`no_prior_attachment`), else STOP.
 - D-T7a gates on **ownership**: P1's token is delivered; the P2 and P3 tokens are not; after P1 closes, P2's next keystroke wins the lease
   and is delivered (`p2late`). PTY size before and after (`stty` in the workload) is a **separate observation** in
   `resize-observation.txt`, not a pass condition.

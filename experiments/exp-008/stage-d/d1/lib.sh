@@ -360,7 +360,8 @@ declare -A HXS=(
   [session]='f=$(find /home/herdr -maxdepth 6 -name session.json 2>/dev/null | head -n 1); [ -n "$f" ] && cat -- "$f"'
   [backups]='for d in $(find /home/herdr -maxdepth 6 -type d -name session-backups 2>/dev/null); do echo "$d $(ls -- "$d" | wc -l)"; done'
   [hclock]='date +%s%3N'
-  [hnlog]='cat -- /run/hn-attach/state/hn-attach.log 2>/dev/null'
+  # rc 0 with the log, or with the single line hn-attach-log=absent when no hn-attach has run in this pod (tmpfs); nonzero only when the exec or the read fails
+  [hnlog]='f=/run/hn-attach/state/hn-attach.log; if [ -e "$f" ]; then cat -- "$f"; else echo hn-attach-log=absent; fi'
   # D1 credential-file preflight: who the container runs as, and the mounted Secret file's type, mode and owner, plus
   # whether this UID can OPEN it. `(: <f)` opens and closes without reading; the content is never read or printed.
   [credperm]='f=${HN_ATTACH_CRED_FILE:-/var/run/hn-attach/credential/env}; echo "uid=$(id -u) gid=$(id -g) groups=$(id -G | tr " " ,)"; if [ -e "$f" ]; then echo "target=$(stat -L -c "%F|%a|%u|%g" -- "$f")"; else echo "target=missing"; fi; if (: <"$f") 2>/dev/null; then echo "readable=yes"; else echo "readable=no"; fi'
@@ -751,6 +752,13 @@ ident_capture() {
   { grep -E '^(pid|start|nonce|procstart)=' "$f.raw"; echo "pod_uid=$uid"; echo "main_process_started_at_ms=$st"; } >"$f"
   [ "$st" != 0 ] && [ "$(grep -c -E '^(pid|start|nonce|procstart|pod_uid|main_process_started_at_ms)=.+$' "$f")" = 6 ]
 }
+# ident_measure <label> -> same | changed | unmeasured. Like ident_gate, but an identity that cannot be captured is reported as unmeasured
+# (never as a change) and nothing is noted: the caller classifies and stops (D-T1; RUN 1202-1636 FIND-C).
+ident_measure() {
+  dry && { ident_capture "$1"; echo same; return; }
+  ident_capture "$1" || { echo unmeasured; return; }
+  ident_cmp "$E/obs/base-ident.txt" "$E/obs/$1-ident.txt"
+}
 # ident_cmp <a> <b> -> same | changed (any primary-identity element differs or is missing)
 ident_cmp() {
   [ -s "$1" ] && [ -s "$2" ] && [ "$(grep -c '=.' "$1")" = 6 ] && cmp -s <(sort "$1") <(sort "$2") && echo same || echo changed
@@ -824,6 +832,34 @@ hn_connected() {
     / event=exit / || / event=done / { c = 0 }
     END { print (c == 1 ? "yes" : "no") }' "$1" 2>/dev/null
 }
+# hn_connected_pids <hn-attach.log> <sandbox>: one line "<pid> <pane>" per hn-attach instance (separated by pid) that has logged
+# `event=connect` and no later exit/done. A retained attachment from an earlier event shows up here (RUN 1202-1636 FIND-B: the restored
+# A'-T4a instance was still connected when D-T1 attached). The log is per Herdr pod (tmpfs): attachments from outside it are not seen.
+hn_connected_pids() {
+  awk -v sb="$2" '
+    index($0, "sandbox=" sb " ") == 0 { next }
+    { if (!match($0, / pid=[0-9]+ ts=/)) next; pid = substr($0, RSTART + 5, RLENGTH - 9) }
+    / event=start / { pn[pid] = "unknown"; if (match($0, / pane=[^ ]+/)) pn[pid] = substr($0, RSTART + 6, RLENGTH - 6); c[pid] = 0; next }
+    / event=connect / { c[pid] = 1 }
+    / event=exit / || / event=done / { c[pid] = 0 }
+    END { for (p in c) if (c[p] == 1) print p, (p in pn ? pn[p] : "unknown") }' "$1" 2>/dev/null | sort -n
+}
+# hn_instances_since <hn-attach.log> <sandbox> <since-ms>: one line per instance whose `start` ts >= since, in start order:
+#   "<pid> expected=<baseline|none> connected=<0|1> pane=<pane>"
+# expected=none is the harness-typed form (`hn-attach <S>`); a baseline value is the registered-resume form (`hn-attach <S> <ms>`) that
+# Herdr types by itself on restore. Used to attribute (or refuse to attribute) a restore to a manual action (RUN 1202-1636 FIND-A).
+hn_instances_since() {
+  awk -v sb="$2" -v since="$3" '
+    index($0, "sandbox=" sb " ") == 0 { next }
+    { if (!match($0, / pid=[0-9]+ ts=[0-9]+/)) next; split(substr($0, RSTART + 1, RLENGTH - 1), kv, /[ =]/); pid = kv[2]; ts = kv[4] + 0 }
+    / event=start / { if (ts >= since + 0) { inst[pid] = 1; ord[++no] = pid; ex[pid] = "unknown"; c[pid] = 0; pn[pid] = "unknown"
+        if (match($0, / pane=[^ ]+/)) pn[pid] = substr($0, RSTART + 6, RLENGTH - 6) }; next }
+    !(pid in inst) { next }
+    / event=baseline / { if (match($0, / expected=[^ ]+/)) { v = substr($0, RSTART + 10, RLENGTH - 10); gsub(/"/, "", v); ex[pid] = v } }
+    / event=connect / { c[pid] = 1 }
+    / event=exit / || / event=done / { c[pid] = 0 }
+    END { for (i = 1; i <= no; i++) { p = ord[i]; printf "%s expected=%s connected=%d pane=%s\n", p, ex[p], c[p], pn[p] } }' "$1" 2>/dev/null
+}
 # ticks_in_window <counter.log> <t0_ms> <t1_ms> <skew_ms>: counts COUNT rows strictly inside the window and checks that
 # n is strictly consecutive. Prints "ticks=N consecutive=yes|no". skew = workload clock - harness clock.
 ticks_in_window() {
@@ -840,12 +876,25 @@ ticks_in_window() {
 # classify <identity: same|changed|terminal> <reattach: auto|manual|none> -> label
 classify() {
   dry && { echo "DRY-RUN (not measured)"; return 0; }
-  case $1 in changed | terminal) echo "Lost"; return ;; same) ;; *) echo "UNCLASSIFIED"; return 1 ;; esac
-  case $2 in auto) echo "Fully restored" ;; manual | none) echo "Recoverable with manual action" ;; na) echo "Not a restore event (identity unchanged)" ;; *) echo "UNCLASSIFIED"; return 1 ;; esac
+  # identity first: only independent process-identity evidence makes an event Lost; an identity that could not be captured is its own class
+  case $1 in changed | terminal) echo "Lost"; return ;; unmeasured) echo "Identity not measured"; return ;; same) ;; *) echo "UNCLASSIFIED"; return 1 ;; esac
+  # delivery (D-T1/D-T3 probes; RUN 1202-1636 FIND-C): a probe that did not reach the counter is a delivery failure, never an identity change
+  case ${3:-ok} in
+  ok) ;;
+  not-sent | not-delivered) echo "Probe not delivered (identity unchanged)"; return ;;
+  pane-unverified) echo "Probe delivered, pane verification failed (identity unchanged)"; return ;;
+  unmeasured) echo "Delivery not measured (identity unchanged)"; return ;;
+  *) echo "UNCLASSIFIED"; return 1 ;;
+  esac
+  case $2 in auto) echo "Fully restored" ;; manual | none) echo "Recoverable with manual action" ;; na) echo "Not a restore event (identity unchanged)" ;;
+  # manual-mode control whose manual action was attempted but not confirmed delivered, or whose restore cannot be attributed to it (FIND-A)
+  manual-undelivered) echo "Inconclusive control (manual action not delivered)" ;;
+  manual-unattributed) echo "Inconclusive control (restore not attributable to the manual action)" ;;
+  *) echo "UNCLASSIFIED"; return 1 ;; esac
 }
-# record_event <event> <identity> <reattach> <schema> <note>: schema and reattach are recorded separately
+# record_event <event> <identity> <reattach> <schema> <note> [delivery]: schema and reattach are recorded separately
 record_event() {
-  local lab; lab=$(classify "$2" "$3") || fail "cannot classify $1 ($2/$3)"
+  local lab; lab=$(classify "$2" "$3" "${6:-ok}") || fail "cannot classify $1 ($2/$3/${6:-ok})"
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-not-recorded}" "$lab" "${5:-}" >>"$E/events.tsv"
   log "EVENT $1 identity=$2 reattach=$3 schema=${4:-not-recorded} class=$lab"
 }
@@ -857,7 +906,7 @@ gate() {
   D-T6 | D-T5b) [ "$2" = same ] && [ "${5:-na}" = ok ] && echo PASS || echo FAIL ;;   # identity + counter progress; reattach and schema recorded only
   D-T5a) [ "$2" = same ] && [ "${5:-na}" = ok ] && [ "$3" = auto ] && echo PASS || echo FAIL ;;   # clean control: identity + >=2 ticks + automatic reattach
   D-T4a) [ "$2" = same ] && [ "$3" = auto ] && [ "${4:-}" = acquired ] && echo PASS || echo FAIL ;;
-  A-prime-*) echo CONTROL ;;
+  A-prime-*) case $3 in manual-undelivered | manual-unattributed) echo CONTROL-INCONCLUSIVE ;; *) echo CONTROL ;; esac ;;
   *) [ "$2" = same ] && echo PASS || echo FAIL ;;
   esac
 }
@@ -879,24 +928,46 @@ H() { KH "$@"; }
 cap_pane() { # cap_pane <pane> <tag> -> $L/cap/<tag>.txt (recent-unwrapped: soft wraps joined)
   KH pane read "$1" --source recent-unwrapped --lines 300 >"$L/cap/$2.txt" 2>&1 || true
 }
-# pane_lease: lease_classify says input-ready also when NO marker was printed (an uncontested attach prints none). A pane that has
-# not connected yet shows no marker either, so ready additionally requires an `event=connect` logged by THIS pane's hn-attach instance
-# (matched through `start ... pane=<pane>` and its pid; every line ends pid=<n> ts=<ms>), with no later exit/done by that pid.
+# pane_lease <pane> <tag> -> ready | readonly | uncertain | contested; the basis is written to $L/cap/<tag>.lease.
+# ready requires an `event=connect` by THIS pane's hn-attach instance (hn_connected: matched through `start ... pane=<pane>` and its pid, with
+# no later exit/done by that pid) AND one of:
+#   marker                 `openshell: input enabled` is the latest lease marker in the capture (explicit proof of ownership), or
+#   uncontested-no-marker  no marker at all (an uncontested attach prints none) AND this pane's instance is the ONLY connected hn-attach
+#                          instance in the Herdr pod's log.
+# No marker while ANOTHER instance is still connected cannot establish input ownership: `contested` (RUN 1202-1636 D-T1: the restored A'
+# attachment was still connected, D-T1's pane showed no marker, was declared ready, and its probe never reached the counter). Callers send
+# nothing on contested, exactly as on uncertain. A connected instance alone is never proof of an exclusive lease.
 pane_lease() {
-  local st; cap_pane "$1" "$2"; st=$(lease_state "$L/cap/$2.txt")
+  local st b=marker hl n
+  cap_pane "$1" "$2"; st=$(lease_state "$L/cap/$2.txt")
   if [ "$st" = ready ] && ! dry; then
-    [ "$(KXH hnlog 2>/dev/null | hn_connected /dev/stdin "$SBX" "$1")" = yes ] || st=uncertain
+    hl=$(KXH hnlog 2>/dev/null)
+    if [ "$(hn_connected /dev/stdin "$SBX" "$1" <<<"$hl")" != yes ]; then st=uncertain b=not-connected
+    elif [[ $(tr -d ' \t\r\n' <"$L/cap/$2.txt") != *"$LEASE_OK_MARKER"* ]]; then
+      n=$(hn_connected_pids /dev/stdin "$SBX" <<<"$hl" | grep -c .)
+      if [ "$n" = 1 ]; then b=uncontested-no-marker; else st=contested b="no-marker-with-$n-connected-instances"; fi
+    fi
+  elif [ "$st" != ready ]; then b=$st
   fi
+  echo "$b" >"$L/cap/$2.lease" 2>/dev/null
   echo "$st"
 }
-# type_when_ready <pane> <word>: the line `mark <word>` is typed ONLY when the pane is input-ready. Otherwise it is
-# recorded as withheld (never sent). Delivery is judged separately, from the agent side (delivered).
+# type_when_ready <pane> <word> [cap-tag]: the line `mark <word>` is typed ONLY when the pane is input-ready; otherwise it is recorded as
+# withheld (never sent). Returns 0 sent, 1 withheld, 2 send failed. Delivery is judged separately, from the agent side, and is BOUND to
+# this attempt: TW_AFTER_N is the counter's highest n read immediately before the send (recorded as after_n=<n> in inputs.tsv); only an
+# ACK <word> with n >= after_n counts, so a same-word ACK from an earlier phase never satisfies it. after_n is empty when the counter
+# log could not be read (delivery is then unmeasured, never assumed).
+TW_AFTER_N=
 type_when_ready() {
-  local st; st=$(pane_lease "$1" "tw-$2"); dry && st=ready
+  local st; st=$(pane_lease "$1" "${3:-tw-$2}"); dry && st=ready
+  TW_AFTER_N=
   if [ "$st" = ready ]; then
+    fetch_acks; TW_AFTER_N=$(counter_last_n)
     lease_note_key "$E/keys.log" input-ready "mark $2+Enter"
-    KH pane send-text "$1" "mark $2" && KH pane send-keys "$1" Enter && echo "$(ems) $1 $2 sent" >>"$E/inputs.tsv"
-  else echo "$(ems) $1 $2 withheld lease=$st" >>"$E/inputs.tsv"; fi
+    if KH pane send-text "$1" "mark $2" && KH pane send-keys "$1" Enter; then echo "$(ems) $1 $2 sent after_n=$TW_AFTER_N" >>"$E/inputs.tsv"; return 0; fi
+    echo "$(ems) $1 $2 send-failed after_n=$TW_AFTER_N" >>"$E/inputs.tsv"; return 2
+  fi
+  echo "$(ems) $1 $2 withheld lease=$st" >>"$E/inputs.tsv"; return 1
 }
 # type_readonly_probe <pane> <word>: T7a ONLY. Types a token into a pane that is expected to be read-only. Recorded as a
 # probe; it must never be delivered (a delivered probe is an input-ownership FAIL), and is never counted as delivered input.
@@ -906,7 +977,8 @@ type_readonly_probe() {
 }
 # probe_noop <pane>: one recorded no-op key while NOT ready. Counted as discarded input, never as delivered.
 probe_noop() { lease_note_key "$E/keys.log" read-only Escape; KH pane send-keys "$1" Escape && echo "$(ems) $1 noop discarded" >>"$E/inputs.tsv"; }
-# wait_ready <pane> <tag> <t_attach_ms> [timeout-s]: elapsed attach->ready recorded; no-op probe on each read-only poll
+# wait_ready <pane> <tag> <t_attach_ms> [timeout-s]: elapsed attach->ready recorded with the lease basis; no-op probe on each read-only poll;
+# nothing is sent while uncertain or contested
 wait_ready() {
   local p=$1 tag=$2 t0=$3 to=${4:-300} st t1 end poll=0
   end=$(( $(ems) + to * 1000 ))
@@ -914,31 +986,50 @@ wait_ready() {
     st=$(pane_lease "$p" "$tag-w$poll"); poll=$((poll + 1))
     if dry; then echo "attach_to_ready_ms=dry-run-not-measured lease_source=$LEASE_SRC" >"$E/obs/$tag-ready.txt"; return 0; fi
     case $st in
-    ready) t1=$(ems); echo "attach_to_ready_ms=$((t1 - t0)) polls=$poll lease_source=$LEASE_SRC" >"$E/obs/$tag-ready.txt"; return 0 ;;
+    ready) t1=$(ems); echo "attach_to_ready_ms=$((t1 - t0)) polls=$poll lease_basis=$(cat "$L/cap/$tag-w$((poll - 1)).lease" 2>/dev/null) lease_source=$LEASE_SRC" >"$E/obs/$tag-ready.txt"; return 0 ;;
     readonly) probe_noop "$p" ;;
     esac
-    [ "$(ems)" -lt "$end" ] || { echo "attach_to_ready_ms=timeout after=${to}s last=$st polls=$poll" >"$E/obs/$tag-ready.txt"; return 1; }
+    [ "$(ems)" -lt "$end" ] || { echo "attach_to_ready_ms=timeout after=${to}s last=$st basis=$(cat "$L/cap/$tag-w$((poll - 1)).lease" 2>/dev/null) polls=$poll" >"$E/obs/$tag-ready.txt"; return 1; }
     sleep "${POLL_S:-3}"
   done
 }
-# input_account: sent / withheld / noop-discarded counts and DELIVERED (agent-side ACK for a sent word). Delivered only
-# when the counter log shows the ACK; a sent word without an ACK is "sent-not-delivered" (recorded, an anomaly).
+# counter_last_n: the highest counter n (COUNT or ACK rows) in the last fetch_acks. EMPTY (the delivery binding is then unmeasured)
+# unless that fetch exited 0 AND served at least one n row: a running counter always has COUNT rows, so an empty or failed read is never
+# taken as n=0 (which would let any earlier same-word ACK count as delivered).
+counter_last_n() {
+  [ "$(cat "$E/agent-acks.rc" 2>/dev/null)" = 0 ] && [ -e "$E/agent-acks.txt" ] || return 0
+  awk '{ if (match($0, / n=[0-9]+/)) { v = substr($0, RSTART + 3, RLENGTH - 3) + 0; if (v > m) m = v } } END { if (m > 0) printf "%.0f\n", m }' "$E/agent-acks.txt"
+}
+# agent_ack_line <word> [after_n]: the LAST `ACK <word> pid=... n=<n>` in the counter log, from "ACK" on; with after_n, only rows whose
+# n >= after_n (bound to one attempt)
+agent_ack_line() {
+  awk -v w="$1" -v an="${2:-}" '{ i = index($0, "ACK " w " pid="); if (!i) next; s = substr($0, i)
+      if (an != "") { if (!match(s, / n=[0-9]+$/)) next; if (substr(s, RSTART + 3) + 0 < an + 0) next }
+      l = s } END { if (l != "") print l }' "$E/agent-acks.txt" 2>/dev/null
+}
+# input_account: sent / withheld / noop-discarded counts and DELIVERED (agent-side ACK for a sent word). Delivered only when the counter log
+# shows the ACK; with after_n recorded (every send since the RUN 1202-1636 fix), only an ACK with n >= after_n counts (a same-word ACK from
+# an earlier phase is not delivery). A send recorded with an empty after_n is `unbound` (not delivered); rows from older runs without the
+# field keep the legacy word match.
 input_account() {
   dry && { echo "dry-run: input accounting not measured"; return 0; }
-  local out=$E/obs/input-account.txt w s=0 wh=0 nd=0 dl=0 snd=0 rp=0 rpd=0
+  local out=$E/obs/input-account.txt w an s=0 wh=0 nd=0 dl=0 snd=0 rp=0 rpd=0 ub=0 sf=0 _t _p
   : >"$out"
-  [ -r "$E/inputs.tsv" ] || { echo "sent=0 withheld=0 noop_discarded=0 delivered=0 sent_not_delivered=0 readonly_probes=0 readonly_probes_delivered=0" >"$out"; cat "$out"; return; }
+  [ -r "$E/inputs.tsv" ] || { echo "sent=0 withheld=0 noop_discarded=0 delivered=0 sent_not_delivered=0 readonly_probes=0 readonly_probes_delivered=0 unbound=0 send_failed=0" >"$out"; cat "$out"; return; }
   rp=$(awk '$4 == "probe-readonly"' "$E/inputs.tsv" | wc -l); rpd=0
   if [ -r "$E/agent-acks.txt" ]; then for w in $(awk '$4 == "probe-readonly" {print $3}' "$E/inputs.tsv"); do grep -q -F -e "ACK $w " "$E/agent-acks.txt" && rpd=$((rpd + 1)); done; fi
   s=$(awk '$4 == "sent"' "$E/inputs.tsv" | wc -l); wh=$(awk '$4 == "withheld"' "$E/inputs.tsv" | wc -l); nd=$(awk '$3 == "noop"' "$E/inputs.tsv" | wc -l)
-  if [ -r "$E/agent-acks.txt" ]; then
-    for w in $(awk '$4 == "sent" {print $3}' "$E/inputs.tsv"); do
-      if grep -q -F -e "ACK $w " "$E/agent-acks.txt"; then dl=$((dl + 1)); else snd=$((snd + 1)); fi
-    done
-  else snd=$s; fi
-  echo "sent=$s withheld=$wh noop_discarded=$nd delivered=$dl sent_not_delivered=$snd readonly_probes=$rp readonly_probes_delivered=$rpd (delivered = ACK present in the counter log)" >"$out"; cat "$out"
+  sf=$(awk '$4 == "send-failed"' "$E/inputs.tsv" | wc -l)
+  while read -r _t _p w an; do
+    case $an in
+    after_n=[0-9]*) [ -n "$(agent_ack_line "$w" "${an#after_n=}")" ] && dl=$((dl + 1)) || snd=$((snd + 1)) ;;
+    after_n=*) ub=$((ub + 1)); snd=$((snd + 1)) ;;
+    *) grep -q -F -e "ACK $w " "$E/agent-acks.txt" 2>/dev/null && dl=$((dl + 1)) || snd=$((snd + 1)) ;;
+    esac
+  done < <(awk '$4 == "sent" {print $1, $2, $3, ($5 == "" ? "legacy" : $5)}' "$E/inputs.tsv")
+  echo "sent=$s withheld=$wh noop_discarded=$nd delivered=$dl sent_not_delivered=$snd readonly_probes=$rp readonly_probes_delivered=$rpd unbound=$ub send_failed=$sf (delivered = ACK present in the counter log, bound to the attempt by after_n)" >"$out"; cat "$out"
 }
-fetch_acks() { KXW log >"$E/agent-acks.txt" 2>"$E/agent-acks.err" || : ; }
+fetch_acks() { KXW log >"$E/agent-acks.txt" 2>"$E/agent-acks.err"; echo "$?" >"$E/agent-acks.rc"; }
 
 client_start() { # the scripted Herdr client (fixed geometry) so a restore has a terminal area (proposal 1.2); PID recorded for cleanup
   _net_forbid "client_start $*" || return 97

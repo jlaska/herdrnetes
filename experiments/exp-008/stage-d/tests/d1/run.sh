@@ -379,9 +379,87 @@ evsetup; rm -f "$SIM/dyn"; r=$(H_A_APPROVED=1 runstep t6); has "T6 with no count
 evsetup; printf 'pid=999\nstart=1\nnonce=zzzz\nprocstart=1\n' >"$SIM/ident"; r=$(H_A_APPROVED=1 runstep t6); chk "T6 with a changed counter identity stops (exit 3)" 3 "$r"
 has "T6 labeled Lost" "Lost" "$(cat "$Ee/events.tsv")"; has "T6 gate FAIL" "D-T6 FAIL" "$(cat "$Ee/obs/gates.txt")"
 r=$(runstep t4b); chk "no further event runs after the identity-change STOP (exit 4: previous step stopped)" 4 "$r"
-evsetup; { cat "$SC/lease/ready.txt"; echo "ACK probe1 pid=100 start=4242 nonce=abcd n=5"; echo "ACK probe3 pid=100 start=4242 nonce=abcd n=9"; } >"$SIM/pane-pw1"
+# no attachment is connected before A'-T1 (the precondition added for RUN 1202-1636 FIND-B); the stub delivers typed input and models hn-attach
+evsetup; : >"$SIM/hnlog"; touch "$SIM/deliver"; { cat "$SC/lease/ready.txt"; echo "ACK probe1 pid=100 start=4242 nonce=abcd n=5"; echo "ACK probe3 pid=100 start=4242 nonce=abcd n=9"; } >"$SIM/pane-pw1"
 printf '1.0 t ACK probe1 pid=100 start=4242 nonce=abcd n=5\n1.1 t ACK probe3 pid=100 start=4242 nonce=abcd n=9\n' >"$SIM/counter.log"; r=$(runstep ctl); chk "A' control (manual hn-attach) completes" 0 "$r"; has "A' T4a labeled Recoverable with manual action" "Recoverable with manual action" "$(grep A-prime-T4a "$Ee/events.tsv")"
 hasnt "A' control never labeled Fully restored" "Fully restored" "$(cat "$Ee/events.tsv")"; has "A' T4a gate is CONTROL" "A-prime-T4a CONTROL" "$(cat "$Ee/obs/gates.txt")"
+
+
+echo "== 5g2. RUN 1202-1636 regressions: ctl release, input ownership, attempt-bound delivery, D-T1 classification, A'-T4a manual accounting"
+# ctlsetup: a fresh run after create, no attachment connected, the stub delivers typed input (ACK above every n served so far)
+ctlsetup() { evsetup; : >"$SIM/hnlog"; touch "$SIM/deliver" "$SIM/pod-tmpfs"; }
+# 1. ctl completes, releases its final pane (verified), and t1 can obtain input ownership
+ctlsetup; r=$(runstep ctl); chk "R1 ctl completes with a verified release of the last control pane" 0 "$r"
+has "R1 release verdict recorded" "verdict=released" "$(cat "$Ee/obs/A-prime-release.txt" 2>/dev/null)"
+chk "R1 release: no attachment connected after the close (empty list)" "" "$(sed -n 's/^connected_after_close=//p' "$Ee/obs/A-prime-release.txt" 2>/dev/null)"
+has "R1 release: identity unchanged across the close" "identity=same" "$(cat "$Ee/obs/A-prime-release.txt" 2>/dev/null)"
+has "R1 release: the control pane close was accepted by Herdr" "pane=pw1 close=accepted" "$(cat "$Ee/obs/A-prime-release.txt" 2>/dev/null)"
+r=$(runstep t1); chk "R1 t1 after a released ctl: probe delivered, exit 0" 0 "$r"
+has "R1 D-T1 identity same, not a restore event" "D-T1	same	na	not-applicable	Not a restore event" "$(cat "$Ee/events.tsv")"
+has "R1 D-T1 ready on the explicit input-enabled marker" "lease_basis=marker" "$(cat "$Ee/obs/D-T1-ready.txt" 2>/dev/null)"
+chk "R1 A' evidence is not overwritten by D-T1 (event-scoped tags)" "yes yes" "$([ -s "$Ee/obs/A-prime-T1-ready.txt" ] && echo yes) $([ -s "$Ee/obs/D-T1-ready.txt" ] && echo yes)"
+# 2. a retained competing attachment: the close does not release it -> STOP before t1; at lease level the pane is contested, never ready
+ctlsetup; touch "$SIM/close-retains"; r=$(runstep ctl); chk "R2 ctl whose control attachment survives the close STOPs (exit 3)" 3 "$r"
+has "R2 ...naming the still-connected attachment" "hn-attach still connected after closing" "$(cat "$Ee/STOPPED")"
+r=$(runstep t1); chk "R2 t1 never runs after the release STOP (exit 4)" 4 "$r"; hasnt "R2 ...and records no D-T1 event" "D-T1" "$(cat "$Ee/events.tsv")"
+evsetup; r=$(runstep t1); chk "R2 t1 with an attachment already connected STOPs before attaching (exit 3)" 3 "$r"
+has "R2 ...input ownership cannot be established" "input ownership cannot be established" "$(cat "$Ee/STOPPED")"; hasnt "R2 ...no pane was created" "workspace create" "$(tail -n 5 "$SIM/kubectl-calls")"
+newsim; printf '%b' "$(hl start 'ppid=1 tty=p pane=pw1' 77)$(hl connect 'n=1' 77)$(hl start 'ppid=1 tty=p pane=pw9' 78)$(hl connect 'n=1' 78)" >"$SIM/hnlog"; cp "$SC/lease/none2.txt" "$SIM/pane-pw1"
+chk "R2 no marker + another connected attachment = contested (not ready)" contested "$(L stub-exec 'pane_lease pw1 c1')"
+o=$(L stub-exec 'type_when_ready pw1 cx; cat "$E/inputs.tsv"; wait_ready pw1 cw $(ems) 1; echo RC=$?; cat "$E/obs/cw-ready.txt"' 2>&1)
+has "R2 contested: token withheld" " cx withheld lease=contested" "$o"; has "R2 contested: wait_ready times out" "RC=1" "$o"; has "R2 ...recording the contested basis" "last=contested" "$o"
+hasnt "R2 contested: nothing typed, not even a no-op" "send-" "$(cat "$SIM/kubectl-calls")"
+# 3. no lease marker alone cannot cause a false successful delivery (uncontested no-marker readiness, input dropped; a stale same-word ACK exists)
+newsim; touch "$SIM/dyn" "$SIM/deliver" "$SIM/drop-input"; cp "$SC/lease/none2.txt" "$SIM/pane-pw1"; printf '1.0 t ACK w9 pid=100 start=4242 nonce=abcd n=5\n' >"$SIM/counter.log"
+W='echo wpod-1 >"$E/wpod"; echo sid-1 >"$E/sbx_id"; echo wuid-1 >"$E/wuid"; echo agent >"$E/wctr"; printf "pid=100\nstart=4242\nnonce=abcd\n" >"$E/obs/base-ident.txt";'
+o=$(L stub-exec "$W"' type_when_ready pw1 w9; echo TW=$?; cat "$L/cap/tw-w9.lease"; fetch_acks; echo "D=[$(agent_ack_line w9 "$TW_AFTER_N")]"; input_account' 2>&1)
+has "R3 uncontested no-marker attach is ready and the token is sent" "TW=0" "$o"; has "R3 ...on the uncontested-no-marker basis" "uncontested-no-marker" "$o"
+has "R3 dropped input: delivery is NOT inferred from readiness" "D=[]" "$o"; has "R3 stale same-word ACK (n=5) is not delivery" "delivered=0 sent_not_delivered=1" "$o"
+# 4. a delivered probe receives the correct NEW ACK (bound to the attempt)
+newsim; touch "$SIM/dyn" "$SIM/deliver"; cp "$SC/lease/ready.txt" "$SIM/pane-pw1"; printf '1.0 t ACK w4 pid=100 start=4242 nonce=abcd n=5\n' >"$SIM/counter.log"
+o=$(L stub-exec "$W"' type_when_ready pw1 w4; echo AN=$TW_AFTER_N; fetch_acks; echo "D=[$(agent_ack_line w4 "$TW_AFTER_N")]"; agent_ack_line w4 "$TW_AFTER_N"; input_account' 2>&1)
+an=$(sed -n 's/^AN=//p' <<<"$o"); ackn=$(sed -n 's/^ACK w4 .* n=\([0-9]*\)$/\1/p' <<<"$o" | tail -n 1)
+has "R4 delivered probe: a bound ACK exists" "D=[ACK w4 pid=100 start=4242 nonce=abcd n=" "$o"; chk "R4 the verified ACK is the new one (n >= after_n), not the stale n=5" yes "$([ -n "$an" ] && [ -n "$ackn" ] && [ "$ackn" -ge "$an" ] && [ "$ackn" != 5 ] && echo yes)"
+has "R4 accounting: delivered=1 bound" "delivered=1 sent_not_delivered=0" "$o"
+# 5. an undelivered D-T1 probe STOPs with probe-not-delivered, never an invented identity change
+ctlsetup; touch "$SIM/drop-input"; r=$(ACK_WAIT_POLLS=2 runstep t1); chk "R5 D-T1 probe not delivered STOPs (exit 3)" 3 "$r"
+has "R5 ...classified Probe not delivered with identity same" "D-T1	same	na	not-applicable	Probe not delivered (identity unchanged)" "$(cat "$Ee/events.tsv")"
+hasnt "R5 ...never Lost" "Lost" "$(cat "$Ee/events.tsv")"; chk "R5 ...no identity-change note" no "$([ -e "$Ee/obs/identity-changed" ] && echo yes || echo no)"
+has "R5 ...STOP names the delivery failure" "probe not-delivered (identity unchanged)" "$(cat "$Ee/STOPPED")"
+# 6. a genuine process-identity change is still Lost
+ctlsetup; printf 'pid=999\nstart=1\nnonce=zzzz\nprocstart=1\n' >"$SIM/ident"; r=$(runstep t1); chk "R6 D-T1 with a changed counter identity STOPs (exit 3)" 3 "$r"
+has "R6 ...labeled Lost with identity changed" "D-T1	changed	na	not-applicable	Lost" "$(cat "$Ee/events.tsv")"; chk "R6 ...identity change noted" yes "$([ -e "$Ee/obs/identity-changed" ] && echo yes)"
+# 7. unmeasurable identity stays distinct from a confirmed change
+ctlsetup; touch "$SIM/get-fail"; r=$(runstep t1); chk "R7 D-T1 with an unmeasurable identity STOPs (exit 3)" 3 "$r"
+has "R7 ...classified Identity not measured" "D-T1	unmeasured	na	not-applicable	Identity not measured" "$(cat "$Ee/events.tsv")"
+hasnt "R7 ...never Lost" "Lost" "$(cat "$Ee/events.tsv")"; chk "R7 ...no identity-change note" no "$([ -e "$Ee/obs/identity-changed" ] && echo yes || echo no)"
+# 8. A'-T4a: send-text pane_not_found, no Enter, hn-attach started by Herdr's registered resume -> NOT credited as a manual restore
+ctlsetup; touch "$SIM/fail-hnattach-text.3" "$SIM/resume-on-fail"; r=$(runstep ctl); chk "R8 ctl with an undelivered A'-T4a manual action completes (inconclusive is not a stop)" 0 "$r"
+a4=$(grep '^A-prime-T4a	' "$Ee/events.tsv")
+has "R8 A'-T4a reattach=manual-undelivered" "A-prime-T4a	same	manual-undelivered" "$a4"; has "R8 ...labeled Inconclusive control" "Inconclusive control (manual action not delivered)" "$a4"
+hasnt "R8 ...never Recoverable with manual action" "Recoverable with manual action" "$a4"; hasnt "R8 ...never Fully restored" "Fully restored" "$a4"
+has "R8 gate CONTROL-INCONCLUSIVE" "A-prime-T4a CONTROL-INCONCLUSIVE" "$(cat "$Ee/obs/gates.txt")"
+has "R8 manual.log records the failed attempt" "manual-hn-attach-result failed:send-text:pane_not_found" "$(cat "$Ee/manual.log")"
+chk "R8 no Enter followed the failed send-text (it is the last send)" "pw1 text hn-attach" "$(tail -n 1 "$Ee/sends.log" | cut -d" " -f2-4)"
+has "R8 the registered-resume instance is recorded" "expected=1000" "$(cat "$Ee/obs/A-prime-T4a-manual.txt")"
+ctlsetup; touch "$SIM/attach-registered"; r=$(runstep ctl); chk "R8b delivered manual action, but a registered-resume-form instance: ctl completes" 0 "$r"
+has "R8b ...A'-T4a not attributable to the manual action" "A-prime-T4a	same	manual-unattributed" "$(cat "$Ee/events.tsv")"
+ctlsetup; runstep ctl >/dev/null; has "R8c delivered and attributable manual action stays CONTROL (Recoverable with manual action)" "A-prime-T4a	same	manual	no-new-backup	Recoverable with manual action" "$(cat "$Ee/events.tsv")"; has "R8c ...gate CONTROL" "A-prime-T4a CONTROL" "$(cat "$Ee/obs/gates.txt")"
+# 9. D-T4a: zero manual actions and zero sends still required for automatic
+evsetup; r=$(runstep t4a); chk "R9 D-T4a automatic restore completes" 0 "$r"; has "R9 D-T4a gate PASS" "D-T4a PASS" "$(cat "$Ee/obs/gates.txt")"
+chk "R9 D-T4a: zero harness sends" 0 "$(grep -c . "$Ee/sends.log" 2>/dev/null || echo 0)"; chk "R9 D-T4a: zero manual actions" 0 "$(grep -c . "$Ee/manual.log" 2>/dev/null || echo 0)"
+# 10. review follow-ups: unreadable inputs never count as "nothing connected" / "bound"; every delivery outcome has its own class
+ctlsetup; touch "$SIM/fail-hnlog"; r=$(runstep t1); chk "R10 D-T1 with an unreadable hn-attach log STOPs before attaching (exit 3)" 3 "$r"
+has "R10 ...ownership cannot be established" "hn-attach log is unreadable" "$(cat "$Ee/STOPPED")"; hasnt "R10 ...no pane created" "workspace create" "$(tail -n 5 "$SIM/kubectl-calls")"
+ctlsetup; touch "$SIM/fail-counter-log"; r=$(runstep t1); chk "R11 D-T1 whose pre-send counter read fails STOPs (exit 3)" 3 "$r"
+has "R11 ...classified Delivery not measured, never delivered or Lost" "D-T1	same	na	not-applicable	Delivery not measured (identity unchanged)" "$(cat "$Ee/events.tsv")"
+has "R11 ...the send is recorded unbound (empty after_n)" "probe1 sent after_n=" "$(cat "$Ee/inputs.tsv")"
+ctlsetup; touch "$SIM/ack-not-in-pane"; r=$(ACK_WAIT_POLLS=2 runstep t1); chk "R12 ACK in the counter log but never in the pane STOPs (exit 3)" 3 "$r"
+has "R12 ...classified pane verification failed, identity unchanged" "D-T1	same	na	not-applicable	Probe delivered, pane verification failed (identity unchanged)" "$(cat "$Ee/events.tsv")"
+ctlsetup; printf 'pid=999\nstart=1\nnonce=zzzz\nprocstart=1\n' >"$SIM/ident"; touch "$SIM/get-fail"; r=$(runstep t1); chk "R13 ACK identity differs while the capture fails: STOP (exit 3)" 3 "$r"
+has "R13 ...still Lost (the counter's own ACK is identity evidence)" "D-T1	changed	na	not-applicable	Lost" "$(cat "$Ee/events.tsv")"
+ctlsetup; touch "$SIM/drop-input"; r=$(ACK_WAIT_POLLS=2 runstep ctl); chk "R14 an undelivered A'-T1 probe STOPs ctl (exit 3)" 3 "$r"
+has "R14 ...A'-T1 classified Probe not delivered (never Lost)" "A-prime-T1	same	na	not-applicable	Probe not delivered (identity unchanged)" "$(cat "$Ee/events.tsv")"
 
 echo "== 5h. D-T7a input ownership, D-T7b, D-T8 (stub-exec)"
 t7setup() { evsetup; printf '%b' "$(hl start 'ppid=1 tty=p pane=pw1' 77)$(hl connect 'n=1' 77)$(hl start 'ppid=1 tty=p pane=pw2' 78)$(hl connect 'n=1' 78)" >"$SIM/hnlog"; cp "$SC/lease/ready.txt" "$SIM/pane-pw1"; cp "$SC/lease/ro.txt" "$SIM/pane-pw2.0"; cp "$SC/lease/ro.txt" "$SIM/pane-pw2.1"; cp "$SC/lease/ro.txt" "$SIM/pane-pw2.2"; cp "$SC/lease/ready.txt" "$SIM/pane-pw2"
@@ -475,7 +553,9 @@ has "token withheld when the pane is read-only" " w2 withheld lease=readonly" "$
 hasnt "withheld token was never sent to the pane" "send-text pw1 mark w2" "$(cat "$SIM/kubectl-calls")"
 # accounting: delivered only with an agent-side ACK
 newsim; cp "$SC/lease/ready.txt" "$SIM/pane-pw1"
-o=$(L stub-exec 'type_when_ready pw1 got; type_when_ready pw1 lost; probe_noop pw1; type_readonly_probe pw1 ro1; printf "x ACK got pid=1 start=2 nonce=3 n=4\n" >"$E/agent-acks.txt"; input_account' 2>&1)
+# (the workload-pod context lets type_when_ready read the counter before each send: the after_n binding; RUN 1202-1636)
+printf '1.0 t COUNT n=1\n' >"$SIM/counter.log"
+o=$(L stub-exec 'echo wpod-1 >"$E/wpod"; echo sid-1 >"$E/sbx_id"; echo wuid-1 >"$E/wuid"; echo agent >"$E/wctr"; type_when_ready pw1 got; type_when_ready pw1 lost; probe_noop pw1; type_readonly_probe pw1 ro1; printf "x ACK got pid=1 start=2 nonce=3 n=4\n" >"$E/agent-acks.txt"; input_account' 2>&1)
 has "input accounting: sent=2 delivered=1 sent_not_delivered=1 noop=1 probe=1 probe_delivered=0" "sent=2 withheld=0 noop_discarded=1 delivered=1 sent_not_delivered=1 readonly_probes=1 readonly_probes_delivered=0" "$o"
 newsim; cp "$SC/lease/ready.txt" "$SIM/pane-pw1"; o=$(L stub-exec 'type_readonly_probe pw1 ro1; printf "x ACK ro1 pid=1 start=2 nonce=3 n=4\n" >"$E/agent-acks.txt"; input_account' 2>&1); has "a delivered read-only probe is counted (ownership violation visible)" "readonly_probes_delivered=1" "$o"
 
@@ -616,7 +696,7 @@ def state_child(ctr, vols):
 sts_sd = state_child(c, vols)
 t("Herdr pod: HN_ATTACH_STATE_DIR is a strict child of the tmpfs hn-attach-run mount, not its root", sts_sd == "/run/hn-attach/state")
 t("P3 pod: HN_ATTACH_STATE_DIR is a strict child of its tmpfs hn-attach-run mount, not its root", sts_sd is not None and state_child(p3c, {v["name"]: v for v in p3s["volumes"]}) == sts_sd)
-hnlog = re.search(r"^\s*\[hnlog\]='cat -- (\S+) 2>/dev/null'$", open(sys.argv[2]).read(), re.M)
+hnlog = re.search(r"^\s*\[hnlog\]='f=(\S+); if \[ -e \"\$f\" \]; then cat -- \"\$f\"; else echo hn-attach-log=absent; fi'$", open(sys.argv[2]).read(), re.M)
 t("harness hnlog reads <HN_ATTACH_STATE_DIR>/hn-attach.log", hnlog is not None and sts_sd is not None and hnlog.group(1) == sts_sd + "/hn-attach.log")
 bad = [n for n, ok in res if not ok]
 for n, ok in res: print(("ok   " if ok else "FAIL ") + n)

@@ -2,6 +2,30 @@
 # Offline kubectl stub for the D1 tests. State and failure injection live in files under $SIM. No cluster, no network.
 echo "$*" >>"$SIM/kubectl-calls"
 a="$*"
+# ---- Herdr pane / hn-attach / counter model (RUN 1202-1636 regression tests). Knobs (files under $SIM):
+#   deliver                a `mark <w>` + Enter reaches the counter: ACK row (n above every n served so far) in counter.log and in pane-<p>
+#   drop-input[-<pane>]    with deliver: input to that pane is accepted by Herdr but never reaches the counter (non-owner attachment)
+#   fail-hnattach-text.<k> the k-th `send-text <p> hn-attach ...` fails with pane_not_found (no Enter follows from the harness)
+#   resume-on-fail         ...and Herdr's registered resume starts hn-attach in that pane by itself (expected=<baseline>)
+#   attach-registered      a harness-typed hn-attach logs the registered-resume form (expected=1000) instead of expected=none
+#   attach-fails           Enter after `hn-attach` starts nothing
+#   close-retains          `pane close` does not end the pane's hn-attach instances (the attachment survives the close)
+#   pod-tmpfs              deleting herdr-0 empties the hn-attach log (the restarted pod has a fresh tmpfs)
+#   fail-hnlog / fail-counter-log   reading the hn-attach log / the counter log fails (exec error)
+#   ack-not-in-pane        a delivered ACK reaches the counter log but is never rendered in the pane
+sim_ts() { date +%s%3N; }
+sim_pane() { awk -v k="$1" '{for (i = 1; i < NF; i++) if ($i == k) {print $(i + 1); exit}}' <<<"$a"; }
+sim_line() { printf 'hn-attach: event=%s sandbox=%s %s pid=%s ts=%s\n' "$1" "$SIM_SBX" "$2" "$3" "$(sim_ts)" >>"$SIM/hnlog"; }
+sim_start() { # sim_start <pane> <expected>
+  local pid; pid=$(( $(cat "$SIM/next-pid" 2>/dev/null || echo 500) + 1 )); echo "$pid" >"$SIM/next-pid"
+  sim_line start "ppid=1 tty=p pane=$1" "$pid"; sim_line baseline "started_time=1000 expected=$2 phase=Ready" "$pid"; sim_line connect "n=1" "$pid"; }
+sim_done() { local pid; for pid in $(sed -n "s/.* event=start .* pane=$1 .*pid=\([0-9]*\) ts=.*/\1/p" "$SIM/hnlog" 2>/dev/null); do sim_line done "rc=129" "$pid"; done; }
+sim_maxn() { awk '{ if (match($0, / n=[0-9]+/)) { v = substr($0, RSTART + 3, RLENGTH - 3) + 0; if (v > m) m = v } } END { printf "%.0f\n", m + 0 }' "$SIM/counter.log" 2>/dev/null; }
+sim_mark() { # sim_mark <pane> <word>
+  [ -e "$SIM/deliver" ] && [ ! -e "$SIM/drop-input" ] && [ ! -e "$SIM/drop-input-$1" ] || return 0
+  local b m n id; b=$(cat "$SIM/dyn-base" 2>/dev/null || echo 0); m=$(sim_maxn); n=$(( (b > ${m:-0} ? b : ${m:-0}) + 1 ))
+  id="pid=$(sed -n 's/^pid=//p' "$SIM/ident") start=$(sed -n 's/^start=//p' "$SIM/ident") nonce=$(sed -n 's/^nonce=//p' "$SIM/ident")"
+  echo "$(date +%s.%N) t ACK $2 $id n=$n" >>"$SIM/counter.log"; [ -e "$SIM/ack-not-in-pane" ] || printf 'mark %s\nACK %s %s n=%s\n' "$2" "$2" "$id" "$n" >>"$SIM/pane-$1"; }
 case $a in
 *"apply -f "*) b=$(basename -- "${a##* }"); [ -e "$SIM/fail-apply-$b" ] && { echo "apply failed (injected)" >&2; exit 1; }; [ "$b" = namespace.yaml ] && { touch "$SIM/ns-exists"; echo 1128-1200 >"$SIM/ns-label"; }
   case $b in gateway-config.yaml) touch "$SIM/cm-exists" ;; networkpolicy-idp.yaml) touch "$SIM/idp-applied" ;; netcheck-pod.yaml) touch "$SIM/netcheck-exists"; echo x >>"$SIM/netcheck-applies" ;; esac; echo applied; exit 0 ;;
@@ -10,7 +34,7 @@ case $a in
 # pvc-mounted: a (crash-looping) pod still mounts the claim, so kubernetes.io/pvc-protection holds it. A blocking delete would wait for a pod that
 # only the LATER namespace delete removes (RUN 1202-0727); the stub marks the circular wait and fails instead of hanging. --wait=false returns.
 *"delete pvc"*) case $a in *" --wait=false") exit 0 ;; esac; [ -e "$SIM/pvc-mounted" ] && { touch "$SIM/pvc-blocking-wait"; echo "timed out waiting for the condition (injected pvc-protection)" >&2; exit 1; }; exit 0 ;;
-*"delete pod"*) [ -e "$SIM/fail-delete-pod" ] && exit 1; exit 0 ;;
+*"delete pod"*) [ -e "$SIM/fail-delete-pod" ] && exit 1; case $a in *"delete pod herdr-0"*) [ -e "$SIM/pod-tmpfs" ] && : >"$SIM/hnlog" ;; esac; exit 0 ;;   # pod-tmpfs: the new Herdr pod starts with an empty hn-attach log (tmpfs)
 *"set image"*) exit 0 ;;
 *"rollout status"*) [ -e "$SIM/dyn" ] && sleep 0.6; [ -e "$SIM/fail-rollout" ] && { echo "timed out (injected)" >&2; exit 1; }; exit 0 ;;
 *" wait "*) [ -e "$SIM/fail-wait" ] && exit 1; exit 0 ;;
@@ -40,12 +64,14 @@ version) exit 0 ;;
   *HN_GATEWAY_ENDPOINT*) cat "$SIM/endpoint" ;;
   *cred_ws=*) cat "$SIM/credws" 2>/dev/null || printf 'cred_ws=match\nenv_ws=unset\n' ;;
   *"readable=yes"*) cat "$SIM/credperm" 2>/dev/null || printf 'uid=1000 gid=1000 groups=1000\ntarget=regular file|440|0|1000\nreadable=yes\n' ;;
-  *hn-attach.log*) cat "$SIM/hnlog" 2>/dev/null ;;
+  *hn-attach.log*) [ -e "$SIM/fail-hnlog" ] && { echo "error: unable to upgrade connection (injected)" >&2; exit 1; }; cat "$SIM/hnlog" 2>/dev/null ;;
   *session.json*) cat "$SIM/session" 2>/dev/null || echo '{"version":3,"workspaces":[{"tabs":[{"panes":{"1":{"agent_resume":{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","exp008d-1128-1200","1000"]}}}}]}]}' ;;
   *session-backups*) cat "$SIM/backups" 2>/dev/null ;;
   *sk-ant-*) cat "$SIM/scan" 2>/dev/null ;;
-  *"tail -n 20000"*) cat "$SIM/counter.log" 2>/dev/null
-    [ -e "$SIM/dyn" ] && awk -v now="$(date +%s.%N)" 'BEGIN {for (i = 0; i < 600; i++) printf "%.3f 2026-01-01T00:00:00 COUNT n=%d\n", now - 60 + i * 0.1, i + 1}' ;;
+  *"tail -n 20000"*) [ -e "$SIM/fail-counter-log" ] && exit 1; cat "$SIM/counter.log" 2>/dev/null
+    # synthetic ticks: every read serves the next 600 consecutive n (the counter keeps advancing between reads)
+    if [ -e "$SIM/dyn" ]; then b=$(( $(cat "$SIM/dyn-base" 2>/dev/null || echo 0) + 600 )); echo "$b" >"$SIM/dyn-base"
+      awk -v now="$(date +%s.%N)" -v b="$b" 'BEGIN {for (i = 0; i < 600; i++) printf "%.3f 2026-01-01T00:00:00 COUNT n=%d\n", now - 60 + i * 0.1, b - 600 + i + 1}'; fi ;;
   *"stty -F"*) [ -e "$SIM/fail-ptysize" ] && { echo "stty: /proc/100/fd/0: Inappropriate ioctl for device"; exit 1; }; if [ -e "$SIM/ptysize" ]; then cat "$SIM/ptysize"; else echo "30 100"; fi ;;
   *env_sgd=*) if [ -e "$SIM/gwcfg" ]; then cat "$SIM/gwcfg"; else
       printf 'env_sgd=match\nenv_mtls=match\nmeta_sha256=%s\nmeta_writable=no\nca_sha256=%s\nca_writable=no\ntop=gateways,\ngws=exp008d-gw,\nmtls=ca.crt,\ncred_gw=match\ncred_sgd=absent\ncred_unexpected=0\n' \
@@ -59,6 +85,20 @@ version) exit 0 ;;
   *"pane split"*) echo '{"result":{"pane":{"pane_id":"pw2"}}}' ;;
   *"pane read"*) pane=$(sed -n 's/.*pane read \([^ ]*\) .*/\1/p' <<<"$a"); n=$(cat "$SIM/reads-$pane" 2>/dev/null || echo 0); echo $((n + 1)) >"$SIM/reads-$pane"
     if [ -e "$SIM/pane-$pane.$n" ]; then cat "$SIM/pane-$pane.$n"; elif [ -e "$SIM/pane-$pane" ]; then cat "$SIM/pane-$pane"; fi ;;
+  *"pane send-text"*) p=$(sim_pane send-text); t=${a#*send-text "$p" }
+    case $t in hn-attach*) k=$(( $(cat "$SIM/hnattach-texts" 2>/dev/null || echo 0) + 1 )); echo "$k" >"$SIM/hnattach-texts"
+      if [ -e "$SIM/fail-hnattach-text.$k" ]; then
+        [ -e "$SIM/resume-on-fail" ] && sim_start "$p" 1000
+        echo "{\"error\":{\"code\":\"pane_not_found\",\"message\":\"pane $p not found\"},\"id\":\"cli:pane:send-text\"}"; exit 1; fi ;;
+    esac
+    printf '%s\n' "$t" >"$SIM/pending-$p" ;;
+  *"pane send-keys"*) p=$(sim_pane send-keys)
+    case $a in *" Enter")
+      if [ -e "$SIM/pending-$p" ]; then t=$(cat "$SIM/pending-$p"); rm -f "$SIM/pending-$p"
+        case $t in hn-attach*) [ -e "$SIM/attach-fails" ] || sim_start "$p" "$([ -e "$SIM/attach-registered" ] && echo 1000 || echo none)" ;; "mark "*) sim_mark "$p" "${t#mark }" ;; esac
+      fi ;; esac ;;
+  *"pane close"*) p=$(sim_pane close); echo "$p" >>"$SIM/closed-panes"; [ -e "$SIM/close-retains" ] || sim_done "$p" ;;
+  *"pane list"*) sed -n 's/.* event=start .* pane=\([^ ]*\) .*/\1/p' "$SIM/hnlog" 2>/dev/null | sort -u | grep -v -x -F -f "$SIM/closed-panes" 2>/dev/null | jq -R -s -c '{result: {panes: [split("\n")[] | select(. != "") | {pane_id: .}]}}' ;;
   esac ;;
 *" exec -i "*) sleep 1 ;;
 esac
