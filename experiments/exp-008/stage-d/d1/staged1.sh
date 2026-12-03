@@ -19,7 +19,9 @@
 #     herdr    M1b apply the StatefulSet; wait for Herdr; read back and re-check the gateway endpoint; credential-file preflight
 #     create   M2  openshell sandbox create (the pinned Stage A/B counter; no provider, no policy, no model), then the Kata
 #              early-stop gate: workload pod runtimeClassName == kata, baseline identity, PTY size; any failure STOPs before ctl
-#     ctl      A' control: D-T1..D-T4a with MANUAL hn-attach after the restore (class: Recoverable with manual action)
+#     ctl      A' control: D-T1..D-T4a with MANUAL hn-attach after the restore (class: Recoverable with manual action, or
+#              Inconclusive control when the manual action is not delivered/attributable), then a VERIFIED close of the last control
+#              pane (ctl_release; a failed release STOPs before t1)
 #     t1 t2 t3 t4a       A: attach, pane close, reattach, graceful Herdr pod replacement (restore must be AUTOMATIC)
 #     t5a      D-T5a control: digest-only H_B -> H_B2 (clean: identity + >=2 ticks + automatic reattach)
 #     t6       D-T6 rollback H_B2 -> H_A (0.9.5 -> 0.9.4): identity + counter progress; reattach and schema recorded
@@ -171,23 +173,51 @@ pane_new() { # pane_new <tag> [base-pane]: records the pane id; dry-run uses a s
   nz "$id" || stop "could not create pane $tag"
   echo "$id" >"$(panefile "$tag")"; echo "$id"
 }
-manual_attach() { # the harness types hn-attach: a MANUAL ACTION, recorded; any event that needed it is never "Fully restored"
-  echo "$(ems) $1 manual-hn-attach" >>"$E/manual.log"
-  KH pane send-text "$1" "hn-attach $SBX" && KH pane send-keys "$1" Enter
+# manual_attach <pane>: the harness types hn-attach: a MANUAL ACTION; any event that needed it is never "Fully restored".
+# manual.log gets the ATTEMPT first (`<ms> <pane> manual-hn-attach`, counted by manual_count_since even when it fails, so the D-T4a
+# zero-manual check stays conservative), then the OUTCOME (`<ms> <pane> manual-hn-attach-result <delivered|failed:...>`). Returns 0 only
+# when Herdr accepted BOTH the text and Enter: a failed send-text (e.g. pane_not_found) with no Enter is an attempted, NOT a delivered,
+# manual action and is never credited as one (RUN 1202-1636 FIND-A).
+manual_attach() {
+  local p=$1 o r=delivered c
+  o=$L/manual-attach-$(ems).out
+  echo "$(ems) $p manual-hn-attach" >>"$E/manual.log"
+  if ! KH pane send-text "$p" "hn-attach $SBX" >"$o" 2>&1 || grep -q '"error"' "$o"; then
+    c=$(sed -n 's/.*"code":"\([A-Za-z_]*\)".*/\1/p' "$o" | head -n 1); r="failed:send-text:${c:-rc}"
+  elif ! KH pane send-keys "$p" Enter >>"$o" 2>&1 || grep -q '"error"' "$o"; then r=failed:enter; fi
+  echo "$(ems) $p manual-hn-attach-result $r" >>"$E/manual.log"
+  [ "$r" = delivered ]
 }
-manual_count_since() { awk -v t="$1" '$1 >= t {n++} END {print n + 0}' "$E/manual.log" 2>/dev/null || echo 0; }
-agent_ack_line() { sed -n "s/.*\\(ACK $1 pid=.*\\)/\\1/p" "$E/agent-acks.txt" | tail -n 1; }
-# verify_ack <pane> <word> <tag>: the complete ACK (pid/start/nonce/n) is in the pane (wrap-aware) AND its identity equals the
-# kubectl capture. Returns 0 only for both. (Stage A matching; adapted to `herdr pane read`.)
+manual_count_since() { awk -v t="$1" '$1 >= t && $3 == "manual-hn-attach" {n++} END {print n + 0}' "$E/manual.log" 2>/dev/null || echo 0; }
+# verify_ack <pane> <word> <tag> [min_n]: Stage A matching adapted to `herdr pane read`. Returns
+#   0  the agent-side ACK (bound to the attempt: n >= min_n when given, see type_when_ready) carries the baseline pid/start/nonce AND is in the pane (wrap-aware)
+#   1  no such ACK in the counter log (the probe did not reach the counter, or not yet)
+#   2  the ACK is in the counter log with the baseline identity but not in the pane capture (pane verification/replay failed)
+#   3  the ACK carries a pid/start/nonce different from the baseline (process-identity evidence from the counter itself)
 verify_ack() {
-  local pane=$1 word=$2 tag=$3 exp
+  local pane=$1 word=$2 tag=$3 an=${4:-} exp   # an = min_n
   fetch_acks
   if dry; then log "DRY: would verify ACK $word in $pane"; return 0; fi
-  exp=$(agent_ack_line "$word"); nz "$exp" || { log "no agent-side ACK for $word"; return 1; }
-  cap_pane "$pane" "$tag"
-  ack_rows_match "$L/cap/$tag.txt" "$exp" >"$E/obs/$tag-ackmatch.txt" || return 1
+  exp=$(agent_ack_line "$word" "$an"); nz "$exp" || { log "no agent-side ACK for $word${an:+ with n>=$an}"; return 1; }
+  echo "$exp" >"$E/obs/$tag-ackline.txt"
   local pid start nonce; pid=$(sed -n 's/^pid=//p' "$E/obs/base-ident.txt"); start=$(sed -n 's/^start=//p' "$E/obs/base-ident.txt"); nonce=$(sed -n 's/^nonce=//p' "$E/obs/base-ident.txt")
-  [ "$exp" = "$(sed -n "s/.*\\(ACK $word pid=$pid start=$start nonce=$nonce n=[0-9]*\\)$/\\1/p" <<<"$exp")" ]
+  [ "$exp" = "$(sed -n "s/.*\\(ACK $word pid=$pid start=$start nonce=$nonce n=[0-9]*\\)$/\\1/p" <<<"$exp")" ] || return 3
+  cap_pane "$pane" "$tag"
+  ack_rows_match "$L/cap/$tag.txt" "$exp" >"$E/obs/$tag-ackmatch.txt" || return 2
+}
+# probe_delivery <pane> <word> <tag> <min_n> -> delivered | not-delivered | pane-unverified | ack-identity-differs | unmeasured
+# Positive, bounded proof that THIS probe reached the counter: polls verify_ack at most ACK_WAIT_POLLS times (nap 2 apart) while no bound
+# ACK exists. Nothing is re-sent. An empty min_n (counter log unreadable before the send) is `unmeasured`, never delivered.
+probe_delivery() {
+  local i=0 rc
+  if dry; then verify_ack "$1" "$2" "$3" "${4:-}"; echo delivered; return 0; fi
+  [[ ${4:-} =~ ^[0-9]+$ ]] || { echo unmeasured; return 0; }
+  while :; do
+    verify_ack "$1" "$2" "$3" "$4"; rc=$?
+    case $rc in 1 | 2) ;; *) break ;; esac   # no bound ACK yet, or the pane has not rendered it yet: bounded wait, nothing re-sent
+    i=$((i + 1)); [ "$i" -lt "${ACK_WAIT_POLLS:-5}" ] || break; nap 2
+  done
+  case $rc in 0) echo delivered ;; 1) echo not-delivered ;; 2) echo pane-unverified ;; *) echo ack-identity-differs ;; esac
 }
 need_id() { [ -s "$E/obs/base-ident.txt" ] || dry || fail "no baseline identity (run create first)"; }
 ident_gate() { # ident_gate <event-label> -> prints same|changed; a change is a STOP condition recorded for stop_rules
@@ -236,7 +266,8 @@ herdr_event() {
   if ! dry && [ -n "$cp" ]; then hskew=$((cp - (ca + cb) / 2)); fi
   since=$((t0 + hskew - 2000))
   echo "pod_clock_minus_harness_ms=$hskew uncertainty_ms=$(((cb - ca) / 2))" >>"$E/obs/$ev-times.txt"
-  if [ "$RESTORE_MODE" = manual ]; then manual_attach "$base_pane"
+  local ev_manual=na man_cls=na
+  if [ "$RESTORE_MODE" = manual ]; then if manual_attach "$base_pane"; then ev_manual=delivered; else ev_manual=undelivered; fi
   else
     # AUTOMATIC: the harness sends NOTHING to the restored pane; hn-attach must start by itself (its own log lives in the new pod's tmpfs)
     local w=0; while :; do
@@ -262,7 +293,18 @@ herdr_event() {
     echo "t_restore_typed_harness_ms=$((st_ts - hskew)) (from hn-attach start ts=$st_ts on the pod clock) restore_after_pod_ready_ms=$((st_ts - hskew - t_ready)) restore_after_client_attach_ms=$((st_ts - hskew - t_att))" >>"$E/obs/$ev-times.txt"
     [ -z "$rd" ] || echo "restore_typed_to_input_ready_ms=$((t_att + rd - (st_ts - hskew))) connect_after_start_ms=$([[ $fc_ts =~ ^[0-9]+$ ]] && echo $((fc_ts - st_ts)) || echo none)" >>"$E/obs/$ev-times.txt"
   else echo "t_restore_typed=not-seen (no hn-attach start in the restored pod's log since the trigger)" >>"$E/obs/$ev-times.txt"; fi
-  if [ "$RESTORE_MODE" = manual ]; then EV_REATTACH=manual
+  if [ "$RESTORE_MODE" = manual ]; then
+    # Manual-mode control (A'): `manual` only for a CONFIRMED delivered action whose effect is attributable to it: every instance started
+    # since the trigger is harness-typed (expected=none) and one connected. An instance of the registered-resume form (expected=<baseline>)
+    # means Herdr may have restored the pane by itself, so the control cannot isolate the manual path (RUN 1202-1636 FIND-A).
+    local man_inst; man_inst=$(KXH hnlog 2>/dev/null | hn_instances_since /dev/stdin "$SBX" "$((t0 + hskew))")
+    printf 'manual_action=%s\n%s\n' "$ev_manual" "$man_inst" >"$E/obs/$ev-manual.txt"
+    if [ "$ev_manual" != delivered ]; then EV_REATTACH=manual-undelivered
+    elif dry; then EV_REATTACH=manual
+    elif grep -q -v ' expected=none ' <<<"$man_inst" && [ -n "$man_inst" ]; then EV_REATTACH=manual-unattributed
+    elif grep -q -x -E "[0-9]+ expected=none connected=1 pane=$base_pane" <<<"$man_inst"; then EV_REATTACH=manual   # connected, harness-typed, in THIS pane
+    else EV_REATTACH=manual-unattributed; fi   # delivered, but no connected harness-typed instance in the control pane: never manual, never none
+    man_cls=$EV_REATTACH
   elif dry; then EV_REATTACH=auto
   elif [ "${f_starts:-0}" = 1 ] && [ "${f_conn:-0}" -ge 1 ] && [ "$(sends_since "$base_pane" "$t0")" = 0 ] && [ "$(manual_count_since "$man0")" = 0 ]; then EV_REATTACH=auto
   else EV_REATTACH=none; fi
@@ -280,6 +322,11 @@ herdr_event() {
     # the baseline the restored wrapper carried must equal the GetSandbox baseline (identity signal otherwise)
     local ex; ex=$(sed -n 's/.* expected=\([0-9a-z]*\).*/\1/p' <<<"$hf")
     [ -z "$ex" ] || [ "$ex" = none ] || [ "$ex" = "$bms" ] || note_identity_change "$ev: restored hn-attach expected=$ex differs from baseline $bms"
+  fi
+  # manual mode (A'): the result is manual ONLY when it was positively attributed above AND the wrapper did not end the attachment;
+  # every other outcome stays or becomes inconclusive (never a silent fallback to manual or none). D-T4a (auto mode) is unaffected.
+  if [ "$RESTORE_MODE" = manual ]; then
+    if [ "$man_cls" = manual ] && [ "$EV_REATTACH" = manual ]; then :; elif [ "$man_cls" = manual-undelivered ]; then EV_REATTACH=manual-undelivered; else EV_REATTACH=manual-unattributed; fi
   fi
   EV_IDENT=$(ident_gate "$ev-post")
   [ "${EV_TERMINAL:-0}" != 1 ] || EV_IDENT=terminal
@@ -456,12 +503,46 @@ step_create() {
   else { cat "$E/obs/kata-runtime.txt"; echo "baseline_identity=captured"; echo "ptysize=$(cat "$E/obs/create-ptysize.txt")"; echo "verdict=pass"; } >"$E/obs/kata-gate.txt"; fi
   log "create done (Kata gate: $(sed -n 's/^verdict=//p' "$E/obs/kata-gate.txt"))"
 }
-step_t1() { # D-T1 attach
-  need_id; local w1=t1w$$ p; P1=$(pane_new p1)
-  local ta; ta=$(ems); manual_attach "$P1"   # a first attach has no restore to rely on; manual by definition
-  wait_ready "$P1" t1 "$ta" "${READY_TIMEOUT:-300}" || stop "D-T1: pane never became input-ready"
-  w1=probe1; type_when_ready "$P1" "$w1"; nap 2
-  verify_ack "$P1" "$w1" t1-ack && record_event "$1" same na not-applicable "pane identity matches the exec-side capture; token delivered" || { record_event "$1" changed na not-applicable "ACK or identity mismatch"; stop "$1 failed"; }
+# no_prior_attachment <event>: before a NEW attachment is made for a probe, no other hn-attach instance in the Herdr pod may still be
+# connected: a retained attachment can hold the OpenShell input lease, so ownership of the new pane could not be established (RUN 1202-1636
+# FIND-B). A STOP, before any pane is created or anything is typed; never a retry.
+no_prior_attachment() {
+  dry && return 0
+  local hl left
+  hl=$(KXH hnlog 2>/dev/null) || stop "$1: the hn-attach log is unreadable, so input ownership cannot be established (no attach)"
+  left=$(hn_connected_pids /dev/stdin "$SBX" <<<"$hl")
+  [ -z "$left" ] && return 0
+  printf 'connected_before_attach:\n%s\n' "$left" >"$E/obs/$1-prior-attachments.txt"
+  stop "$1: input ownership cannot be established: hn-attach still connected before the new attachment (pid pane: $(tr '\n' ';' <<<"$left"))"
+}
+# t1_record <event> <identity same|changed|unmeasured> <delivery>: D-T1 classification from INDEPENDENT evidence (RUN 1202-1636 FIND-C).
+# A failed delivery still STOPs, but is never recorded as an identity change: Lost needs a changed identity capture or an ACK whose
+# pid/start/nonce differ from the baseline.
+t1_record() {
+  local ev=$1 id=$2 d=$3
+  [ "$d" != ack-identity-differs ] || id=changed   # the counter's own ACK carries another pid/start/nonce: identity evidence even if the capture failed
+  case $id in
+  changed) note_identity_change "$ev: counter identity changed (delivery=$d)"
+    record_event "$ev" changed na not-applicable "independent identity evidence differs from the baseline (delivery=$d)"; stop "$ev: identity changed" ;;
+  unmeasured) record_event "$ev" unmeasured na not-applicable "identity could not be captured (delivery=$d)"; stop "$ev: identity could not be measured (delivery=$d)" ;;
+  esac
+  case $d in
+  delivered) record_event "$ev" same na not-applicable "probe ACK bound to this attempt is in the pane; identity unchanged (independent capture)" ;;
+  not-sent | not-delivered | unmeasured)
+    record_event "$ev" same na not-applicable "probe $d; identity unchanged (independent capture)" "$d"; stop "$ev: probe $d (identity unchanged)" ;;
+  pane-unverified) record_event "$ev" same na not-applicable "probe ACK in the counter log but not in the pane; identity unchanged" pane-unverified; stop "$ev: pane verification failed (identity unchanged)" ;;
+  *) stop "$ev: unknown delivery result '$d'" ;;
+  esac
+}
+step_t1() { # D-T1 attach (also A-prime-T1). Every tag is the event name, so D-T1 never overwrites the A' evidence.
+  need_id; local ev=$1 w=probe1 ta d id
+  no_prior_attachment "$ev"
+  P1=$(pane_new p1)
+  ta=$(ems); manual_attach "$P1" || stop "$ev: hn-attach was not delivered to $P1 (manual action attempted, not confirmed: $(tail -n 1 "$E/manual.log"))"
+  wait_ready "$P1" "$ev" "$ta" "${READY_TIMEOUT:-300}" || stop "$ev: pane never became input-ready ($(cat "$E/obs/$ev-ready.txt" 2>/dev/null))"
+  if type_when_ready "$P1" "$w" "$ev-tw"; then d=$(probe_delivery "$P1" "$w" "$ev-ack" "$TW_MIN_N"); else d=not-sent; fi
+  id=$(ident_measure "$ev-post")
+  t1_record "$ev" "$id" "$d"
   stop_rules
 }
 step_t2() { # D-T2 pane close: the counter keeps ticking with no client
@@ -475,19 +556,65 @@ step_t2() { # D-T2 pane close: the counter keeps ticking with no client
 }
 step_t3() { # D-T3 reattach: replay contains output from before the close; same identity
   need_id; P1=$(pane_new p1); echo "$P1" >"$(panefile p1)"
-  local ta; ta=$(ems); manual_attach "$P1"
+  local ta d; ta=$(ems); manual_attach "$P1" || stop "$1: hn-attach was not delivered to $P1 (manual action attempted, not confirmed)"
   wait_ready "$P1" "$1" "$ta" "${READY_TIMEOUT:-300}" || stop "$1: not input-ready"
   local r; r=$(ident_gate "$1-post"); local replay=ok
   if ! dry; then fetch_acks; local old; old=$(agent_ack_line probe1); cap_pane "$P1" "$1-replay"; ack_rows_match "$L/cap/$1-replay.txt" "$old" >/dev/null || replay=missing; fi
-  type_when_ready "$P1" probe3; nap 2; verify_ack "$P1" probe3 "$1-ack" || replay="$replay,ack-missing"
-  record_event "$1" "$r" na not-applicable "replay=$replay (manual attach by the harness)"
+  if type_when_ready "$P1" probe3 "$1-tw"; then d=$(probe_delivery "$P1" probe3 "$1-ack" "$TW_MIN_N"); else d=not-sent; fi
+  [ "$d" = delivered ] || replay="$replay,ack-$d"
+  if [ "$d" = ack-identity-differs ]; then note_identity_change "$1: probe3 ACK carries another pid/start/nonce"; r=changed; fi
+  case $d in delivered | ack-identity-differs) record_event "$1" "$r" na not-applicable "replay=$replay (manual attach by the harness)" ;;
+  *) record_event "$1" "$r" na not-applicable "replay=$replay (manual attach by the harness)" "$d" ;; esac
   [ "$r" = same ] || stop "$1: identity changed"
+  [ "$d" = delivered ] || stop "$1: probe3 $d (identity $r)"
   stop_rules
 }
-step_ctl() { # A' control: T1..T4a with a MANUAL hn-attach after the restore. Never labeled Fully restored.
+# ctl_release: A' teardown (RUN 1202-1636 FIND-B). After ALL A' evidence is recorded, the last control pane is closed ONCE and the release
+# is verified before any D-T step can run:
+#   1 Herdr accepts the close            2 no hn-attach instance in the Herdr pod is still connected (log, by pid)
+#   3 the pane is no longer listed       4 the counter identity is unchanged (independent capture)
+#   5 the counter advanced across the close (the synthetic agent was not terminated by the close)
+# 2 and 5 poll an explicit condition at most RELEASE_WAIT_POLLS times POLL_S apart; nothing is re-sent, retried or restarted (no pod or
+# sandbox restart). Any failure is a STOP, so t1 never starts while a control attachment may still hold the input lease.
+ctl_release() {
+  local pane f=$E/obs/A-prime-release.txt n0 n1 left listed r i
+  pane=$(cat "$(panefile p1)" 2>/dev/null); nz "$pane" || stop "A' release: no control pane recorded"
+  fetch_acks; n0=$(counter_last_n)
+  KH pane close "$pane" >"$L/A-prime-release-close.out" 2>&1 && ! grep -q '"error"' "$L/A-prime-release-close.out" || stop "A' release: pane close $pane was not accepted ($(head -c 200 "$L/A-prime-release-close.out"))"
+  if dry; then KH pane list >/dev/null; ident_measure A-prime-release-post >/dev/null; echo "release=dry-run-not-measured pane=$pane" >"$f"; return 0; fi
+  # positive evidence only: the log must be readable and must show the control pane's instance(s) ending (an empty or unreadable log is
+  # never "released")
+  local hl seen
+  i=0; while :; do
+    if hl=$(KXH hnlog 2>/dev/null); then
+      left=$(hn_connected_pids /dev/stdin "$SBX" <<<"$hl"); seen=$(hn_instances_since /dev/stdin "$SBX" 0 <<<"$hl" | grep -c " pane=$pane$")
+    else left=unreadable-hn-attach-log seen=0; fi
+    [ -z "$left" ] && [ "$seen" -ge 1 ] && break
+    i=$((i + 1)); [ "$i" -lt "${RELEASE_WAIT_POLLS:-10}" ] || break; sleep "${POLL_S:-3}"
+  done
+  [ "$seen" -ge 1 ] || left=${left:-"no hn-attach instance of $pane in the log (release unverifiable)"}
+  KH pane list >"$L/A-prime-release-panes.json" 2>&1
+  # `herdr pane list` -> .result.panes[] with .pane_id (observed live, RUN 1202-1636); any other shape is unreadable, never "not listed"
+  listed=$(jq -r --arg p "$pane" '.result.panes | if type == "array" then map(select(.pane_id == $p)) | length else error("shape") end' "$L/A-prime-release-panes.json" 2>/dev/null) || listed=unreadable
+  r=$(ident_measure A-prime-release-post)
+  i=0; while :; do
+    fetch_acks; n1=$(counter_last_n)
+    [[ $n0 =~ ^[0-9]+$ && $n1 =~ ^[0-9]+$ ]] && [ "$n1" -gt "$n0" ] && break
+    i=$((i + 1)); [ "$i" -lt "${RELEASE_WAIT_POLLS:-10}" ] || break; sleep "${POLL_S:-3}"
+  done
+  { echo "pane=$pane close=accepted"; echo "connected_after_close=${left//$'\n'/;}"; echo "pane_listed=${listed:-unreadable}"
+    echo "identity=$r"; echo "counter_n_before=${n0:-unmeasured} counter_n_after=${n1:-unmeasured}"; } >"$f"
+  [ -z "$left" ] || stop "A' release: hn-attach still connected after closing $pane (pid pane: $(tr '\n' ';' <<<"$left")); closing the pane did not release the attachment: owner inspection (no retry)"
+  [ "$listed" = 0 ] || stop "A' release: pane $pane still listed or the list was unreadable (${listed:-unreadable})"
+  case $r in same) ;; changed) note_identity_change "A' release: identity changed across the control-pane close"; stop "A' release: counter identity changed" ;; *) stop "A' release: identity could not be measured" ;; esac
+  [[ $n0 =~ ^[0-9]+$ && $n1 =~ ^[0-9]+$ ]] && [ "$n1" -gt "$n0" ] || stop "A' release: counter did not advance across the close (n ${n0:-?} -> ${n1:-?})"
+  echo "verdict=released" >>"$f"; log "A' release: $pane closed; no attachment connected; identity same; counter n $n0 -> $n1"
+}
+step_ctl() { # A' control: T1..T4a with a MANUAL hn-attach after the restore. Never labeled Fully restored. Ends with a verified release.
   RESTORE_MODE=manual; step_t1 A-prime-T1; step_t2 A-prime-T2; step_t3 A-prime-T3
   herdr_event A-prime-T4a graceful; finish_event A-prime-T4a A-prime-T4a
   RESTORE_MODE=auto
+  ctl_release
 }
 step_t4a() { need_pane; herdr_event D-T4a graceful; finish_event D-T4a D-T4a; }
 # Matrix (amended proposal; baseline H_B = 0.9.5): t5a digest-only control H_B->H_B2, t6 rollback H_B2->H_A (0.9.5->0.9.4,
@@ -522,7 +649,7 @@ step_t7a() {
   KXW ptysize >"$E/obs/t7a-ptysize-before.txt" 2>&1
   # P1 is the writer
   type_when_ready "$P1" "$tok1"
-  P2=$(pane_new p2 "$P1"); ta=$(ems); manual_attach "$P2"
+  P2=$(pane_new p2 "$P1"); ta=$(ems); manual_attach "$P2" || stop "D-T7a: hn-attach was not delivered to $P2 (an absent P2 attachment would make its read-only token trivially undelivered)"
   dry || nap 5
   st2=$(pane_lease "$P2" t7a-p2); echo "p2_lease_state=$st2" >"$E/obs/t7a-p2-lease.txt"
   type_readonly_probe "$P2" "$tok2"
