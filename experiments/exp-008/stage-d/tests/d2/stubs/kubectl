@@ -1,0 +1,27 @@
+#!/bin/bash
+# Offline kubectl stub for the D2 tests: the D2 agent-workload scripts and transcript-backed delivery, then the unchanged D1 stub
+# (tests/d1/stubs/kubectl) for everything else. State lives under $SIM. No cluster, no network.
+#   rollout-sleep   seconds the rollout takes (sets the Herdr-absent window the M3 rule sees)
+#   credb / x5 / keyform   override the D-T8 (ii)/(v) workload outputs
+H=$(cd "$(dirname "$0")" && pwd); D1S=$H/../../d1/stubs/kubectl
+a="$*"
+agent() { python3 -I "$H/agentsim.py" "$SIM" "$@"; }
+rec() { echo "$a" >>"$SIM/kubectl-calls"; }
+case $a in
+*" exec "*"-- sh -c "*"stty -F"*"/sandbox/c/launch/identity"*) rec; echo "30 100"; exit 0 ;;
+*" exec "*"-- sh -c "*transcript_count*) rec; agent ident; exit $? ;;
+*" exec "*"-- sh -c python3 -I -c "*) rec; cat "$SIM/x5" 2>/dev/null || printf 'probe_key_form=placeholder\ndisallowed_host=blocked:TimeoutError:\nanthropic_from_python=blocked:ConnectionRefusedError:111\n'; exit 0 ;;
+*" exec "*'-- sh -c sed -n "s/^key_form=//p" /sandbox/c/launch/identity'*) rec; cat "$SIM/keyform" 2>/dev/null || echo placeholder; exit 0 ;;
+*" exec "*"-- sh -c "*"/sandbox/c/launch/identity"*"cat -- "*) rec; [ -e "$SIM/fail-transcript" ] && exit 1; agent transcript; exit $? ;;
+*" exec "*"-- sh -c cd /sandbox/c/repo && tar -cf -"*) rec; agent tasklogs; exit $? ;;
+*" exec "*"-- sh -c cd /sandbox/c/repo"*transcripts=*) rec; agent task; exit $? ;;
+*" exec "*"-- sh -c tail -n 2000 /sandbox/c/repo/ledger.log"*) rec; agent ledger; exit $? ;;
+*" exec "*"-- sh -c "*environ_readable*) rec; cat "$SIM/credb" 2>/dev/null || printf 'environ_readable=9 environ_unreadable=2\nenv_real_key_shape=0\nfs_real_key_shape_files=0\nfs_placeholder_files=0\n'; exit 0 ;;
+*" exec "*"-- sh -c python3 -I -c "*) rec; cat "$SIM/x5" 2>/dev/null || printf 'probe_key_form=placeholder\ndisallowed_host=blocked:TimeoutError:\nanthropic_from_python=blocked:ConnectionRefusedError:111\n'; exit 0 ;;
+*" exec "*"-- herdr pane send-keys "*" Enter")
+  p=$(awk '{for (i = 1; i < NF; i++) if ($i == "send-keys") {print $(i + 1); exit}}' <<<"$a")
+  if [ -e "$SIM/pending-$p" ] && [ ! -e "$SIM/drop-input-$p" ]; then t=$(cat "$SIM/pending-$p"); case $t in "hn-attach "*) [ -e "$SIM/attached-$p" ] && agent deliver "$p" "$t" ;; *) agent deliver "$p" "$t" ;; esac; fi ;;
+*"delete pod herdr-0"* | *"set image"*) g=$(cat "$SIM/pod-gen" 2>/dev/null || echo 1); g=$((g + 1)); echo "$g" >"$SIM/pod-gen"; echo "huid-$g" >"$SIM/pod-uid" ;;   # the replacement pod has a new UID
+*"rollout status"*) [ -e "$SIM/rollout-sleep" ] && sleep "$(cat "$SIM/rollout-sleep")" ;;
+esac
+exec "$D1S" "$@"

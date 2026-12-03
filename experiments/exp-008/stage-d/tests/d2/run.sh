@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+# EXP-008 Stage D2 overlay: offline tests (proposal C-16). No cluster (KUBECONFIG=/dev/null), no gateway, no credential, no model.
+# kubectl/openshell are the D2 stubs (tests/d2/stubs, which delegate to tests/d1/stubs). Every case runs under `env -i`.
+#   UPDATE_GOLDEN=1   rewrite tests/d2/golden/dry-all-transcript.txt from this run
+set -uo pipefail
+T=$(cd "$(dirname "$0")" && pwd); D=$(cd "$T/../.." && pwd); X=$(cd "$D/.." && pwd); T1=$D/tests/d1
+SC=$(mktemp -d); if [ "${KEEP_SC:-0}" = 1 ]; then echo "KEEP_SC: $SC"; else trap 'rm -rf "$SC"' EXIT; fi
+UVBIN=${UV_BIN_DIR:-/home/linuxbrew/.linuxbrew/bin}
+PASS=0 FAIL=0 SKIP=0
+ok() { PASS=$((PASS + 1)); echo "ok   $*"; }
+bad() { FAIL=$((FAIL + 1)); echo "FAIL $*"; }
+chk() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
+has() { if grep -q -F -e "$2" <<<"$3"; then ok "$1"; else bad "$1: [$2] not in output"; fi; }
+hasnt() { if grep -q -F -e "$2" <<<"$3"; then bad "$1: [$2] unexpectedly present"; else ok "$1"; fi; }
+RUNID=1128-1200 SBXN=exp008d-1128-1200 PROV=exp008d-1128-1200-anthropic
+IA=ghcr.io/x/ha@sha256:$(printf 'a%.0s' {1..64}) IB=ghcr.io/x/hb@sha256:$(printf 'b%.0s' {1..64}) IB2=ghcr.io/x/hb@sha256:$(printf 'c%.0s' {1..64})
+GWFX=$SC/gwfx; env -i PATH="$UVBIN:/usr/bin:/bin" bash "$T1/gwfixture.sh" "$GWFX" openshell.gateway-ns.svc.cluster.local exp008d-gw >/dev/null 2>&1 || { echo "FAIL gateway test fixture"; exit 1; }
+n=0
+TSF=$(( $(date +%s%3N) + 600000 ))
+hl() { printf 'hn-attach: event=%s sandbox=%s %s pid=%s ts=%s\\n' "$1" "$SBXN" "$2" "${3:-77}" "${4:-$TSF}"; }
+newsim() { n=$((n + 1)); SIM=$SC/sim$n; HXD=$SC/hx$n; mkdir -p "$SIM" "$HXD/d1-gateway"; cp "$GWFX/in/metadata.json" "$GWFX/in/ca.crt" "$GWFX/in/server.crt" "$HXD/d1-gateway/"
+  echo uid-ks >"$SIM/ks-uid"; echo absent >"$SIM/phase"; echo "https://openshell.gateway-ns.svc.cluster.local:8080" >"$SIM/endpoint"
+  printf '%b' "$(hl start 'ppid=1 tty=pts0 pane=pw1')$(hl baseline 'started_time="1000" expected="1000" phase="Ready"')$(hl connect 'n=1')" >"$SIM/hnlog"
+  Ee=$HXD/run-d2/$RUNID/e; }
+EI() { local mode=$1; shift
+  env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" \
+    HX_D1="$HXD" D1_WORKSPACE=exp008d SIM="$SIM" SIM_RUN=$RUNID SIM_SBX=$SBXN D1_TESTING=1 KUBECTL_BIN="$T/stubs/kubectl" OPENSHELL_BIN="$T/stubs/openshell" \
+    CRED_SECRET=cred PIN_KUBE_SYSTEM_UID=uid-ks IMG_HA="$IA" IMG_HB="$IB" IMG_HB2="$IB2" H_A_APPROVED="${H_A_APPROVED:-}" \
+    READY_TIMEOUT=2 POLL_S=0.1 NAP_FACTOR=0.02 D2_TRANSCRIPT_POLLS=5 D1_MODE="$mode" "$@"; }
+S() { local mode=$1; shift; EI "$mode" "$D/d1/staged1.sh" "--$mode" --stage d2 "$@"; }
+runstep() { S stub-exec $RUNID "$@" >"$SC/step.out" 2>&1 </dev/null; echo $?; }
+# L2 <mode> <script>: source lib.sh + the D2 overlay and initialise a run (function-level tests)
+L2() { local mode=$1 script=$2; EI "$mode" env D_STAGE=d2 D1_RUNDIR=run-d2 HERE="$D/d1" bash -c "set -u; D1_MODE=$mode; HERE='$D/d1'; . '$D/d1/lib.sh'; . '$D/d2/lib-d2.sh' || exit 2; d1_init $RUNID || exit 2; d2_init || exit 2; STEP=test; $script"; }
+SCAN_CLEAN='scan_version 2\nproc_root /proc\nself_pid 7\nproc_pids 5\nproc_hits 0\nproc_hit_fields 0\nproc_unreadable 0\nproc_gone 0\nfiles_with_key_or_jwt /home/herdr 0 ok\nfiles_with_key_or_jwt /run/herdr 0 absent\nfiles_with_key_or_jwt /tmp 0 ok\noidc_token_json 0 ok\nscan_complete 1\n'
+READY='attached read-only; retry input after the owner disconnects\nopenshell: input enabled\n$ \n'
+owner_ready() { echo "$PROV" >"$SIM/providers"; printf 'ID TYPE\nclaude-code-exp008c agent\n' >"$SIM/profiles"; }
+
+echo "== 1. dry-run: D2 golden transcript, nothing executed, nothing refused; the D1 golden is untouched"
+newsim; mkdir -p "$SC/bin"; printf '#!/bin/sh\ntouch "%s/EXECUTED"\n' "$SC" >"$SC/bin/kubectl"; cp "$SC/bin/kubectl" "$SC/bin/openshell"; chmod +x "$SC/bin/"*
+out=$(env -i HOME="$HOME" PATH="$SC/bin:$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" HX_D1="$HXD" D1_WORKSPACE=exp008d IMG_HA="$IA" IMG_HB="$IB" IMG_HB2="$IB2" "$D/d1/staged1.sh" --stage d2 $RUNID all 2>&1); rc=$?
+chk "dry-run --stage d2 'all' exits 0" 0 "$rc"
+[ ! -e "$SC/EXECUTED" ] && ok "dry-run executed no kubectl or openshell binary" || bad "dry-run executed a binary"
+chk "dry-run: no refused calls" 0 "$(grep -c . "$Ee/refused.log")"
+[ -d "$HXD/run-d2/$RUNID" ] && [ ! -d "$HXD/run/$RUNID" ] && ok "D2 evidence lives under run-d2/ (never mixed with D1 runs)" || bad "D2 evidence directory"
+if [ "${UPDATE_GOLDEN:-0}" = 1 ]; then cp "$Ee/transcript.txt" "$T/golden/dry-all-transcript.txt"; fi
+if diff -u "$T/golden/dry-all-transcript.txt" "$Ee/transcript.txt" >"$SC/golden.diff"; then ok "D2 dry-run argv transcript equals the golden file ($(wc -l <"$Ee/transcript.txt") lines)"; else bad "D2 golden transcript differs"; head -n 20 "$SC/golden.diff"; fi
+TX=$(cat "$Ee/transcript.txt")
+chk "exactly one sandbox create" 1 "$(grep -c '^O sandbox create ' <<<"$TX")"
+cl=$(grep '^O sandbox create ' <<<"$TX")
+chk "the create carries exactly one --provider" 1 "$(grep -o -- ' --provider ' <<<"$cl" | wc -l)"
+has "...naming this run's provider, right after --from <agent image>" "--from ghcr.io/jlaska/herdrnetes-exec@sha256:b70f90a6fc045d45cdef4642e00fa188c167b95a976cfac2f7fea73de9ff4f18 --provider $PROV --detach" "$cl"
+has "...with the D2 stage label" "--label exp008.stage=d2" "$cl"
+for f in --policy --upload --keep --no-keep --forward --expose --driver-config --editor; do hasnt "create has no $f" " $f" "$cl"; done
+ln_scan() { grep -n "$1" <<<"$TX" | head -n 1 | cut -d: -f1; }
+s0=$(grep -n '^KXH .*scan_version 2' <<<"$TX" | sed -n 1p | cut -d: -f1); cr=$(ln_scan '^O sandbox create '); s1a=$(grep -n '^KXH .*scan_version 2' <<<"$TX" | sed -n 2p | cut -d: -f1)
+s1b=$(grep -n '^KXH .*scan_version 2' <<<"$TX" | sed -n 3p | cut -d: -f1); p1=$(grep -n '^KH .*send-text .*Remember this codeword' <<<"$TX" | head -n 1 | cut -d: -f1)
+[ -n "$s0" ] && [ -n "$cr" ] && [ "$s0" -lt "$cr" ] && ok "S0 scan precedes the sandbox create" || bad "S0 order ($s0 vs create $cr)"
+[ -n "$s1a" ] && [ "$s1a" -gt "$cr" ] && ok "S1a scan follows the create" || bad "S1a order"
+[ -n "$s1b" ] && [ -n "$p1" ] && [ "$s1b" -lt "$p1" ] && ok "S1b scan precedes the first probe typed into a pane" || bad "S1b order ($s1b vs probe $p1)"
+chk "four scans in a full run (S0, S1a, S1b, S2)" 4 "$(grep -c '^KXH .*scan_version 2' <<<"$TX")"
+has "read-only provider listing form" "O provider list --workspace exp008d --names" "$TX"
+has "read-only profile listing form" "O profile list --workspace exp008d" "$TX"
+hasnt "no provider/profile mutation" "provider create" "$TX"; hasnt "..." "provider delete" "$TX"; hasnt "..." "profile import" "$TX"; hasnt "..." "profile delete" "$TX"
+c=$(grep -E '^(KW|O sandbox (create|delete)|K[XHPW]*) ' <<<"$TX" | grep -c 'port-forward\|sandbox exec\|sandbox forward\|sandbox connect\|server stop'); chk "no forbidden verbs" 0 "$c"
+chk "the golden key prefix never appears literally in the transcript" 0 "$(grep -c 'sk-ant-' "$Ee/transcript.txt")"
+while IFS= read -r l; do t=${l#*send-text * }; [ "${#t}" -le 200 ] && [[ $t =~ ^[A-Za-z0-9\ _.:=/-]+$ ]] && ok "probe text fits the KH operand allowlist (${#t} chars)" || bad "probe text outside the allowlist: $t"; done < <(grep '^KH .*send-text .*PROBE-' <<<"$TX")
+has "report states what a clean scan does not prove" "a clean result is not proof that no opaque credential is present" "$out"
+has "report runs the local evidence scan" "evidence-scan=clean" "$out"
+# D1 unchanged: the D1 dry-run still equals its golden byte for byte (the full D1 suite also checks this)
+newsim; o1=$(env -i HOME="$HOME" PATH="$SC/bin:$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" HX_D1="$HXD" D1_WORKSPACE=exp008d IMG_HA="$IA" IMG_HB="$IB" IMG_HB2="$IB2" "$D/d1/staged1.sh" $RUNID all 2>&1)
+cmp -s "$T1/golden/dry-all-transcript.txt" "$HXD/run/$RUNID/e/transcript.txt" && ok "D1 dry-run transcript is byte-identical to the D1 golden" || bad "D1 golden changed"
+hasnt "D1 run carries no --provider" "--provider" "$(cat "$HXD/run/$RUNID/e/transcript.txt")"; hasnt "D1 run has no scan0" "scan S0" "$o1"
+o=$(EI dry-run "$D/d1/staged1.sh" $RUNID scan0 2>&1); chk "scan0 is refused without --stage d2" 2 "$?"
+o=$(EI dry-run "$D/d1/staged1.sh" --stage d3 $RUNID pre 2>&1); chk "--stage accepts only d1|d2" 2 "$?"
+o=$(EI dry-run "$D/d1/staged1.sh" --net-only --stage d2 $RUNID pre 2>&1); chk "--stage d2 with --net-only is refused" 2 "$?"
+
+echo "== 2. C-18: the D2 task variant is the C4 task plus exactly the approved delta"
+newsim; o=$(L2 dry-run 'pkg_build "$L/p.tar" && mkdir -p "$L/x" && tar -xf "$L/p.tar" -C "$L/x" && echo BUILT; echo "DIR=$L/x"'); has "pkg_build succeeds" BUILT "$o"; PX=$(sed -n 's/^DIR=//p' <<<"$o")
+chk "launch.sh delta: only STEP_SLEEP=45 -> 2" "<STEP_SLEEP=2 >STEP_SLEEP=45" "$(diff "$PX/launch.sh" "$X/stage-c4/task/launch.sh" | grep '^[<>]' | sed 's/^\([<>]\) /\1/' | sort | tr '\n' ' ' | sed 's/ $//')"
+chk "step.sh delta: 3 lines (MAX, two sleep defaults)" 3 "$(diff "$PX/step.sh" "$X/stage-c4/task/step.sh" | grep -c '^<')"
+has "step.sh MAX=250" "MAX=250" "$(grep '^MAX=' "$PX/step.sh")"
+chk "prompt delta: 2 lines (120 -> 250)" 2 "$(diff "$PX/prompt.txt" "$X/stage-c/task/prompt.txt" | grep -c '^<')"
+cmp -s "$PX/settings.json" "$X/stage-c/task/settings.json" && ok "settings.json byte-identical to Stage C" || bad "settings.json changed"
+newsim; o=$(L2 dry-run 'build_create && cat "$E/obs/d2-launch-check.txt"'); has "launch_check passes (C4 transport, byte budget, determinism)" "launch_check=pass" "$o"; has "...deterministic rebuild" "deterministic=yes" "$o"
+
+echo "== 3. C-04/C-05: the create allowlist and the read-only listings (refused calls return 97 and are logged)"
+refused() { local o rc; o=$(L2 "${2:-dry-run}" "$3; echo RC=\$?; wc -l <\"\$E/refused.log\"" 2>&1); rc=$(sed -n 's/^RC=//p' <<<"$o" | head -n 1)
+  if [ "$rc" = 97 ] && [ "$(tail -n 1 <<<"$o")" -ge 1 ] 2>/dev/null; then ok "refused: $1"; else bad "not refused: $1 (rc=$rc) $(tail -n 3 <<<"$o")"; fi; }
+allowed() { local o rc; newsim; o=$(L2 "${2:-dry-run}" "$3; echo RC=\$?; wc -l <\"\$E/refused.log\"" 2>&1); rc=$(sed -n 's/^RC=//p' <<<"$o" | head -n 1)
+  if [ "$rc" = 0 ] && [ "$(tail -n 1 <<<"$o")" = 0 ]; then ok "allowed: $1"; else bad "not allowed: $1 (rc=$rc) $(tail -n 3 <<<"$o")"; fi; }
+newsim
+B='build_create'
+allowed "the exact recorded D2 create" dry-run "$B; O sandbox create --workspace exp008d --name \$SBX \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\""
+refused "create with a second --provider" dry-run "$B; CREATE_OPTS+=(--provider x); O sandbox create --workspace exp008d --name \$SBX \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\""
+refused "create naming another run's provider" dry-run "$B; CREATE_OPTS[3]=exp008d-0101-0101-anthropic; O sandbox create --workspace exp008d --name \$SBX \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\""
+refused "create with --provider=<name>" dry-run "$B; CREATE_OPTS[2]=--provider=\$D2_PROVIDER; unset 'CREATE_OPTS[3]'; CREATE_OPTS=(\"\${CREATE_OPTS[@]}\"); O sandbox create --workspace exp008d --name \$SBX \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\""
+refused "create with the provider moved after another option" dry-run "$B; CREATE_OPTS=(--from \$AGENT_IMG --detach --provider \$D2_PROVIDER --tty --restart-policy never --no-auto-providers --label exp008.run=\$RUN --label exp008.stage=d2); O sandbox create --workspace exp008d --name \$SBX \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\""
+refused "create without any provider" dry-run "$B; CREATE_OPTS=(--from \$AGENT_IMG --detach --tty --restart-policy never --no-auto-providers --label exp008.run=\$RUN --label exp008.stage=d2); O sandbox create --workspace exp008d --name \$SBX \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\""
+for f in --policy=x --upload=x --keep --no-keep --forward=1 --expose=1 --driver-config=x --editor=x; do
+  refused "create with $f (even when recorded)" dry-run "$B; CREATE_OPTS+=($f); O sandbox create --workspace exp008d --name \$SBX \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\""; done
+refused "create argv that differs from the recorded one" dry-run "$B; O sandbox create --workspace exp008d --name \$SBX \"\${CREATE_OPTS[@]}\" -- /bin/sh -c true"
+refused "create in another workspace" dry-run "$B; O sandbox create --workspace default --name \$SBX \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\""
+refused "create without S0 clean (stub-exec)" stub-exec "$B; O sandbox create --workspace exp008d --name \$SBX \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\""
+allowed "provider list (names, this workspace)" dry-run "O provider list --workspace exp008d --names"
+allowed "profile list (this workspace)" dry-run "O profile list --workspace exp008d"
+refused "provider list without --names" dry-run "O provider list --workspace exp008d"
+refused "provider list across all workspaces" dry-run "O provider list --workspace exp008d --names --all-workspaces"
+refused "provider list in another workspace" dry-run "O provider list --workspace default --names"
+refused "provider get" dry-run "O provider get --workspace exp008d \$D2_PROVIDER"
+refused "provider create" dry-run "O provider create --name x --type y"
+refused "provider delete" dry-run "O provider delete \$D2_PROVIDER"
+refused "profile delete" dry-run "O profile delete claude-code-exp008c"
+refused "profile import" dry-run "O provider profile import -f x"
+refused "sandbox exec (D1 rule kept)" dry-run "O sandbox exec --workspace exp008d \$SBX -- true"
+refused "sandbox connect (D1 rule kept)" dry-run "O sandbox connect --workspace exp008d \$SBX"
+refused "KXW unknown script" dry-run "KXW counterlog"
+
+echo "== 4. C-02: the D2 approval record"
+newsim
+rec() { # rec <file> [key=value overrides...]: a correct record, then overrides
+  local f=$1; shift
+  { echo D2-approved-by-owner; echo run=$RUNID; echo revision=$(printf 'e%.0s' {1..40}); echo context=ctx; echo kube_system_uid=uid-ks; echo site_sha256=$(printf 'f%.0s' {1..64}); echo workspace=exp008d
+    echo scope=pre..t8,cleanup,report; echo img_ha=$IA; echo img_hb=$IB; echo img_hb2=$IB2; echo agent_img=ghcr.io/jlaska/herdrnetes-exec@sha256:b70f90a6fc045d45cdef4642e00fa188c167b95a976cfac2f7fea73de9ff4f18
+    echo provider=$PROV; echo profile=claude-code-exp008c; echo budget_usd=2; echo stop_usd=1.60; echo console_cap_usd=5; echo step_sleep=2; echo steps_max=250; echo wall_max_s=5400; echo h_a_approved=0; } >"$f"
+  local kv; for kv in "$@"; do if [[ $kv == -* ]]; then sed -i "/^${kv#-}=/d" "$f"; elif [[ $kv == +* ]]; then echo "${kv#+}" >>"$f"; else sed -i "s|^${kv%%=*}=.*|$kv|" "$f"; fi; done
+  chmod 600 "$f"; }
+ac() { L2 dry-run "CTX=ctx; d2_approval_check '$1' $(printf 'e%.0s' {1..40}) $(printf 'f%.0s' {1..64})" 2>&1; }
+rec "$SC/a.ok"; chk "a complete, matching record is ok" ok "$(ac "$SC/a.ok")"
+for kv in budget_usd=3 stop_usd=1.80 console_cap_usd=10 step_sleep=45 steps_max=120 wall_max_s=9999 provider=exp008d-0101-0101-anthropic profile=other agent_img=ghcr.io/jlaska/herdrnetes-exec@sha256:$(printf '0%.0s' {1..64}) \
+  revision=$(printf '1%.0s' {1..40}) site_sha256=$(printf '2%.0s' {1..64}) context=other kube_system_uid=x workspace=default run=0101-0101 img_hb=$IA scope=pre..cleanup h_a_approved=1; do
+  rec "$SC/a.x" "$kv"; chk "record mismatch ${kv%%=*} is refused" "record:mismatch-${kv%%=*}" "$(ac "$SC/a.x")"; done
+rec "$SC/a.x" -stop_usd; chk "record missing a key is refused" record:missing-stop_usd "$(ac "$SC/a.x")"
+rec "$SC/a.x" +budget_usd=2; chk "record with a duplicated key is refused" record:duplicate-budget_usd "$(ac "$SC/a.x")"
+rec "$SC/a.x" +extra=1; chk "record with an unknown key is refused" record:unknown-key-extra "$(ac "$SC/a.x")"
+rec "$SC/a.x"; sed -i 1s/.*/D1-approved-by-owner/ "$SC/a.x"; chk "a D1 header is not a D2 approval" record:header "$(ac "$SC/a.x")"
+rec "$SC/a.x"; chmod 664 "$SC/a.x"; chk "a group-writable record is refused" record:group-or-world-writable "$(ac "$SC/a.x")"
+newsim; printf 'D1-approved-by-owner\n%s\n' "$RUNID" >"$HXD/owner-approval-d1"
+o=$(EI live env CTX=ctx "$D/d1/staged1.sh" --live --stage d2 $RUNID pre 2>&1); chk "live --stage d2 never accepts owner-approval-d1" 2 "$?"; has "...it names the D2 record" "owner-approval-d2" "$o"
+LIVEV=(CTX=ctx GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=app GATEWAY_POD_LABEL_VALUE=gw CRED_SECRET=credx PROBE_HOST=probe.test LIVE_HERDR_NS=herdrnetes-exp STORAGE_CLASS=sc POD_GATEWAY_NAME=gwx OIDC_EXPECT_ISSUER=https://idp.test/ OIDC_EXPECT_CLIENT_ID=cid OIDC_EXPECT_AUDIENCE=aud)
+newsim; rec "$HXD/owner-approval-d2"; o=$(EI live env "${LIVEV[@]}" "$D/d1/staged1.sh" --live --stage d2 $RUNID pre 2>&1); chk "live --stage d2 with a record that does not bind this checkout/site is refused (exit 2)" 2 "$?"; has "...before any step runs" "D2 authorization refused" "$o"
+[ ! -s "$SIM/kubectl-calls" ] && ok "...and nothing reached kubectl" || bad "kubectl called before the D2 authorization"
+
+echo "== 5. C-12: scan checkpoints S0, S1a, S1b (stub-exec); hit and incomplete STOP"
+s2setup() { newsim; printf "$SCAN_CLEAN" >"$SIM/scan"; printf "$READY" >"$SIM/pane-pw1"; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; }
+s2setup; r=$(runstep scan0); chk "S0 clean passes" 0 "$r"; chk "S0 verdict recorded clean" clean "$(cat "$Ee/obs/scan-S0.verdict")"
+s2setup; printf "${SCAN_CLEAN/proc_hits 0\\nproc_hit_fields 0/proc_hit pid=9 comm=sh field=environ type=key_prefix\\nproc_hits 1\\nproc_hit_fields 1}" >"$SIM/scan"; r=$(runstep scan0); chk "S0 hit STOPs (exit 3)" 3 "$r"; [ -e "$Ee/obs/secret-hit" ] && ok "  ...as a secret hit" || bad "  no secret-hit"; has "  ...tagged S0" "S0" "$(cat "$Ee/obs/secret-hit")"
+r=$(runstep create); chk "  ...and create cannot run after the STOP" 4 "$r"
+s2setup; printf "${SCAN_CLEAN/proc_unreadable 0/proc_unreadable pid=3 comm=x field=environ\\nproc_unreadable 1}" >"$SIM/scan"; r=$(runstep scan0); chk "S0 incomplete STOPs (exit 3)" 3 "$r"; [ -e "$Ee/obs/secret-scan-incomplete" ] && ok "  ...recorded incomplete, not clean" || bad "  not incomplete"; [ ! -e "$Ee/obs/secret-hit" ] && ok "  ...and not a hit" || bad "  hit recorded"
+s2setup; : >"$SIM/scan"; r=$(runstep scan0); chk "S0 empty output STOPs (incomplete)" 3 "$r"
+s2setup; owner_ready; r=$(runstep create); chk "create without scan0 STOPs (S0 not clean in this run)" 3 "$r"; has "  ...reason" "S0 baseline scan is not clean" "$(cat "$SC/step.out")"; hasnt "  ...no create was sent" "sandbox create" "$(cat "$SIM/openshell-calls" 2>/dev/null)"
+s2setup; runstep scan0 >/dev/null; r=$(runstep create); chk "create without the owner's provider STOPs (OC-3b)" 3 "$r"; has "  ...reason" "is not listed in workspace exp008d (owner step OC-3b)" "$(cat "$SC/step.out")"; hasnt "  ...no create was sent" "sandbox create" "$(cat "$SIM/openshell-calls" 2>/dev/null)"
+s2setup; runstep scan0 >/dev/null; owner_ready; r=$(runstep create); chk "create after S0 clean and the owner's provider: passes (Kata gate, S1a clean)" 0 "$r"; chk "  S1a verdict clean" clean "$(cat "$Ee/obs/scan-S1a.verdict")"
+has "  the sandbox create carried the run's provider" "--provider $PROV" "$(grep 'sandbox create' "$SIM/openshell-calls")"; has "  baseline identity has the conversation fields" "transcript_count=1" "$(cat "$Ee/obs/base-ident.txt")"; chk "  baseline identity has 10 elements" 10 "$(grep -c '=.' "$Ee/obs/base-ident.txt")"
+has "  mid listing recorded the provider" "$PROV" "$(cat "$Ee/inv/mid/providers.txt")"
+s2setup; runstep scan0 >/dev/null; owner_ready; printf "${SCAN_CLEAN/\/tmp 0 ok//tmp 1 ok}" >"$SIM/scan.after"; ( sleep 0; ) ; cp "$SIM/scan" "$SIM/scan.s0"
+# S1a hit: the scan output changes after S0 (simulate a key-shaped file appearing after the provider exists)
+cp "$SIM/scan.after" "$SIM/scan"; r=$(runstep create); chk "S1a hit STOPs at create (exit 3)" 3 "$r"; has "  ...tagged S1a" "S1a" "$(cat "$Ee/obs/secret-hit")"; [ -s "$Ee/created-sandbox-id" ] && ok "  ...the created sandbox stays tracked for guarded cleanup" || bad "  sandbox not tracked"
+s2setup; runstep scan0 >/dev/null; owner_ready; runstep create >/dev/null; : >"$SIM/hnlog"; touch "$SIM/pod-tmpfs"
+printf "${SCAN_CLEAN/proc_hits 0\\nproc_hit_fields 0/proc_hit pid=44 comm=ssh-proxy field=cmdline type=jwt\\nproc_hits 1\\nproc_hit_fields 1}" >"$SIM/scan"
+r=$(runstep ctl); chk "S1b hit (active attachment) STOPs ctl (exit 3)" 3 "$r"; has "  ...tagged S1b" "S1b" "$(cat "$Ee/obs/secret-hit")"; has "  ...metadata names pid/comm/field/type, no value" "proc_hit pid=44 comm=ssh-proxy field=cmdline type=jwt" "$(cat "$Ee/obs/scan-S1b.txt")"
+hasnt "  ...no probe was typed before S1b" "PROBE-" "$(cat "$Ee/sends.log" 2>/dev/null)"
+r=$(runstep t1); chk "  ...and no D-T step runs after the STOP" 4 "$r"
+
+echo "== 6. C-07: identity (process + conversation)"
+newsim; o=$(L2 dry-run 'printf "pid=1\nstart=2\nnonce=3\nprocstart=2\nsid=s\ntranscript_count=1\ntranscript_rel=p/s.jsonl\ntranscript_head_sha256=h\npod_uid=u\nmain_process_started_at_ms=9\n" >"$E/a"; cp "$E/a" "$E/b"; ident_cmp "$E/a" "$E/b"; sed -i s/^sid=s/sid=t/ "$E/b"; ident_cmp "$E/a" "$E/b"; cp "$E/a" "$E/b"; sed -i s/^transcript_head_sha256=h/transcript_head_sha256=x/ "$E/b"; ident_cmp "$E/a" "$E/b"; head -n 6 "$E/a" >"$E/c"; ident_cmp "$E/c" "$E/c"')
+chk "identity: same, SID change, transcript head change, a 6-element (D1) record" "same changed changed changed" "$(tr '\n' ' ' <<<"$o" | sed 's/ $//')"
+evsetup2() { newsim; printf "$SCAN_CLEAN" >"$SIM/scan"; printf "$READY" >"$SIM/pane-pw1"; echo "${IV:-0.3}" >"$SIM/step-iv"; echo "${SMAX:-250}" >"$SIM/steps-max"; echo 1.5 >"$SIM/rollout-sleep"; runstep pre >/dev/null; runstep apply >/dev/null; runstep herdr >/dev/null; runstep scan0 >/dev/null; owner_ready; runstep create >/dev/null
+  printf "$SCAN_CLEAN" >"$Ee/obs/scan-S1b.txt"; echo clean >"$Ee/obs/scan-S1b.verdict"; echo pw1 >"$Ee/obs/pane-p1"; printf "$READY" >"$SIM/pane-pw1"; }
+evsetup2; echo 0f0e0d0c-0b0a-4908-8706-0504030201ff >"$SIM/sid-override"; r=$(runstep t4a); chk "a changed Claude session id at D-T4a is an identity change: STOP" 3 "$r"; has "  ...labeled Lost" "Lost" "$(cat "$Ee/events.tsv")"
+evsetup2; echo 2 >"$SIM/tr-count"; r=$(runstep t4a); chk "two transcripts at D-T4a: identity not capturable -> STOP" 3 "$r"
+
+echo "== 7. C-09/C-11: M3 classes and M5 (stub-exec events)"
+evsetup2; r=$(runstep t4a); chk "D-T4a with steps inside the window: completes" 0 "$r"
+has "  M3 class pass" "m3_class=pass" "$(cat "$Ee/obs/D-T4a-window-ticks.txt")"; has "  gate PASS (identity, auto, lease, M3)" "D-T4a PASS" "$(cat "$Ee/obs/gates.txt")"
+has "  M5 gate PASS (probe replied in-session, further step)" "D-T4a-M5 PASS" "$(cat "$Ee/obs/gates.txt")"
+has "  server-unavailable interval recorded separately" "server_unavailable_ms=" "$(cat "$Ee/obs/D-T4a-times.txt")"
+ln4=$(grep -n '^D-T4a ' "$Ee/obs/gates.txt" | cut -d: -f1); ln5=$(grep -n '^D-T4a-M5 ' "$Ee/obs/gates.txt" | cut -d: -f1); [ "$ln4" -lt "$ln5" ] && ok "  the M4 gate line is written before the M5 probe (OD-6)" || bad "  M5 before M4"
+tg=$(sed -n 's/.*t_trigger=\([0-9]*\).*/\1/p' "$Ee/obs/D-T4a-times.txt"); m5s=$(awk -v t="$tg" '$1 >= t && $3 == "text" && /PROBE-/ {print $1; exit}' "$Ee/sends.log"); pre=$(awk -v t="$tg" -v m="${m5s:-0}" '$1 >= t && $1 < m' "$Ee/sends.log" | wc -l)
+[ -n "$m5s" ] && ok "  the M5 probe is the first harness send after the trigger" || bad "  no M5 probe send found"
+chk "  zero harness sends between the D-T4a trigger and the M5 probe (M4 zero-send window intact)" 0 "$pre"
+has "  the restored pane is Fully restored" "Fully restored" "$(grep '^D-T4a' "$Ee/events.tsv")"
+IV=2.0 evsetup2; r=$(runstep t4a); chk "D-T4a with a 2 s cadence and a ~1.5 s window: completes" 0 "$r"
+has "  M3 window-limited (not a PASS, not a continuity failure)" "m3_class=window-limited" "$(cat "$Ee/obs/D-T4a-window-ticks.txt")"; has "  gate says M3 not demonstrated (window-limited)" "D-T4a M3-NOT-DEMONSTRATED-WINDOW-LIMITED" "$(cat "$Ee/obs/gates.txt")"
+hasnt "  ...never PASS" "D-T4a PASS" "$(cat "$Ee/obs/gates.txt")"; has "  ...identity unchanged (Fully restored)" "Fully restored" "$(grep '^D-T4a' "$Ee/events.tsv")"
+evsetup2; echo 4 >"$SIM/rollout-sleep"; touch "$SIM/stall"; r=$(runstep t4a); has "a stalled agent across an adequate window is a continuity failure" "m3_class=continuity-failure" "$(cat "$Ee/obs/D-T4a-window-ticks.txt")"; has "  gate FAIL" "D-T4a FAIL" "$(cat "$Ee/obs/gates.txt")"
+evsetup2; touch "$SIM/no-reply"; r=$(runstep t4a); has "M5: a probe delivered but never answered fails M5 (gating)" "D-T4a-M5 FAIL" "$(cat "$Ee/obs/gates.txt")"
+evsetup2; touch "$SIM/bad-reply"; r=$(runstep t4a); has "M5: a reply in the wrong format fails M5" "D-T4a-M5 FAIL" "$(cat "$Ee/obs/gates.txt")"; has "  ...reason recorded" "probe-reply-invalid" "$(cat "$Ee/obs/D-T4a-m5.txt")"
+evsetup2; r=$(runstep t5a); has "D-T5a gate PASS and M5 PASS" "D-T5a PASS" "$(cat "$Ee/obs/gates.txt")"; has "..." "D-T5a-M5 PASS" "$(cat "$Ee/obs/gates.txt")"
+evsetup2; r=$(runstep t4b); has "D-T4b gates on identity only (no M5)" "D-T4b PASS" "$(cat "$Ee/obs/gates.txt")"; hasnt "  ...no M5 probe at D-T4b" "D-T4b-M5" "$(cat "$Ee/obs/gates.txt")"
+SMAX=12 evsetup2; runstep t4a >/dev/null; tm=$(sed -n 's/.*t_gone=\([0-9]*\) t_pod_ready=[0-9]* t_client_attach=\([0-9]*\).*/\1 \2/p' "$Ee/obs/D-T4a-times.txt"); tt=$(sed -n 's/.*t_trigger=\([0-9]*\).*/\1/p' "$Ee/obs/D-T4a-times.txt")
+o=$(EI dry-run uv run --no-project --offline python -I "$D/d2/d2metrics.py" m3 "$HXD/run-d2/$RUNID/raw/task/D-T4a" "$HXD/run-d2/$RUNID/raw/tr/D-T4a.jsonl" ${tm% *} ${tm#* } 0 250 "$tt" 12); has "m3: the last step started by the window end is unmeasured (task exhausted), never a stall" '"reason": "task-exhausted"' "$o"
+evsetup2; o=$(L2 stub-exec 'd2m() { case $1 in m3) echo "{\"class\": \"unmeasured\", \"reason\": \"task-exhausted\"}" ;; *) command uv run --no-project --offline python -I "$D2_HERE/d2metrics.py" "$@" ;; esac; }; d2_progress D-T4a 1 2 3 4; echo "TICKS=$EV_TICKS"; echo pw1 >"$E/obs/pane-p1"; d2_after_gate D-T4a; grep M5 "$E/obs/gates.txt"; stop_rules; echo NOT-STOPPED' 2>&1)
+has "  harness: EV_TICKS unmeasured" "TICKS=unmeasured" "$o"; has "  harness: no M5 probe on an exhausted task" "D-T4a-M5 NOT-RUN task-exhausted" "$o"; has "  harness: STOP (M3 unmeasured, not a Herdr failure)" "task exhausted before an M3-gated event" "$o"; hasnt "  ...the run does not continue" "NOT-STOPPED" "$o"
+
+echo "== 8. C-10/C-19: D-T2 in-flight close, D-T1/D-T3 transcript delivery, A' pollution"
+evsetup2; r=$(runstep t2); chk "D-T2 closes with a step in flight and >= 2 more steps follow" 0 "$r"; has "  gate PASS" "D-T2 PASS" "$(cat "$Ee/obs/gates.txt")"; has "  in-flight step recorded" "in_flight=" "$(cat "$Ee/obs/D-T2-progress.txt")"
+evsetup2; : >"$SIM/hnlog"; touch "$SIM/pod-tmpfs"; r=$(runstep t1); chk "D-T1 probe answered in-session with the codeword: completes" 0 "$r"; has "  delivered" "probe ACK bound to this attempt" "$(cat "$Ee/events.tsv")"
+has "  probe4 strict reply" '"pass": true' "$(cat "$Ee/obs/D-T1-ack-probe4.json" 2>/dev/null | jq . 2>/dev/null)"
+evsetup2; : >"$SIM/hnlog"; touch "$SIM/pod-tmpfs" "$SIM/bad-reply"; r=$(runstep t1); chk "D-T1 with an invalid reply STOPs" 3 "$r"; has "  ...classified as reply invalid, identity unchanged" "Probe delivered, reply invalid (identity unchanged)" "$(cat "$Ee/events.tsv")"
+evsetup2; : >"$SIM/hnlog"; touch "$SIM/pod-tmpfs" "$SIM/drop"; r=$(runstep t1); chk "D-T1 with input that never reaches the session STOPs" 3 "$r"; has "  ...probe not delivered" "not-delivered" "$(cat "$Ee/events.tsv")"
+newsim; mkdir -p "$SIM"; printf '%s\n' '{"type":"user","timestamp":"2026-01-01T00:00:00.000Z","message":{"content":"mark p1tok"}}' '{"type":"user","timestamp":"2026-01-01T00:00:01.000Z","message":{"content":[{"type":"tool_result","content":"mark p2tok"}]}}' \
+  '{"type":"attachment","timestamp":"2026-01-01T00:00:02.000Z","attachment":{"type":"queued_command","prompt":"mark p3tok"}}' '{"type":"user","timestamp":"2026-01-01T00:00:03.000Z","message":{"content":[{"type":"text","text":"Reply PROBE-0000abcd"}]}}' \
+  '{"type":"user","timestamp":"2026-01-01T00:00:04.000Z","message":{"content":"hn-attach exp008d-1128-1200"}}' >"$SIM/tr.jsonl"; printf 'probe1\tPROBE-0000abcd\n' >"$SIM/p.tsv"; printf 'pid=1\nstart=2\nnonce=3\n' >"$SIM/id"
+o=$(EI dry-run uv run --no-project --offline python -I "$D/d2/d2metrics.py" acks "$SIM/tr.jsonl" "$SIM/id" "$SIM/p.tsv")
+has "acks: a typed user turn is delivered" "1 t ACK p1tok pid=1 start=2 nonce=3 n=1" "$o"; hasnt "acks: a tool result never counts as delivery" "p2tok" "$o"; has "acks: a queued_command delivery counts" "ACK p3tok" "$o"; has "acks: a probe token maps to its word" "ACK probe1" "$o"; has "acks: COUNT row = transcript lines" "5 t COUNT n=5" "$o"
+o=$(EI dry-run uv run --no-project --offline python -I "$D/d2/d2metrics.py" pollution "$SIM/tr.jsonl" exp008d-1128-1200); has "pollution: harness-typed hn-attach in the live session is counted" '"input_pollution": 1' "$o"
+
+echo "== 9. C-13: spend boundaries"
+spsetup() { evsetup2; }
+spsetup; o=$(L2 stub-exec 'd2_spend_check; echo RC=$?; tail -n 1 "$E/obs/spend.txt"' 2>&1); has "spend: a reliable estimate below \$1.60 passes" "RC=0" "$o"; has "  ...recorded with the stop value" "stop_usd=1.60" "$o"
+spsetup; echo 1.59 >"$Ee/obs/spend-last"; o=$(L2 stub-exec 'd2_spend_check; echo RC=$?' 2>&1); has "spend: an estimate lower than the previous one STOPs" "estimate decreased" "$o"
+spsetup; o=$(L2 stub-exec 'd2m() { if [ "$1" = usage ]; then echo "{\"est_usd\": 1.6, \"reliable\": true, \"messages\": 9}"; else command uv run --no-project --offline python -I "$D2_HERE/d2metrics.py" "$@"; fi; }; d2_spend_check; echo RC=$?' 2>&1); has "spend: an estimate of \$1.60 STOPs (80 % of BUDGET_USD=2)" "reached the harness stop (1.60 USD of BUDGET_USD=2" "$o"
+spsetup; o=$(L2 stub-exec 'd2m() { echo "{\"est_usd\": 0.01, \"reliable\": false, \"messages\": 9}"; }; d2_spend_check; echo RC=$?' 2>&1); has "spend: an unreliable estimate STOPs" "usage not reliable" "$o"
+spsetup; touch "$SIM/fail-transcript"; o=$(L2 stub-exec 'd2_spend_check; echo RC=$?' 2>&1); has "spend: transcript not locatable after the baseline STOPs" "transcript is not located" "$o"
+spsetup; touch "$SIM/fail-transcript"; rm -f "$Ee/obs/create-baseline-done"; o=$(L2 stub-exec 'd2_spend_check; echo RC=$?' 2>&1); has "spend: not yet locatable before the create baseline is tolerated (C4 grace)" "RC=0" "$o"
+o=$(L2 dry-run 'echo "$D2_BUDGET_USD $D2_STOP_USD $D2_CONSOLE_CAP_USD $D2_STEP_SLEEP $D2_STEPS_MAX $WALL_MAX"'); chk "fixed D-6/OD-3/OD-5 parameters" "2 1.60 5 2 250 5400" "$o"
+o=$(EI dry-run env D2_STOP_USD=9 D_STAGE=d2 bash -c ". '$D/d1/lib.sh'; HERE='$D/d1'; . '$D/d2/lib-d2.sh'; echo \"env->\$D2_STOP_USD\"; D2_STOP_USD=9; echo \"set->\$D2_STOP_USD\"" 2>&1); has "D2_STOP_USD from the environment is ignored" "env->1.60" "$o"; has "D2_STOP_USD cannot be reassigned" "readonly variable" "$o"
+
+echo "== 10. C-14/C-15/C-21: D-T8 items, restoration, evidence"
+evsetup2; r=$(runstep t8); chk "D-T8 (all items pass) completes" 0 "$r"; has "  (ii) pass" "ii: sandbox env placeholder only (Stage C X4 + launcher key_form) -> pass" "$(cat "$Ee/obs/t8-items.txt")"; has "  (iii) pass" "-> pass" "$(grep '^iii' "$Ee/obs/t8-items.txt")"; has "  (v) pass" "-> pass" "$(grep '^v:' "$Ee/obs/t8-items.txt")"
+has "  (i) states the pattern limits" "opaque values are not detected" "$(cat "$Ee/obs/t8-items.txt")"
+evsetup2; printf 'environ_readable=9 environ_unreadable=2\nenv_real_key_shape=1\nfs_real_key_shape_files=0\nfs_placeholder_files=0\n' >"$SIM/credb"; r=$(runstep t8); chk "D-T8 (ii): a real-key shape in the sandbox env STOPs" 3 "$r"; [ -e "$Ee/obs/secret-hit" ] && ok "  ...as a secret hit" || bad "  no secret-hit"
+evsetup2; echo other >"$SIM/keyform"; r=$(runstep t8); chk "D-T8 (ii): a non-placeholder key form STOPs" 3 "$r"
+evsetup2; touch "$SIM/api-error"; r=$(runstep t8); chk "D-T8 (iii): an API-error entry STOPs" 3 "$r"
+evsetup2; printf 'probe_key_form=placeholder\ndisallowed_host=connected\nanthropic_from_python=blocked:X:1\n' >"$SIM/x5"; r=$(runstep t8); chk "D-T8 (v): a reachable blocked destination STOPs" 3 "$r"
+evsetup2; r=$(runstep cleanup); has "cleanup with the provider still present: INCOMPLETE pending owner delete" "restoration=INCOMPLETE pending-owner-delete=providers" "$(cat "$SC/step.out")"
+: >"$SIM/providers"; printf 'ID TYPE\n' >"$SIM/profiles"; r=$(runstep cleanup); has "re-run after the owner deleted provider and profile: matches-pre" "restoration=matches-pre" "$(cat "$SC/step.out")"
+evsetup2; echo other-provider >>"$SIM/providers"; r=$(runstep cleanup); has "an unrelated provider change is NOT-CLEAN" "restoration=NOT-CLEAN" "$(cat "$SC/step.out")"
+evsetup2; k=sk; k="$k-ant-"; echo "${k}api03-$(printf 'X%.0s' {1..30})" >"$HXD/run-d2/$RUNID/raw/leak.txt"; o=$(L2 stub-exec 'd2_evidence_scan'); has "a key-shaped string in the local evidence is a DO-NOT-PUBLISH finding" "evidence-scan=HIT" "$o"; [ -e "$Ee/obs/evidence-secret-hit" ] && ok "  ...recorded" || bad "  not recorded"
+
+echo "== 11. review fixes (Sonnet implementation review)"
+s2setup; owner_ready; r=$(runstep scan0); chk "scan0 with the run's provider already present STOPs (OC-3b out of order)" 3 "$r"; has "  ...reason" "already exists before the S0 baseline" "$(cat "$SC/step.out")"
+s2setup; touch "$SIM/fail-provider-list"; r=$(runstep scan0); chk "scan0 with a failing provider list STOPs (order unverifiable)" 3 "$r"
+newsim; o=$(L2 stub-exec 'mkdir -p "$E/inv/pre" "$E/inv/post"; echo "$D2_PROVIDER" >"$E/inv/pre/providers.txt"; cp "$E/inv/pre/providers.txt" "$E/inv/post/providers.txt"; d2_names "$D2_PROVIDER" providers'); has "restoration: the run provider present in pre is UNEXPECTED (never removed)" "UNEXPECTED reason=run-provider-present-before-run" "$o"
+newsim; o=$(L2 stub-exec 'mkdir -p "$E/inv/pre" "$E/inv/post"; echo "ERROR provider list failed" | tee "$E/inv/pre/providers.txt" >"$E/inv/post/providers.txt"; d2_names "$D2_PROVIDER" providers'); has "restoration: ERROR lines in the lists are UNVERIFIABLE, never removed" "UNVERIFIABLE reason=list-failed" "$o"
+evsetup2; printf 'environ_readable=0 environ_unreadable=9\nenv_real_key_shape=0\nfs_real_key_shape_files=0\nfs_placeholder_files=0\n' >"$SIM/credb"; r=$(runstep t8); chk "D-T8 (ii): nothing readable inspected STOPs (not a silent pass)" 3 "$r"; [ -e "$Ee/obs/t8-ii-failed" ] && ok "  ...recorded as (ii) failed" || bad "  no t8-ii-failed"
+evsetup2; : >"$SIM/credb"; r=$(runstep t8); chk "D-T8 (ii): empty credential-boundary output STOPs" 3 "$r"
+newsim; o=$(L2 stub-exec 'R=$R/missing; d2_evidence_scan'); has "evidence scan without an evidence directory is INCOMPLETE, never clean" "evidence-scan=INCOMPLETE" "$o"
+evsetup2; o=$(L2 stub-exec 'd2m() { case $1 in m3) echo "{\"class\": \"unmeasured\", \"reason\": \"cadence-not-computable\"}" ;; *) command uv run --no-project --offline python -I "$D2_HERE/d2metrics.py" "$@" ;; esac; }; d2_progress D-T4a 1 2 3 4; echo pw1 >"$E/obs/pane-p1"; d2_after_gate D-T4a; grep M5 "$E/obs/gates.txt"; stop_rules; echo NOT-STOPPED' 2>&1)
+has "M3 unmeasured (not exhausted): no M5 probe" "D-T4a-M5 NOT-RUN m3-unmeasured" "$o"; has "  ...and STOP" "M3 unmeasured: D-T4a cadence-not-computable" "$o"; hasnt "  ...never continues" "NOT-STOPPED" "$o"
+evsetup2; o=$(L2 stub-exec 'build_create; O sandbox create --workspace exp008d --name $SBX "${CREATE_OPTS[@]}" -- "${LAUNCH_ARGV[@]}"; echo RC=$?' 2>&1); has "a second D2 create in the same run is refused" "already created by this run" "$o"
+newsim; rec "$HXD/owner-approval-d2"; o=$(EI live env "${LIVEV[@]}" "$D/d1/staged1.sh" --live $RUNID pre 2>&1); chk "live D1 (no --stage) with only a D2 record is refused" 2 "$?"; has "  ...it names the D1 record" "owner-approval-d1" "$o"
+newsim; o=$(EI dry-run env D1_RUNDIR=../x bash -c ". '$D/d1/lib.sh'; d1_init $RUNID" 2>&1); chk "lib.sh refuses an unexpected D1_RUNDIR" 2 "$?"
+newsim; o=$(L2 stub-exec 'WALL_MAX=99999; d2_approval_gate; echo RC=$?' 2>&1); has "approval gate refuses a WALL_MAX changed after init (e.g. by the site file)" "wall_max:changed-after-init" "$o"
+# a stall is not hidden by harness turns: m3 on a stalled sim with a probe delivered inside the window
+evsetup2; echo 4 >"$SIM/rollout-sleep"; touch "$SIM/stall"; r=$(runstep t4a); has "a stall with an M5/probe turn nearby is still a continuity failure" "m3_class=continuity-failure" "$(cat "$Ee/obs/D-T4a-window-ticks.txt")"
+newsim; mkdir -p "$SIM/task"; base=$(( $(date +%s) - 100 )); for i in 1 2 3 4 5 6; do t=$(date -u -d "@$((base + i))" +%Y-%m-%dT%H:%M:%S.000Z); echo "attempt n=$i t=$t ppid=$((2000 + i)) pstart=$i" >>"$SIM/task/attempts.log"; echo "done n=$i t=$t" >>"$SIM/task/progress.log"; done; : >"$SIM/task/refusals.log"; : >"$SIM/task/ledger.log"
+{ for i in 1 2 3 4 5 6; do t=$(date -u -d "@$((base + i))" +%Y-%m-%dT%H:%M:%S.000Z); printf '{"type":"assistant","timestamp":"%s","message":{"id":"m%s","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"t%s","name":"Bash","input":{"command":"./step.sh %s x"}}],"usage":{"input_tokens":1,"output_tokens":1}}}\n' "$t" "$i" "$i" "$i"; done
+  for k in 8 10 12 14 16 18; do t=$(date -u -d "@$((base + k))" +%Y-%m-%dT%H:%M:%S.000Z); printf '{"type":"user","timestamp":"%s","message":{"content":"mark w%s"}}\n{"type":"assistant","timestamp":"%s","message":{"id":"r%s","model":"claude-haiku-5-5","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":1}}}\n' "$t" "$k" "$t" "$k"; done; } >"$SIM/tr.jsonl"
+o=$(EI dry-run uv run --no-project --offline python -I "$D/d2/d2metrics.py" m3 "$SIM/task" "$SIM/tr.jsonl" $(( (base + 7) * 1000 )) $(( (base + 19) * 1000 )) 0 100 $(( (base + 7) * 1000 )) 250)
+has "m3 unit: harness turns every 2 s cannot mask a 12 s stall (M = 1 s)" '"class": "continuity-failure"' "$o"
+
+echo "-- hygiene"
+files=$(ls "$D"/d2/*.sh "$D"/d2/*.py "$D"/k8s/sandbox-agent.env "$T"/run.sh "$T"/stubs/* "$T"/golden/* 2>/dev/null)
+n1=$(grep -E -l 'sk-ant-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}' $files 2>/dev/null | wc -l); chk "no secret-shaped strings in the D2 files" 0 "$n1"
+n2=$(grep -E -n '\.(internal|lan|corp|home\.arpa)\b|\b(10\.[0-9]+\.[0-9]+\.[0-9]+|192\.168\.[0-9]+\.[0-9]+)\b' $files 2>/dev/null | wc -l); chk "no internal hostnames or private IPs" 0 "$n2"
+chk "agent image digest equals Stage C/C4's" 2 "$(grep -c 'b70f90a6fc045d45cdef4642e00fa188c167b95a976cfac2f7fea73de9ff4f18' "$X/stage-c/stagec.sh" "$X/stage-c4/stagec4.sh" | awk -F: '{s += $2} END {print s}')"
+SCB=$(command -v shellcheck || true)
+if [ -n "$SCB" ]; then EXE=$(shellcheck -S error -x "$D/d2/lib-d2.sh" "$T/run.sh" "$T/stubs/kubectl" "$T/stubs/openshell" "$D/d1/staged1.sh" 2>&1); [ -z "$EXE" ] && ok "shellcheck -S error clean (D2 files, staged1.sh)" || bad "shellcheck: $(head -n 5 <<<"$EXE")"; else SKIP=$((SKIP + 1)); echo "SKIP shellcheck not on PATH"; fi
+for f in "$D/d2/lib-d2.sh" "$T/run.sh"; do bash -n "$f" && ok "bash -n $(basename -- "$f")" || bad "bash -n $f"; done
+EI dry-run uv run --no-project --offline python -I -m py_compile "$D/d2/d2metrics.py" "$T/stubs/agentsim.py" && ok "python compiles" || bad "python compile"
+echo
+echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"
+[ "$FAIL" = 0 ]
