@@ -54,8 +54,10 @@ D2 RUN is authorized.** This amendment describes the rules as implemented after 
   conservative, clock-adjusted measured window. That window is `[t_gone, t_client_attach]` on the workload clock (harness time plus the
   measured skew), shrunk at each end by the clock-uncertainty margin (half the clock round trip plus 250 ms).
 - **Stall detection.** It uses the wider interval `[t_gone − M, t_client_attach + M]` on the workload clock, with no margin shrink. The
-  activity is the step attempts plus the agent's own model entries that carry a tool call. Harness-typed turns (user entries and
-  `queued_command` deliveries) and model replies without a tool call are excluded, so a probe and its answer cannot mask a stall. The
+  activity is a **whitelist** of the agent's own task work: step attempts and completions, model entries whose Bash tool call runs
+  `step.sh`, and the tool results answering those calls. Nothing else is activity: not harness-typed turns, queue operations,
+  attachments, system or title entries, other Bash calls, or replies. Neither a probe nor any unrelated entry can therefore mask a
+  stall. The
   interval ends are boundaries, not activity. A largest gap above 3·M is a **stall**, and it **takes precedence over a two-step PASS**.
 
 Order of evaluation:
@@ -76,6 +78,9 @@ boundary is 3.5 s > 3·M. The result is a continuity failure, not PASS.
 - M5 runs only when the event's gate is PASS or `M3-NOT-DEMONSTRATED-WINDOW-LIMITED`, that is, with identity, automatic restoration and
   the lease intact. No post-restore probe is ever typed after a hard-failed event; M5 is then recorded `NOT-RUN event-gate-<result>`.
 - Any recorded gating FAIL STOPs the RUN once the gate lines are written: an event gate, an M5 gate, D-T2 progress, or D-T7a ownership.
+- A hard M3 failure (continuity or progress) at **any** event writes `<event>-M3 FAIL <class>` and STOPs. That includes D-T6, D-T4b and
+  the A′ control, whose event gates are identity-only.
+- An unmeasured M3 (including task exhaustion) gives the gate `M3-UNMEASURED`, which is neither FAIL nor PASS, and STOPs.
 - Window-limited is never PASS, but it is not a STOP, so bounded evidence collection may continue.
 - CONTROL-INCONCLUSIVE (A′) and NOT-RUN do not stop.
 - Unmeasured identity, ledger or transcript evidence keeps its STOP. M3 `unmeasured` STOPs without an M5 probe.
