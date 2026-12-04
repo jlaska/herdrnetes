@@ -14,9 +14,9 @@
 [ "${D_STAGE:-d1}" = d2 ] || { echo "lib-d2.sh: sourced without D_STAGE=d2" >&2; return 2 2>/dev/null || exit 2; }
 D2_HERE=$D_ROOT/d2
 
-# ---- fixed D2 parameters (owner decisions D-6, OD-3, OD-5). Not overridable from the environment or the site file; the D2 approval
+# ---- fixed D2 parameters (owner decisions D-6, OD-3, OD-5 as amended by OD-7: WALL_MAX 5400 -> 21600). Not overridable from the environment or the site file; the D2 approval
 # record must repeat each value exactly (d2_approval_check). A different value is a reviewed code change.
-readonly D2_BUDGET_USD=2 D2_STOP_USD=1.60 D2_CONSOLE_CAP_USD=5 D2_STEP_SLEEP=2 D2_STEPS_MAX=250 D2_WALL_MAX=5400
+readonly D2_BUDGET_USD=2 D2_STOP_USD=1.60 D2_CONSOLE_CAP_USD=5 D2_STEP_SLEEP=2 D2_STEPS_MAX=250 D2_WALL_MAX=21600
 readonly D2_PROFILE=claude-code-exp008c D2_HDR=D2-approved-by-owner D2_SCOPE='pre..t8,cleanup,report'
 WALL_MAX=$D2_WALL_MAX
 

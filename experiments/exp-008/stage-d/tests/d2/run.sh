@@ -121,7 +121,7 @@ rec() { # rec <file> [key=value overrides...]: a correct record, then overrides
   local f=$1; shift
   { echo D2-approved-by-owner; echo run=$RUNID; echo revision=$(printf 'e%.0s' {1..40}); echo context=ctx; echo kube_system_uid=uid-ks; echo site_sha256=$(printf 'f%.0s' {1..64}); echo workspace=exp008d
     echo scope=pre..t8,cleanup,report; echo img_ha=$IA; echo img_hb=$IB; echo img_hb2=$IB2; echo agent_img=ghcr.io/jlaska/herdrnetes-exec@sha256:b70f90a6fc045d45cdef4642e00fa188c167b95a976cfac2f7fea73de9ff4f18
-    echo provider=$PROV; echo profile=claude-code-exp008c; echo budget_usd=2; echo stop_usd=1.60; echo console_cap_usd=5; echo step_sleep=2; echo steps_max=250; echo wall_max_s=5400; echo h_a_approved=0; } >"$f"
+    echo provider=$PROV; echo profile=claude-code-exp008c; echo budget_usd=2; echo stop_usd=1.60; echo console_cap_usd=5; echo step_sleep=2; echo steps_max=250; echo wall_max_s=21600; echo h_a_approved=0; } >"$f"
   local kv; for kv in "$@"; do if [[ $kv == -* ]]; then sed -i "/^${kv#-}=/d" "$f"; elif [[ $kv == +* ]]; then echo "${kv#+}" >>"$f"; else sed -i "s|^${kv%%=*}=.*|$kv|" "$f"; fi; done
   chmod 600 "$f"; }
 ac() { L2 dry-run "CTX=ctx; d2_approval_check '$1' $(printf 'e%.0s' {1..40}) $(printf 'f%.0s' {1..64})" 2>&1; }
@@ -129,6 +129,7 @@ rec "$SC/a.ok"; chk "a complete, matching record is ok" ok "$(ac "$SC/a.ok")"
 for kv in budget_usd=3 stop_usd=1.80 console_cap_usd=10 step_sleep=45 steps_max=120 wall_max_s=9999 provider=exp008d-0101-0101-anthropic profile=other agent_img=ghcr.io/jlaska/herdrnetes-exec@sha256:$(printf '0%.0s' {1..64}) \
   revision=$(printf '1%.0s' {1..40}) site_sha256=$(printf '2%.0s' {1..64}) context=other kube_system_uid=x workspace=default run=0101-0101 img_hb=$IA scope=pre..cleanup h_a_approved=1; do
   rec "$SC/a.x" "$kv"; chk "record mismatch ${kv%%=*} is refused" "record:mismatch-${kv%%=*}" "$(ac "$SC/a.x")"; done
+rec "$SC/a.x" wall_max_s=5400; chk "a pre-OD-7 record (wall_max_s=5400) is refused" record:mismatch-wall_max_s "$(ac "$SC/a.x")"
 rec "$SC/a.x" -stop_usd; chk "record missing a key is refused" record:missing-stop_usd "$(ac "$SC/a.x")"
 rec "$SC/a.x" +budget_usd=2; chk "record with a duplicated key is refused" record:duplicate-budget_usd "$(ac "$SC/a.x")"
 rec "$SC/a.x" +extra=1; chk "record with an unknown key is refused" record:unknown-key-extra "$(ac "$SC/a.x")"
@@ -213,7 +214,7 @@ spsetup; o=$(L2 stub-exec 'd2m() { if [ "$1" = usage ]; then echo "{\"est_usd\":
 spsetup; o=$(L2 stub-exec 'd2m() { echo "{\"est_usd\": 0.01, \"reliable\": false, \"messages\": 9}"; }; d2_spend_check; echo RC=$?' 2>&1); has "spend: an unreliable estimate STOPs" "usage not reliable" "$o"
 spsetup; touch "$SIM/fail-transcript"; o=$(L2 stub-exec 'd2_spend_check; echo RC=$?' 2>&1); has "spend: transcript not locatable after the baseline STOPs" "transcript is not located" "$o"
 spsetup; touch "$SIM/fail-transcript"; rm -f "$Ee/obs/create-baseline-done"; o=$(L2 stub-exec 'd2_spend_check; echo RC=$?' 2>&1); has "spend: not yet locatable before the create baseline is tolerated (C4 grace)" "RC=0" "$o"
-o=$(L2 dry-run 'echo "$D2_BUDGET_USD $D2_STOP_USD $D2_CONSOLE_CAP_USD $D2_STEP_SLEEP $D2_STEPS_MAX $WALL_MAX"'); chk "fixed D-6/OD-3/OD-5 parameters" "2 1.60 5 2 250 5400" "$o"
+o=$(L2 dry-run 'echo "$D2_BUDGET_USD $D2_STOP_USD $D2_CONSOLE_CAP_USD $D2_STEP_SLEEP $D2_STEPS_MAX $WALL_MAX"'); chk "fixed D-6/OD-3/OD-7 parameters" "2 1.60 5 2 250 21600" "$o"
 o=$(EI dry-run env D2_STOP_USD=9 D_STAGE=d2 bash -c ". '$D/d1/lib.sh'; HERE='$D/d1'; . '$D/d2/lib-d2.sh'; echo \"env->\$D2_STOP_USD\"; D2_STOP_USD=9; echo \"set->\$D2_STOP_USD\"" 2>&1); has "D2_STOP_USD from the environment is ignored" "env->1.60" "$o"; has "D2_STOP_USD cannot be reassigned" "readonly variable" "$o"
 
 echo "== 10. C-14/C-15/C-21: D-T8 items, restoration, evidence"
