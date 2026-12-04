@@ -3,7 +3,8 @@
 > **Status: DESIGN DIRECTION APPROVED; OFFLINE IMPLEMENTATION AUTHORIZED; NO LIVE RUN AUTHORIZED** (owner review of `bd804d3`,
 > 2026-12-03; see [Amendment 1](#amendment-1-2026-12-03-owner-decisions-od-1od-6-and-clarifications)). Agent-generated (Opus orchestrator).
 > This document remains the design and decision record; the implementation is in a separate draft PR (#66). Amendment 2 records the
-> owner's review of #66 (M3 stall window, event-gate enforcement).
+> owner's review of #66 (M3 stall window, event-gate enforcement). [Amendment 3](#amendment-3-2026-12-04-od-7-wall-clock-allowance-5400--21600-s)
+> records owner decision OD-7 (`WALL_MAX` 5400 → 21600 s); it takes effect only when the owner merges the PR that carries it.
 > - It authorizes nothing. It does not change ADR-0001 or any requirement, and it does not mark a proposal accepted.
 > - **Not authorized and not done here:** Kubernetes mutations, credentials, provider or Console-key operations, model calls, a new
 >   RUN, an image rebuild, a live experiment, or an agent-initiated merge.
@@ -24,7 +25,7 @@ and listed here.
 | OD-2 | APPROVED: C-05 read-only `provider list` and `profile list`, names only | §7 C-05, §10 |
 | OD-3 | APPROVED: option (b), `STEP_SLEEP=2`, `MAX=250`; the original M3 requirement (two model-backed ledger steps in the measured window) is retained | §5 M3, §7 C-18, §10 |
 | OD-4 | **No** owner pause at S1b. A clean S1b permits autonomous continuation once a RUN is separately authorized | §8 (OC-4 removed), §10 |
-| OD-5 | APPROVED: `WALL_MAX=5400` | §8, §10 |
+| OD-5 | APPROVED: `WALL_MAX=5400`. **Amended by OD-7 (Amendment 3): 21600** | §8, §10 |
 | OD-6 | APPROVED: M5 is gating at D-T4a and D-T5a, evaluated after the M4 result is finalized | §5 M5, §7 C-11, §10 |
 
 **Clarification A: M3 outcomes (§5.1).** The two-step criterion is unchanged, but each M3 evaluation is reported as exactly one of:
@@ -84,6 +85,71 @@ boundary is 3.5 s > 3·M. The result is a continuity failure, not PASS.
 - Window-limited is never PASS, but it is not a STOP, so bounded evidence collection may continue.
 - CONTROL-INCONCLUSIVE (A′) and NOT-RUN do not stop.
 - Unmeasured identity, ledger or transcript evidence keeps its STOP. M3 `unmeasured` STOPs without an M5 probe.
+
+## Amendment 3 (2026-12-04): OD-7 wall-clock allowance 5400 → 21600 s
+
+**Owner decision OD-7** (communicated 2026-12-04 in the orchestration session; agent-recorded here; effective only when the owner merges
+the PR that carries it). `D2_WALL_MAX` changes from 5400 s to **21600 s (6 h)**. Intent: the RUN must not lose its execution window
+waiting at owner checkpoints. No other parameter, gate or measurement changes.
+
+**Why (OBS, RUN `1204-0645`).** `pre` started the wall clock at 16:00:21Z. The network preflight steps ran in about 50 s, but the owner
+CIDR approval at Checkpoint A arrived about 64 min later; at Checkpoint B 3942 s of 5400 s were spent and about 24 min remained for the
+Secret, `herdr`, `scan0`, the Console key and provider, `create`, `ctl` and eleven events. The RUN paused at Checkpoint B with no Herdr pod,
+sandbox, provider, key or model call, and no step ran after the old deadline (17:30:21Z).
+
+**What changes (code).** `d2/lib-d2.sh`: `D2_WALL_MAX=21600` (still `readonly`, still not settable from the environment or the site file).
+The approval record must therefore say `wall_max_s=21600`; a record with `wall_max_s=5400` is refused (`record:mismatch-wall_max_s`,
+regression test in `tests/d2/run.sh`). The live gate's "`WALL_MAX` unchanged after init" assertion now compares against 21600.
+
+**What does not change.** The D1 default (`WALL_MAX=${WALL_MAX:-5400}` in `d1/staged1.sh` and `d1/lib.sh`) and the D1 golden transcript;
+the D2 golden transcript (it contains no wall-clock value); the wall-clock origin (`t_start`, written once at the first `pre` of a RUN
+and never reset, so owner checkpoint time still counts); budget `$2`, STOP `$1.60`, Console cap `$5`; `STEP_SLEEP=2`, `MAX=250`; the
+approval schema (same 20 keys); the mutation allowlist; S0/S1a/S1b/S2; M3/M4/M5 and every STOP rule; manifests, NetworkPolicies and
+image digests.
+
+**What the longer allowance does not buy (INF).**
+- After `create` the binding limit is the **task**, not the wall clock: 250 steps at about 5–10 s per step (R-1, HYP) last roughly
+  20–40 min, and a task that finishes before an M3-gated event STOPs (R-1b). D1 took about 8 min from `create` to `t8` (RUN `1203-0956`).
+  OD-7 helps only before `create` and at owner checkpoints; it does not extend the agent's useful working time.
+- Spend is bounded by the `$1.60` STOP and the `$5` Console cap, not by time. A longer window does not raise either.
+- **Credential lifetimes must cover the new deadline.** The Authentik app password must remain valid until cleanup completes (at least
+  `t_start + 21600 s` plus margin). The host-side OpenShell CLI session (`$HX/home`) has not been shown to last 6 h; an expiry mid-run makes
+  identity reads unreadable (`changed`) and cleanup's `sandbox delete` fail (readiness review F2). The gateway JWT (3600 s) is renewed in the
+  pod, as in D1.
+
+### Continuation of RUN `1204-0645` (P, requires owner approval)
+
+INF from the harness code: continuing the paused RUN is compatible with the harness invariants, because
+- the revision is bound only by the approval record and re-checked on every live invocation (`d2_approval_gate` → `d2_src_rev`); nothing
+  in the RUN's evidence records or re-checks the revision of an earlier step;
+- `once` refuses a repeated step (`done-<step>` markers) and any step after a STOP (`STOPPED`); neither marker blocks `herdr`;
+- `herdr` applies the manifests rendered at `pre` (`$E/rendered`), and this amendment changes no file under `k8s/` or `d1/`;
+- `t_start` is read from `$E/t_start`, never rewritten.
+
+Required before the next step (`herdr`):
+1. This PR squash-merged by the owner; the checkout moved to the **new exact merge revision**, and the merged `d2_approval_gate` (source
+   gate included: clean tracked tree, no untracked harness file) returns `ok`.
+2. The owner rewrites `$HX/owner-approval-d2` for `run=1204-0645`, binding the new revision and `wall_max_s=21600`; every other value is
+   unchanged (site file sha256 included). Mode 0600, owned by the operator. The merged validator must return `ok` before any step.
+   The report records the sha256 of the **old** record (never its content) next to that of the new one, so that both authorizations
+   are traceable.
+3. `$E/t_start` unchanged (`1796400021920` ms, 16:00:21.9Z); the new deadline is **2026-12-04T22:00:21Z**.
+4. The existing evidence (`pre`, `apply`, `net dns`, `idp`, `net verify`, inventories, rendered manifests) is preserved in place.
+5. The RUN report states that `pre` … `net verify` ran at `fe5f192c67bb17fc90e8f4d93fca7837f0666540` under `WALL_MAX=5400`, and every later step
+   at the amended revision under `WALL_MAX=21600`.
+6. A diff of `fe5f192` against the merge revision touches only the files of this PR: no manifest, image, policy, allowlist or measurement
+   change.
+7. No completed step is repeated; the next step is `herdr` (after the owner's gateway Secret, Checkpoint B).
+8. **Verified, not asserted**, immediately before `herdr`: no `$E/STOPPED`; every `done-<step>` timestamp is at or before the old
+   deadline 17:30:21Z (OBS 2026-12-04: `pre` 16:00:21.960Z, `apply` 16:00:37.923Z, `net dns` 16:00:45.526Z, `idp` 17:05:44.297Z,
+   `net verify` 17:05:49.932Z; no `STOPPED`).
+9. Credential lifetimes reach the new deadline plus cleanup margin: the Authentik app password (and the `exp008d` membership) past
+   22:00:21Z, and the host-side OpenShell CLI session freshly refreshed. The gateway Secret is created only after items 1–8 hold.
+10. The evidence holds no revision (`refs.txt` records images, counter and mode only), so the mixed-revision provenance exists only in
+    the report and in the two record hashes. The owner adds a plain note file in `$E` stating that the RUN paused at Checkpoint B and
+    was continued under OD-7.
+
+If any item cannot be met, the RUN is closed with `cleanup`/`report` and a fresh RUN is prepared; no gate is bypassed.
 
 ## 0. Summary
 
@@ -366,7 +432,7 @@ Principles:
 - task exhausted before an M3-gated event;
 - a real-key shape in the local evidence tree (C-21).
 
-`WALL_MAX` stays 5400 s (OD-5).
+`WALL_MAX` is 21600 s (OD-7, Amendment 3; it replaced OD-5's 5400 s).
 
 ## 9. Risks
 
@@ -389,7 +455,7 @@ Principles:
 | OD-2 | Read-only `provider list`/`profile list` in the harness (C-05) | **DECIDED: approved, names only** |
 | OD-3 | **DECIDED: option (b), `STEP_SLEEP=2`, `MAX=250`, original M3 retained; outcomes per §5.1.** Original options: Task cadence for M3: (a) keep the accepted cadence and accept that M3 almost certainly fails at D-T4a and D-T5a; (b) **a D2 task variant (C-18) with `STEP_SLEEP=2` and `MAX=250`**, recorded per attempt as in C4, M3 unchanged; (c) relax M3 to ≥ 1 step in the window plus an unbroken chain across it | **(b), with (c) recorded alongside as a non-gating field.** (b) keeps the parent §6.1 criterion literal, but whether it fits is untested (R-1): the gate may still fail at about 5–10 s per step, and that would be reported as a FAIL with the measured step interval. (c) as a gate would weaken an accepted criterion and needs an explicit owner amendment |
 | OD-4 | An owner pause after S1b | **DECIDED: no pause**; a clean S1b continues autonomously within a separately authorized RUN |
-| OD-5 | `WALL_MAX` 5400 s | **DECIDED: approved** |
+| OD-5 | `WALL_MAX` 5400 s | **DECIDED: approved; amended by OD-7 to 21600 s** (Amendment 3) |
 | OD-6 | M5 gating at D-T4a and D-T5a | **DECIDED: approved**, evaluated after M4 is finalized |
 
 **Readiness recommendation (updated by Amendment 1):** design approved; **NOT READY TO EXECUTE D2.** The remaining path is:

@@ -31,7 +31,7 @@ network.
   another run's provider, a changed argv, a second create, and a create before S0 is clean are all refused (rc 97, logged). The only
   provider and profile calls are the two read-only listings.
 - **Approval.** The D2 record must repeat every binding: run, revision, context, pin, site sha256, workspace, scope, the three Herdr
-  digests, the agent digest, provider, profile, $2 / $1.60 / $5, `STEP_SLEEP=2`, `MAX=250`, `WALL_MAX=5400` and `h_a_approved`. A single
+  digests, the agent digest, provider, profile, $2 / $1.60 / $5, `STEP_SLEEP=2`, `MAX=250`, `WALL_MAX=5400` (since amended to 21600 by OD-7, proposal Amendment 3) and `h_a_approved`. A single
   mismatch, a missing, duplicate or unknown key, a D1 header or a writable file is refused. Live D2 never accepts `owner-approval-d1`, and
   live D1 never accepts a D2 record. A `WALL_MAX` changed after init (for example by the site file) is refused.
 - **Scan gates.** S0, S1a, S1b and S2 STOP on a hit and on incomplete or empty output, with tagged markers and metadata only. `create`
@@ -72,7 +72,7 @@ handling hold. Its findings and their dispositions:
 | 2 | ERROR lines in the listings passed as "removed" | CONFIRMED | **Fixed.** They give UNVERIFIABLE, and `create` STOPs on a failed listing |
 | 3 | D-T8 (ii) failure did not STOP; unreadable environ ignored | CONFIRMED | **Fixed.** New `t8-ii-failed` STOP; at least one readable environ is required; the unreadable count is recorded |
 | 4 | Evidence scan failed open | CONFIRMED | **Fixed.** INCOMPLETE on a missing directory or grep error. Binary files are still skipped (`-I`, documented) |
-| 5 | `WALL_MAX` not bound | CONFIRMED | **Fixed.** The live gate asserts `WALL_MAX = 5400` after the site file is read |
+| 5 | `WALL_MAX` not bound | CONFIRMED | **Fixed.** The live gate asserts `WALL_MAX = 5400` after the site file is read (21600 since OD-7) |
 | 6a | `progressed` was checked before `frozen` | CONFIRMED | **Fixed.** Frozen is checked first |
 | 6b | Harness turns could mask a stall | CONFIRMED | **Fixed.** The activity set excludes typed turns and tool-less replies |
 | 6c | `unmeasured` (not exhausted) did not STOP | CONFIRMED | **Fixed.** New `m3-unmeasured` STOP, and no M5 probe |
