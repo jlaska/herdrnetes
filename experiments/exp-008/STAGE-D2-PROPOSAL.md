@@ -2,7 +2,8 @@
 
 > **Status: DESIGN DIRECTION APPROVED; OFFLINE IMPLEMENTATION AUTHORIZED; NO LIVE RUN AUTHORIZED** (owner review of `bd804d3`,
 > 2026-12-03; see [Amendment 1](#amendment-1-2026-12-03-owner-decisions-od-1od-6-and-clarifications)). Agent-generated (Opus orchestrator).
-> This document remains the design and decision record; the implementation is in a separate draft PR.
+> This document remains the design and decision record; the implementation is in a separate draft PR (#66). Amendment 2 records the
+> owner's review of #66 (M3 stall window, event-gate enforcement).
 > - It authorizes nothing. It does not change ADR-0001 or any requirement, and it does not mark a proposal accepted.
 > - **Not authorized and not done here:** Kubernetes mutations, credentials, provider or Console-key operations, model calls, a new
 >   RUN, an image rebuild, a live experiment, or an agent-initiated merge.
@@ -42,6 +43,42 @@ claim comprehensive credential isolation from a clean v2 scan alone.
 control's attribution inconclusive (accepted protocol limitation, PR #62). In D2 the A′ control keeps its existing bounded behaviour:
 one attempt, no repetition to isolate it. Any transcript pollution it causes is recorded, and harness-generated user turns are never
 counted as model-driven task progress.
+
+## Amendment 2 (2026-12-03): owner review of implementation PR #66
+
+The owner conditionally approved the implementation direction of #66 (head `7112feca`) and required two offline corrections. **No live
+D2 RUN is authorized.** This amendment describes the rules as implemented after those corrections.
+
+**1. M3 stall window.** Two mechanisms run independently:
+- **Step counting (unchanged threshold: two model-backed steps).** It uses the accepted Stage C rule (`stage-c/metrics.py window`) on the
+  conservative, clock-adjusted measured window. That window is `[t_gone, t_client_attach]` on the workload clock (harness time plus the
+  measured skew), shrunk at each end by the clock-uncertainty margin (half the clock round trip plus 250 ms).
+- **Stall detection.** It uses the wider interval `[t_gone − M, t_client_attach + M]` on the workload clock, with no margin shrink. The
+  activity is the step attempts plus the agent's own model entries that carry a tool call. Harness-typed turns (user entries and
+  `queued_command` deliveries) and model replies without a tool call are excluded, so a probe and its answer cannot mask a stall. The
+  interval ends are boundaries, not activity. A largest gap above 3·M is a **stall**, and it **takes precedence over a two-step PASS**.
+
+Order of evaluation:
+1. unmeasured (transcript or task logs missing, task exhausted, `M` not computable);
+2. continuity failure (broken ledger chain, then a stall);
+3. PASS (two counted steps);
+4. progress failure (batched step calls);
+5. window-limited (an effective window, i.e. the window minus both margins, shorter than 3·M);
+6. otherwise progress failure.
+
+`M` is the median interval between consecutive first step attempts over the last 10 steps before the trigger. The server-unavailable
+interval stays separate and does not gate.
+
+Regression test: two steps fall inside the conservative window, and the narrow interval shows no stall, but the gap to the widened
+boundary is 3.5 s > 3·M. The result is a continuity failure, not PASS.
+
+**2. Event-gate enforcement (D2 only; D1 unchanged).**
+- M5 runs only when the event's gate is PASS or `M3-NOT-DEMONSTRATED-WINDOW-LIMITED`, that is, with identity, automatic restoration and
+  the lease intact. No post-restore probe is ever typed after a hard-failed event; M5 is then recorded `NOT-RUN event-gate-<result>`.
+- Any recorded gating FAIL STOPs the RUN once the gate lines are written: an event gate, an M5 gate, D-T2 progress, or D-T7a ownership.
+- Window-limited is never PASS, but it is not a STOP, so bounded evidence collection may continue.
+- CONTROL-INCONCLUSIVE (A′) and NOT-RUN do not stop.
+- Unmeasured identity, ledger or transcript evidence keeps its STOP. M3 `unmeasured` STOPs without an M5 probe.
 
 ## 0. Summary
 
@@ -201,10 +238,10 @@ event's trigger.
 
 | Class | Condition | Meaning |
 |---|---|---|
-| **Continuity failure** | M1 or M2 changed, or the ledger chain does not verify, or the agent **stalled**: the largest gap between consecutive model-backed steps over `[t_gone − M, t_client_attach + M]` exceeds 3·M (the Stage C "frozen" rule) | Lost or progress failure. Gating FAIL |
+| **Continuity failure** | M1 or M2 changed, or the ledger chain does not verify, or the agent **stalled**: the largest gap between consecutive agent activity points (step attempts and tool-call model entries; never harness turns) over `[t_gone − M, t_client_attach + M]`, interval ends included as boundaries, exceeds 3·M. A stall outranks a two-step count (Amendment 2) | Lost or progress failure. Gating FAIL; the RUN stops |
 | **M3 not demonstrated (window-limited)** | No continuity failure, fewer than 2 model-backed steps inside the window, and the window is shorter than 3·M (at cadence M, a window of 3·M is the shortest that guarantees two whole step requests) | The task kept working at its normal cadence, but the replacement was too fast to fit two steps. **Not** an architectural failure, and **not** a PASS |
-| **M3 PASS** | No continuity failure and ≥ 2 model-backed steps strictly inside the window | Gating pass |
-| (progress failure) | No stall and no identity change, fewer than 2 steps, but the window was ≥ 3·M | Insufficient progress despite an adequate window. Gating FAIL |
+| **M3 PASS** | No continuity failure and ≥ 2 model-backed steps strictly inside the conservative, clock-adjusted window (`metrics.py window`; Amendment 2) | Gating pass |
+| (progress failure) | No stall and no identity change, and either batched step calls or fewer than 2 steps in an effective window ≥ 3·M | Insufficient progress despite an adequate window. Gating FAIL; the RUN stops |
 | *unmeasured* | Transcript or ledger unreadable, task exhausted, `M` not computable (fewer than 3 prior steps) | STOP |
 
 **Intervals recorded separately (both events and both D2 windows):**
