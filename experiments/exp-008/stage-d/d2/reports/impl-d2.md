@@ -91,7 +91,13 @@ helpers. A load-order guard refuses to source it too early.
 1. **M3 stall window (finding 6d): resolved by owner decision (review of #66).** Stall detection now runs independently on the wider
    interval `[t_gone − M, t_client_attach + M]`, on agent activity only, and a stall outranks a two-step PASS. Step counting keeps the
    conservative, clock-adjusted window. A regression test covers two counted steps with a stall that only the widened boundary reveals.
-   Proposal Amendment 2 (PR #65) describes the rule.
+   Proposal Amendment 2 (PR #65) describes the rule. The Sonnet re-review reproduced a false PASS: queue-operation entries masked a
+   stall. Activity is now a whitelist (step attempts and completions, `step.sh` tool calls, and their results), with tests for masking
+   entries, a lo-side stall, a +5 s skew, and a window shorter than M.
+1b. **Hard M3 failure at identity-only events.** D-T6, D-T4b and A′ gate on identity, but a continuity or progress failure there now
+   writes `<event>-M3 FAIL` and STOPs. D-T6, D-T4b and D-T5b are tested in stub-exec. A′ uses the same `finish_event` path and has no
+   separate stub test, because the simulator cannot stall only at A′-T4a. Task exhaustion and other unmeasured results give
+   `M3-UNMEASURED` (never FAIL) and STOP.
 1a. **Event-gate enforcement (owner review of #66).** Any recorded gating FAIL STOPs the RUN once the gate lines are written. M5 is
    never typed after a hard-failed event. Window-limited is NOT PASS but may continue. Stub-exec tests check the exit codes and the
    absence of extra probe sends.

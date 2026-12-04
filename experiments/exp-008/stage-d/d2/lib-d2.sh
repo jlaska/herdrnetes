@@ -402,7 +402,9 @@ d2_progress() {
   else echo "server_unavailable_ms=unmeasured t_server_gone=${D2_T_SERVER_GONE:-none}" >>"$E/obs/$ev-times.txt"; fi
   cls=$(jqv .class "$f")
   case $cls in
-  pass) EV_TICKS=ok ;; window-limited) EV_TICKS=window-limited ;; progress-failure) EV_TICKS=no ;; continuity-failure) EV_TICKS=continuity-failure ;;
+  pass) EV_TICKS=ok ;; window-limited) EV_TICKS=window-limited ;;
+  progress-failure | continuity-failure)   # a hard M3 failure at ANY event (incl. D-T6, D-T4b, A') is a gating FAIL line: the RUN stops after the event's gates
+    EV_TICKS=$([ "$cls" = progress-failure ] && echo no || echo continuity-failure); echo "$ev-M3 FAIL $cls" >>"$E/obs/gates.txt" ;;
   *) EV_TICKS=unmeasured; if [ "$(jqv .reason "$f")" = task-exhausted ]; then echo "$ev" >"$E/obs/task-exhausted"; else echo "$ev $(jqv '.reason // "unknown"' "$f")" >"$E/obs/m3-unmeasured"; fi ;;
   esac
   echo "m3_class=$cls reason=$(jqv '.reason // "none"' "$f") steps_in_window=$(jq -c '.counted_steps // []' "$f" 2>/dev/null) M_s=$(jqv '.M_s // "none"' "$f") window_ms=$(jqv .window_ms "$f") effective_window_ms=$(jqv .effective_window_ms "$f")" >"$E/obs/$ev-window-ticks.txt"
@@ -415,10 +417,12 @@ gate() {
   D-T4a | D-T5a)
     [ "$id" = same ] && [ "$ra" = auto ] || base=0
     [ "$ev" != D-T4a ] || [ "$le" = acquired ] || base=0
-    if [ "$base" = 1 ] && [ "$tk" = ok ]; then echo PASS; elif [ "$base" = 1 ] && [ "$tk" = window-limited ]; then echo M3-NOT-DEMONSTRATED-WINDOW-LIMITED; else echo FAIL; fi ;;
+    if [ "$base" = 1 ] && [ "$tk" = ok ]; then echo PASS; elif [ "$base" = 1 ] && [ "$tk" = window-limited ]; then echo M3-NOT-DEMONSTRATED-WINDOW-LIMITED
+    elif [ "$base" = 1 ] && [ "$tk" = unmeasured ]; then echo M3-UNMEASURED; else echo FAIL; fi ;;   # unmeasured: never FAIL, never PASS; it STOPs via its marker
   D-T5b)
-    if [ "$id" = same ] && [ "$tk" = ok ]; then echo PASS; elif [ "$id" = same ] && [ "$tk" = window-limited ]; then echo M3-NOT-DEMONSTRATED-WINDOW-LIMITED; else echo FAIL; fi ;;
-  D-T6 | D-T4b) [ "$id" = same ] && echo PASS || echo FAIL ;;   # identity (process + conversation) only; M3, reattach, schema recorded
+    if [ "$id" = same ] && [ "$tk" = ok ]; then echo PASS; elif [ "$id" = same ] && [ "$tk" = window-limited ]; then echo M3-NOT-DEMONSTRATED-WINDOW-LIMITED
+    elif [ "$id" = same ] && [ "$tk" = unmeasured ]; then echo M3-UNMEASURED; else echo FAIL; fi ;;
+  D-T6 | D-T4b) [ "$id" = same ] && echo PASS || echo FAIL ;;   # identity (process + conversation); reattach, schema recorded. A hard M3 failure here is its own <ev>-M3 FAIL line (STOP)
   *) d1_gate "$@" ;;
   esac
 }
