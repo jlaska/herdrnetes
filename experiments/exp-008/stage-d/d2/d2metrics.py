@@ -129,16 +129,29 @@ def cadence_m(task: dict, before_wl_ms: int, k: int = 10) -> float | None:
     return statistics.median(iv) if len(iv) >= 3 else None
 
 
-def agent_work(tr: list[dict]) -> list[dict]:
+STEP_CALL_MATCH_MS = 10_000  # an accepted step.sh call must be followed by an attempt of the same step within this many ms
+
+
+def agent_work(tr: list[dict], task: dict | None = None) -> list[dict]:
     """WHITELIST of the agent's own task work (owner review of #66, Sonnet A.1): model entries whose Bash tool_use runs step.sh, and the
     tool_result entries answering those calls. Everything else (harness-typed turns, queue operations, attachments, system/title
-    entries, replies without a tool call, any other Bash call) is not activity, so it can neither mask a stall nor be counted."""
+    entries, replies without a tool call, any other Bash call) is not activity, so it can neither mask a stall nor be counted.
+    A call counts only when it is a real step invocation (metrics.STEP_RE: `step.sh <n> <token>`, not merely the string `step.sh`) AND the
+    task log shows an attempt of that step n starting 0..STEP_CALL_MATCH_MS after the entry (Sonnet re-review: `cat step.sh`, a later
+    `grep step.sh 12`, or a call that never ran cannot pass)."""
+    att: dict[int, list[int]] = {}
+    for a in (task or {}).get("attempts", []):
+        if a["n"] is not None:
+            att.setdefault(a["n"], []).append(a["t"])
     ids, out = set(), []
     for e in tr:
-        if e.get("type") != "assistant":
+        if e.get("type") != "assistant" or not e.get("_t"):
             continue
         for b in m0.blocks(e):
-            if b.get("type") == "tool_use" and b.get("name") == "Bash" and "step.sh" in str((b.get("input") or {}).get("command", "")):
+            if b.get("type") != "tool_use" or b.get("name") != "Bash":
+                continue
+            steps = [int(n) for n, _ in m0.STEP_RE.findall(str((b.get("input") or {}).get("command", "")))]
+            if steps and all(any(0 <= t - e["_t"] <= STEP_CALL_MATCH_MS for t in att.get(n, [])) for n in steps):
                 ids.add(b.get("id"))
     for e in tr:
         if e.get("type") == "assistant" and any(b.get("type") == "tool_use" and b.get("id") in ids for b in m0.blocks(e)):
@@ -181,7 +194,7 @@ def m3(taskdir: str, trpath: str, t_open: int, t_close: int, skew: int, margin: 
         return base | {"class": "unmeasured", "reason": "cadence-not-computable"}
     if not chain["chain_ok"]:
         return base | {"class": "continuity-failure", "reason": "ledger-chain-broken", "M_s": m_s}
-    work_tr = agent_work(tr)
+    work_tr = agent_work(tr, task)
     # step COUNTING: the Stage C rule on the conservative, clock-adjusted measured window (unchanged; >= 2 model-backed steps)
     w = m0.window(task, work_tr, t_open, t_close, m_s, skew, margin)
     st = stall_wide(task, work_tr, t_open, t_close, m_s, skew)
