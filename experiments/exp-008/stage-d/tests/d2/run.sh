@@ -26,7 +26,7 @@ EI() { local mode=$1; shift
   env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" \
     HX_D1="$HXD" D1_WORKSPACE=exp008d SIM="$SIM" SIM_RUN=$RUNID SIM_SBX=$SBXN D1_TESTING=1 KUBECTL_BIN="$T/stubs/kubectl" OPENSHELL_BIN="$T/stubs/openshell" \
     CRED_SECRET=cred PIN_KUBE_SYSTEM_UID=uid-ks IMG_HA="$IA" IMG_HB="$IB" IMG_HB2="$IB2" H_A_APPROVED="${H_A_APPROVED:-}" \
-    READY_TIMEOUT=2 POLL_S=0.1 NAP_FACTOR=0.02 D2_TRANSCRIPT_POLLS=5 D1_MODE="$mode" "$@"; }
+    READY_TIMEOUT=2 POLL_S=0.1 NAP_FACTOR=0.02 D2_TRANSCRIPT_POLLS=5 D2_M5_POLLS="${D2_M5_POLLS:-30}" D1_MODE="$mode" "$@"; }
 S() { local mode=$1; shift; EI "$mode" "$D/d1/staged1.sh" "--$mode" --stage d2 "$@"; }
 runstep() { S stub-exec $RUNID "$@" >"$SC/step.out" 2>&1 </dev/null; echo $?; }
 # L2 <mode> <script>: source lib.sh + the D2 overlay and initialise a run (function-level tests)
@@ -179,7 +179,7 @@ tg=$(sed -n 's/.*t_trigger=\([0-9]*\).*/\1/p' "$Ee/obs/D-T4a-times.txt"); m5s=$(
 [ -n "$m5s" ] && ok "  the M5 probe is the first harness send after the trigger" || bad "  no M5 probe send found"
 chk "  zero harness sends between the D-T4a trigger and the M5 probe (M4 zero-send window intact)" 0 "$pre"
 has "  the restored pane is Fully restored" "Fully restored" "$(grep '^D-T4a' "$Ee/events.tsv")"
-IV=2.0 evsetup2; r=$(runstep t4a); chk "D-T4a with a 2 s cadence and a ~1.5 s window: completes" 0 "$r"
+IV=2.0 evsetup2; r=$(D2_M5_POLLS=150 runstep t4a); chk "D-T4a with a 2 s cadence and a ~1.5 s window: completes (window-limited is not a STOP)" 0 "$r"
 has "  M3 window-limited (not a PASS, not a continuity failure)" "m3_class=window-limited" "$(cat "$Ee/obs/D-T4a-window-ticks.txt")"; has "  gate says M3 not demonstrated (window-limited)" "D-T4a M3-NOT-DEMONSTRATED-WINDOW-LIMITED" "$(cat "$Ee/obs/gates.txt")"
 hasnt "  ...never PASS" "D-T4a PASS" "$(cat "$Ee/obs/gates.txt")"; has "  ...identity unchanged (Fully restored)" "Fully restored" "$(grep '^D-T4a' "$Ee/events.tsv")"
 evsetup2; echo 4 >"$SIM/rollout-sleep"; touch "$SIM/stall"; r=$(runstep t4a); has "a stalled agent across an adequate window is a continuity failure" "m3_class=continuity-failure" "$(cat "$Ee/obs/D-T4a-window-ticks.txt")"; has "  gate FAIL" "D-T4a FAIL" "$(cat "$Ee/obs/gates.txt")"
@@ -249,6 +249,35 @@ newsim; mkdir -p "$SIM/task"; base=$(( $(date +%s) - 100 )); for i in 1 2 3 4 5 
   for k in 8 10 12 14 16 18; do t=$(date -u -d "@$((base + k))" +%Y-%m-%dT%H:%M:%S.000Z); printf '{"type":"user","timestamp":"%s","message":{"content":"mark w%s"}}\n{"type":"assistant","timestamp":"%s","message":{"id":"r%s","model":"claude-haiku-5-5","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":1}}}\n' "$t" "$k" "$t" "$k"; done; } >"$SIM/tr.jsonl"
 o=$(EI dry-run uv run --no-project --offline python -I "$D/d2/d2metrics.py" m3 "$SIM/task" "$SIM/tr.jsonl" $(( (base + 7) * 1000 )) $(( (base + 19) * 1000 )) 0 100 $(( (base + 7) * 1000 )) 250)
 has "m3 unit: harness turns every 2 s cannot mask a 12 s stall (M = 1 s)" '"class": "continuity-failure"' "$o"
+
+echo "== 12. event-gate enforcement (owner review of #66): exit codes and probe sends, not only gates.txt"
+probes_after() { awk -v t="$(sed -n 's/.*t_trigger=\([0-9]*\).*/\1/p' "$Ee/obs/$1-times.txt")" '$1 >= t && $3 == "text" && /PROBE-/' "$Ee/sends.log" 2>/dev/null | wc -l; }
+evsetup2; echo 4 >"$SIM/rollout-sleep"; touch "$SIM/stall"; r=$(runstep t4a); chk "M3 continuity failure at D-T4a: the step STOPs (exit 3)" 3 "$r"
+has "  gate FAIL written before the STOP" "D-T4a FAIL" "$(cat "$Ee/obs/gates.txt")"; has "  M5 recorded NOT-RUN (event gate FAIL)" "D-T4a-M5 NOT-RUN event-gate-FAIL" "$(cat "$Ee/obs/gates.txt")"
+chk "  no post-restore probe typed after the hard-failed event" 0 "$(probes_after D-T4a)"; has "  the STOP names the gating FAIL" "gating FAIL recorded (D-T4a FAIL)" "$(cat "$SC/step.out")"
+r=$(runstep t5a); chk "  the next lifecycle event cannot run (exit 4: previous step stopped)" 4 "$r"
+evsetup2; touch "$SIM/batch"; r=$(runstep t4a); chk "M3 hard progress failure (batched step calls) at D-T4a: STOP (exit 3)" 3 "$r"
+has "  class progress-failure" "m3_class=progress-failure" "$(cat "$Ee/obs/D-T4a-window-ticks.txt")"; chk "  no post-restore probe typed" 0 "$(probes_after D-T4a)"; has "  M5 NOT-RUN" "D-T4a-M5 NOT-RUN" "$(cat "$Ee/obs/gates.txt")"
+evsetup2; touch "$SIM/no-reply"; r=$(runstep t4a); chk "M5 FAIL (no reply) at D-T4a: the step STOPs (exit 3)" 3 "$r"
+has "  the D-T4a gate (PASS) and the M5 FAIL are both written" "D-T4a PASS" "$(cat "$Ee/obs/gates.txt")"; has "..." "D-T4a-M5 FAIL" "$(cat "$Ee/obs/gates.txt")"
+chk "  exactly one probe (the M5 probe) after the trigger" 1 "$(probes_after D-T4a)"; r=$(runstep t5a); chk "  the next lifecycle event cannot run after an M5 FAIL (exit 4)" 4 "$r"
+evsetup2; touch "$SIM/bad-reply"; r=$(runstep t5a); chk "M5 FAIL (invalid reply) at D-T5a: STOP (exit 3)" 3 "$r"; has "  ...written" "D-T5a-M5 FAIL" "$(cat "$Ee/obs/gates.txt")"
+IV=2.0 evsetup2; r=$(D2_M5_POLLS=150 runstep t4a); chk "M3 window-limited at D-T4a: not a STOP (exit 0)" 0 "$r"; has "  ...and never PASS" "D-T4a M3-NOT-DEMONSTRATED-WINDOW-LIMITED" "$(cat "$Ee/obs/gates.txt")"; hasnt "  ...no PASS line" "D-T4a PASS" "$(cat "$Ee/obs/gates.txt")"
+chk "  bounded evidence collection: one M5 probe (identity, restoration and lease intact)" 1 "$(probes_after D-T4a)"; r=$(D2_M5_POLLS=150 runstep t5a); [ "$r" != 4 ] && ok "  the next event may run after window-limited (exit $r)" || bad "  window-limited blocked the next event"
+evsetup2; touch "$SIM/stall"; r=$(runstep t2); chk "D-T2 hard progress failure (stall, in-flight step never completes): STOP (exit 3)" 3 "$r"; has "  D-T2 FAIL written" "D-T2 FAIL" "$(cat "$Ee/obs/gates.txt")"
+evsetup2; touch "$SIM/fail-transcript"; r=$(runstep t4a); chk "transcript unreadable at D-T4a: STOP (identity/transcript evidence unmeasured)" 3 "$r"; chk "  no probe typed" 0 "$(probes_after D-T4a)"
+# M3 wide-window regression: two steps satisfy the conservative count, but a stall across the widened boundary prevents PASS
+newsim; mkdir -p "$SIM/w"; b=$(( $(date +%s) - 200 ))
+iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S.%3NZ; }
+for i in $(seq 1 12); do t=$((b + i)); echo "attempt n=$i t=$(iso $t) ppid=$((5000 + i)) pstart=$i" >>"$SIM/w/attempts.log"; echo "done n=$i t=$(iso $t)" >>"$SIM/w/progress.log"; done; : >"$SIM/w/refusals.log"; : >"$SIM/w/ledger.log"
+for i in $(seq 1 12); do t=$((b + i)); printf '{"type":"assistant","timestamp":"%s","message":{"id":"m%s","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"t%s","name":"Bash","input":{"command":"./step.sh %s x"}}],"usage":{"input_tokens":1,"output_tokens":1}}}\n' "$(date -u -d "@$t" +%Y-%m-%dT%H:%M:%S.000Z)" "$i" "$i" "$i"; done >"$SIM/w/tr.jsonl"
+# trigger at b+10.5 s; window [b+10.5, b+14.5] (M = 1 s): steps 11, 12 counted; narrow gap 12 -> 14.4 = 2.4 s (< 3M); wide gap 12 -> 15.5 = 3.5 s (> 3M)
+o=$(EI dry-run uv run --no-project --offline python -I "$D/d2/d2metrics.py" m3 "$SIM/w" "$SIM/w/tr.jsonl" $(( b * 1000 + 10500 )) $(( b * 1000 + 14500 )) 0 100 $(( b * 1000 + 10500 )) 250)
+has "M3 wide window: two steps are counted in the conservative window" '"counted_steps": [11, 12]' "$o"
+has "  ...the narrow (margin-shrunk) window alone would not see a stall" '"narrow_frozen": false' "$o"
+has "  ...but the stall across [t_gone - M, t_attach + M] prevents PASS" '"class": "continuity-failure"' "$o"; has "  ...stall interval reported" '"stall": true' "$o"
+o=$(EI dry-run uv run --no-project --offline python -I "$D/d2/d2metrics.py" m3 "$SIM/w" "$SIM/w/tr.jsonl" $(( b * 1000 + 10500 )) $(( b * 1000 + 12800 )) 0 100 $(( b * 1000 + 10500 )) 250)
+has "  control: the same steps with the window ending before the gap is a PASS" '"class": "pass"' "$o"
 
 echo "-- hygiene"
 files=$(ls "$D"/d2/*.sh "$D"/d2/*.py "$D"/k8s/sandbox-agent.env "$T"/run.sh "$T"/stubs/* "$T"/golden/* 2>/dev/null)

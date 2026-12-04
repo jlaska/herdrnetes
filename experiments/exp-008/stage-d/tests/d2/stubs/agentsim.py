@@ -10,6 +10,7 @@ Typed input (deliver) becomes a user turn; a probe gets a strict one-line reply.
   sid-override  the identity record reports another session id (conversation identity change)
   tr-count      transcript_count reported (default 1)     head-change the transcript's first line changes
   api-error     one API-error assistant entry is appended (D-T8 iii)
+  batch         each step tool_use runs two step.sh calls in one command (batched: a hard M3 progress failure)
 usage: agentsim.py <SIM> ident|transcript|task|tasklogs|ledger|deliver <pane> <text>
 """
 
@@ -87,7 +88,7 @@ def advance() -> dict:
         while t <= now and s["n"] < mx:
             n = s["n"] + 1
             s["m"] += 1
-            app(TR, model_entry(t - 0.02, f"msg_{s['m']:06d}", [{"type": "tool_use", "id": f"tu_{n}", "name": "Bash", "input": {"command": f"./step.sh {n} tok{n}"}}]))
+            app(TR, model_entry(t - 0.02, f"msg_{s['m']:06d}", [{"type": "tool_use", "id": f"tu_{n}", "name": "Bash", "input": {"command": (f"./step.sh {n} tok{n}; ./step.sh {n} tok{n}" if knob("batch") is not None else f"./step.sh {n} tok{n}")}}]))
             app(os.path.join(A, "attempts.log"), f"attempt n={n} t={iso(t)} pid={1000 + n} ppid={2000 + n} pstart={3000 + n} sleep=2")
             s["n"], s["last"] = n, t
             s["ts"].append(t)

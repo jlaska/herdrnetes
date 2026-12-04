@@ -359,7 +359,7 @@ finish_event() { # finish_event <gate-name> <event-label>
   local g
   record_event "$2" "$EV_IDENT" "$EV_REATTACH" "$EV_SCHEMA" "lease=$EV_LEASE ticks_in_window=$EV_TICKS"
   g=$(gate "$1" "$EV_IDENT" "$EV_REATTACH" "$EV_LEASE" "$EV_TICKS"); echo "$1 $g" >>"$E/obs/gates.txt"; log "GATE $1 $g"
-  if d2 && [ "$EV_IDENT" = same ]; then d2_after_gate "$1"; fi   # M5 only after the M4 gate line is written (OD-6)
+  if d2 && [ "$EV_IDENT" = same ]; then d2_after_gate "$1" "$g"; fi   # M5 only after the M4 gate line is written (OD-6), never after a hard FAIL
   stop_rules
 }
 need_pane() { P1=$(cat "$(panefile p1)" 2>/dev/null); nz "$P1" || fail "no p1 pane recorded (run t1 first)"; }

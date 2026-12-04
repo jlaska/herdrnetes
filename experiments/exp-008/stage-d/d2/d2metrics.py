@@ -12,7 +12,9 @@ usage:
         followed by `<last> t COUNT n=<number of transcript lines>`. n is the 1-based transcript line, so a later
         delivery always has a larger n (the D1 min_n binding then applies unchanged). Tool results never count.
   python3 -I d2metrics.py m3        <taskdir> <transcript> <t_open_ms> <t_close_ms> <skew_ms> <margin_ms> <t_trigger_ms> <steps_max>
-        M3 outcome class (proposal Amendment 1, section 5.1) using the Stage C window rule (metrics.window).
+        M3 outcome class (proposal Amendments 1 and 2, section 5.1): step COUNTING uses the Stage C window rule (metrics.window) on the
+        conservative clock-adjusted window; STALL detection runs independently on [t_gone - M, t_client_attach + M] (stall_wide) and
+        outranks any step count.
   python3 -I d2metrics.py usage     <transcript>               -> metrics.usage (spend estimate)
   python3 -I d2metrics.py activity  <transcript>               -> real-model / API-error / synthetic entry counts (metrics4)
   python3 -I d2metrics.py probe4    <transcript> <token> <codeword-file> <expected-last-csv>   -> metrics4.probe4
@@ -127,6 +129,19 @@ def cadence_m(task: dict, before_wl_ms: int, k: int = 10) -> float | None:
     return statistics.median(iv) if len(iv) >= 3 else None
 
 
+def stall_wide(task: dict, work_tr: list[dict], t_open: int, t_close: int, m_s: float, skew: int) -> dict:
+    """Stall detection on the proposal's wider interval [t_gone - M, t_client_attach + M] (Amendment 1 section 5.1), on the workload
+    clock (harness time + skew; no margin shrink). Activity = step attempts plus the agent's own model entries that carry a tool call
+    (work_tr already excludes harness-typed turns and tool-less replies). The interval ends are boundaries, not activity: the largest
+    gap between consecutive points of [lo, activity inside, hi] above 3*M is a stall."""
+    lo = t_open + skew - int(m_s * 1000)
+    hi = t_close + skew + int(m_s * 1000)
+    acts = sorted([a["t"] for a in task["attempts"]] + [e["_t"] for e in work_tr if e.get("_t")])
+    pts = [lo] + [t for t in acts if lo < t < hi] + [hi]
+    gap = max((b - a for a, b in zip(pts, pts[1:])), default=0) / 1000
+    return {"stall_interval_ms": [lo - skew, hi - skew], "stall_max_gap_s": round(gap, 3), "stall": gap > 3 * m_s}
+
+
 def m3(taskdir: str, trpath: str, t_open: int, t_close: int, skew: int, margin: int, t_trigger: int, steps_max: int) -> dict:
     task = m0.load_task(taskdir)
     try:
@@ -151,10 +166,12 @@ def m3(taskdir: str, trpath: str, t_open: int, t_close: int, skew: int, margin: 
     # activity for the stall rule = the agent's own work only: harness-typed turns and model replies without a tool call are removed,
     # so a probe and its answer can never mask a stall (step counting already requires a step.sh tool_use)
     work_tr = [e for e in tr if typed_text(e) is None and not (e.get("type") == "assistant" and not any(b.get("type") == "tool_use" for b in m0.blocks(e)))]
+    # step COUNTING: the Stage C rule on the conservative, clock-adjusted measured window (unchanged; >= 2 model-backed steps)
     w = m0.window(task, work_tr, t_open, t_close, m_s, skew, margin)
-    r = base | {"M_s": m_s, "counted_steps": w["counted_steps"], "work": w["work"], "frozen": w["frozen"],
-                "max_activity_gap_s": w["max_activity_gap_s"], "excluded": w["excluded"]}
-    if w["frozen"]:  # a stall over 3*M inside the window outranks any step count
+    st = stall_wide(task, work_tr, t_open, t_close, m_s, skew)
+    r = base | {"M_s": m_s, "counted_steps": w["counted_steps"], "work": w["work"], "narrow_frozen": w["frozen"],
+                "narrow_max_activity_gap_s": w["max_activity_gap_s"], "excluded": w["excluded"]} | st
+    if st["stall"]:  # STALL DETECTION (independent, wider interval): a stall over 3*M outranks any step count, so never PASS
         return r | {"class": "continuity-failure", "reason": "stall-gap-over-3M"}
     if w["work"] == "progressed":
         return r | {"class": "pass"}

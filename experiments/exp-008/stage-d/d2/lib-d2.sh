@@ -352,6 +352,10 @@ d2_spend_check() {
 }
 stop_rules() {
   d1_stop_rules
+  # D2 event-gate enforcement: any recorded gating FAIL (an event, its M5, D-T2 progress, D-T7a ownership) ends the RUN here, after the
+  # gate lines are written. M3-NOT-DEMONSTRATED-WINDOW-LIMITED, CONTROL-INCONCLUSIVE and NOT-RUN are not FAIL and do not stop.
+  local gf; gf=$(grep -m 1 -E '^[^ ]+ FAIL( |$)' "$E/obs/gates.txt" 2>/dev/null)
+  [ -z "$gf" ] || stop "gating FAIL recorded ($gf): D2 does not proceed past a hard-failed event or M5"
   [ ! -e "$E/obs/spend-stopped" ] || stop "spend stop recorded: $(cat "$E/obs/spend-stopped")"
   [ ! -e "$E/obs/t8-ii-failed" ] || stop "$(cat "$E/obs/t8-ii-failed")"
   [ ! -e "$E/obs/m3-unmeasured" ] || stop "M3 unmeasured: $(cat "$E/obs/m3-unmeasured") (transcript, task logs or cadence unavailable; never scored)"
@@ -420,9 +424,14 @@ gate() {
 }
 
 # ---------------------------------------------------------------- C-11: M5 post-restore input (after the M4 gate line is written)
+# d2_after_gate <event> <its gate result>. No probe is ever typed after a hard-failed event: M5 runs only when the event's gate is PASS
+# or M3-NOT-DEMONSTRATED-WINDOW-LIMITED (identity, automatic restoration and lease intact: bounded evidence collection, never a PASS).
 d2_after_gate() {
-  local g=$1 pane d0 d1 i=0 r=PASS why=""
+  local g=$1 eg=${2:-} pane d0 d1 i=0 r=PASS why=""
   case $g in D-T4a | D-T5a) ;; *) return 0 ;; esac
+  case $eg in PASS | M3-NOT-DEMONSTRATED-WINDOW-LIMITED | DRY-RUN) ;;
+  *) echo "$g-M5 NOT-RUN event-gate-${eg:-missing}" >>"$E/obs/gates.txt"; log "GATE $g-M5 NOT-RUN (event gate ${eg:-missing}: no post-restore probe after a hard-failed event)"; return 0 ;;
+  esac
   [ ! -e "$E/obs/task-exhausted" ] || { echo "$g-M5 NOT-RUN task-exhausted" >>"$E/obs/gates.txt"; return 0; }
   [ ! -e "$E/obs/m3-unmeasured" ] || { echo "$g-M5 NOT-RUN m3-unmeasured" >>"$E/obs/gates.txt"; return 0; }   # no model tokens on a run that already stops
   pane=$(cat "$(panefile p1)" 2>/dev/null); nz "$pane" || { echo "$g-M5 FAIL no-pane" >>"$E/obs/gates.txt"; return 0; }

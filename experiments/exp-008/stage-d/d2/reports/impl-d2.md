@@ -10,6 +10,9 @@ Every test ran with `KUBECONFIG=/dev/null` under `env -i`, with stub `kubectl` a
 
 ## 1. Results (OBS)
 
+> The table below is from `9ac417d`. The results on the final head, after the owner-review corrections, are recorded in the PR #66
+> description and comment, so that the head they describe stays the tested head.
+
 | Suite | Command | Result |
 |---|---|---|
 | D2 overlay | `KUBECONFIG=/dev/null bash tests/d2/run.sh` | **PASS 239 / FAIL 0 / SKIP 0** (at `9ac417d`; the golden is stable across runs) |
@@ -85,11 +88,13 @@ helpers. A load-order guard refuses to source it too early.
 
 ## 4. Deviations and remaining risks (for owner review)
 
-1. **M3 stall window (finding 6d).** The implementation reuses the accepted Stage C rule (`metrics.py window`), which evaluates the
-   3·M stall inside the measured window shrunk by the clock-uncertainty margin. Amendment 1 §5.1 describes the wider
-   `[t_gone − M, t_client_attach + M]`. With a short window the reused rule detects fewer stalls, but it can never turn a stall into a
-   PASS: step counting still requires two model-backed steps strictly inside the window. The owner should either accept the reused
-   rule (and amend §5.1) or ask for the wider window.
+1. **M3 stall window (finding 6d): resolved by owner decision (review of #66).** Stall detection now runs independently on the wider
+   interval `[t_gone − M, t_client_attach + M]`, on agent activity only, and a stall outranks a two-step PASS. Step counting keeps the
+   conservative, clock-adjusted window. A regression test covers two counted steps with a stall that only the widened boundary reveals.
+   Proposal Amendment 2 (PR #65) describes the rule.
+1a. **Event-gate enforcement (owner review of #66).** Any recorded gating FAIL STOPs the RUN once the gate lines are written. M5 is
+   never typed after a hard-failed event. Window-limited is NOT PASS but may continue. Stub-exec tests check the exit codes and the
+   absence of extra probe sends.
 2. **Not exercised against a real system.** The real Claude Code transcript shapes, real `ssh-proxy` and `openshell` process
    environments, Kata `/proc` readability for X1/X4, and real model latency against the 2 s cadence are not tested. The simulator mirrors
    the shapes that `metrics.py` and `metrics4.py` already parse. It is not evidence about the live system.
