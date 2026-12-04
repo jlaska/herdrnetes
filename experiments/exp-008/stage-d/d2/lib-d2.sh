@@ -433,11 +433,12 @@ gate() {
 d2_after_gate() {
   local g=$1 eg=${2:-} pane d0 d1 i=0 r=PASS why=""
   case $g in D-T4a | D-T5a) ;; *) return 0 ;; esac
+  # the most specific reason is recorded first; every branch returns without typing anything
+  [ ! -e "$E/obs/task-exhausted" ] || { echo "$g-M5 NOT-RUN task-exhausted" >>"$E/obs/gates.txt"; return 0; }
+  [ ! -e "$E/obs/m3-unmeasured" ] || { echo "$g-M5 NOT-RUN m3-unmeasured" >>"$E/obs/gates.txt"; return 0; }   # no model tokens on a run that already stops
   case $eg in PASS | M3-NOT-DEMONSTRATED-WINDOW-LIMITED | DRY-RUN) ;;
   *) echo "$g-M5 NOT-RUN event-gate-${eg:-missing}" >>"$E/obs/gates.txt"; log "GATE $g-M5 NOT-RUN (event gate ${eg:-missing}: no post-restore probe after a hard-failed event)"; return 0 ;;
   esac
-  [ ! -e "$E/obs/task-exhausted" ] || { echo "$g-M5 NOT-RUN task-exhausted" >>"$E/obs/gates.txt"; return 0; }
-  [ ! -e "$E/obs/m3-unmeasured" ] || { echo "$g-M5 NOT-RUN m3-unmeasured" >>"$E/obs/gates.txt"; return 0; }   # no model tokens on a run that already stops
   pane=$(cat "$(panefile p1)" 2>/dev/null); nz "$pane" || { echo "$g-M5 FAIL no-pane" >>"$E/obs/gates.txt"; return 0; }
   wait_ready "$pane" "$g-m5" "$(ems)" "${READY_TIMEOUT:-300}" || { r=FAIL why="$why;not-input-ready"; }
   if [ "$r" = PASS ]; then
