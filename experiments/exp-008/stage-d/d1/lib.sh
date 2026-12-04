@@ -150,7 +150,8 @@ d1_init() { # d1_init <RUN>: derive names; create the evidence tree. HX_D1 overr
   GW_NS=${GW_NS:-openshell}   # where the Agent Sandbox controller places the workload pod (Stage C: openshell)
   GWNAME=${GWNAME:-exp008d}   # isolated CLI registration name (owner-run login)
   HX=${HX_D1:-$HOME/.cache/hxd}
-  R=$HX/run/$RUN; E=$R/e; L=$R/raw
+  case ${D1_RUNDIR:-run} in run | run-d2) ;; *) echo "refusing: D1_RUNDIR must be run or run-d2" >&2; return 2 ;; esac
+  R=$HX/${D1_RUNDIR:-run}/$RUN; E=$R/e; L=$R/raw   # D1_RUNDIR=run-d2 under --stage d2 (staged1.sh); D1 is unchanged
   umask 077
   mkdir -p -m 700 "$HX" "$R" "$E" "$E/obs" "$E/inv" "$E/rendered" "$L" "$L/cap"
   : "${D1_MODE:=dry-run}"
@@ -167,7 +168,7 @@ d1_init() { # d1_init <RUN>: derive names; create the evidence tree. HX_D1 overr
       # site-d1.env has been read, and KW re-checks it before every mutation. HX_D1 cannot move the record (HOME can: same-UID limit).
       [ -z "${HX_D1:-}" ] || { echo "refusing: HX_D1 is not accepted with --live --net-only" >&2; return 2; }
     else
-      d1_full_approval_ok || { echo "live mode requires $HX/owner-approval-d1 containing the line D1-approved-by-owner and this RUN id ($RUN)" >&2; return 2; }
+      d1_full_approval_ok || { echo "live mode requires $HX/${D1_APPROVAL_NAME:-owner-approval-d1} containing the line ${D1_APPROVAL_HDR:-D1-approved-by-owner} and this RUN id ($RUN)" >&2; return 2; }
       [ -n "${CTX:-}" ] && [ -n "${KUBECTL_BIN:-}" ] && [ -n "${OPENSHELL_BIN:-}" ] || { echo "live needs CTX, KUBECTL_BIN, OPENSHELL_BIN" >&2; return 2; }
     fi ;;
   *) echo "bad mode $D1_MODE" >&2; return 2 ;;
@@ -921,6 +922,7 @@ classify() {
   ok) ;;
   not-sent | not-delivered) echo "Probe not delivered (identity unchanged)"; return ;;
   pane-unverified) echo "Probe delivered, pane verification failed (identity unchanged)"; return ;;
+  reply-invalid) echo "Probe delivered, reply invalid (identity unchanged)"; return ;;   # D2 only (strict probe4 reply)
   unmeasured) echo "Delivery not measured (identity unchanged)"; return ;;
   *) echo "UNCLASSIFIED"; return 1 ;;
   esac

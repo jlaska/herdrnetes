@@ -3,6 +3,7 @@
 # D0 status: built and tested OFFLINE only. DRY-RUN IS THE DEFAULT AND THE ONLY MODE D0 EXERCISES.
 #
 #   staged1.sh [--dry-run|--stub-exec|--live] [--net-only] <RUN> <step> [arg]        RUN = MMDD-HHMM
+#   --stage d1|d2  (before <RUN>; default d1) d2 = the real-agent overlay ../d2/lib-d2.sh (STAGE-D2-PROPOSAL.md); D1 behaviour unchanged
 #   --net-only   network preflight ONLY (pre, apply, net dns, idp, net verify, cleanup, report); with --live it needs the owner record
 #                $HX/owner-approval-d1-net-<RUN> (lib.sh netonly_record_check), never owner-approval-d1; every other step exits 2
 #
@@ -47,17 +48,21 @@
 #   NEVER: port-forward, sandbox exec/forward/connect from the harness, provider/policy changes, loopback gateway endpoints
 set -uo pipefail
 HERE=$(cd "$(dirname "$(realpath "$0")")" && pwd)
-D1_MODE=dry-run D1_SCOPE=full
-_m=0 _s=0
+D1_MODE=dry-run D1_SCOPE=full D_STAGE=d1
+_m=0 _s=0 _g=0
 while :; do  # at most one mode option and at most one --net-only, in either order, before <RUN>
   case ${1:-} in
   --dry-run | --stub-exec | --live) [ "$_m" = 0 ] || { echo "only one mode option" >&2; exit 2; }; _m=1; D1_MODE=${1#--}; shift ;;
   --net-only) [ "$_s" = 0 ] || { echo "--net-only given twice" >&2; exit 2; }; _s=1; D1_SCOPE=net; shift ;;
+  --stage) [ "$_g" = 0 ] || { echo "--stage given twice" >&2; exit 2; }; _g=1; case ${2:-} in d1 | d2) D_STAGE=$2 ;; *) echo "--stage must be d1 or d2" >&2; exit 2 ;; esac; shift 2 ;;
   *) break ;;
   esac
 done
-readonly D1_MODE D1_SCOPE; export D1_MODE D1_SCOPE
-[ "$#" -ge 2 ] || { echo "usage: staged1.sh [--dry-run|--stub-exec|--live] [--net-only] <RUN> <step> [arg]" >&2; exit 2; }
+readonly D1_MODE D1_SCOPE D_STAGE; export D1_MODE D1_SCOPE D_STAGE
+d2() { [ "$D_STAGE" = d2 ]; }
+if d2 && [ "$D1_SCOPE" = net ]; then echo "--stage d2 does not combine with --net-only (D2 runs its network preflight under the D2 approval)" >&2; exit 2; fi
+if d2; then D1_RUNDIR=run-d2; export D1_RUNDIR; else unset D1_RUNDIR; fi
+[ "$#" -ge 2 ] || { echo "usage: staged1.sh [--dry-run|--stub-exec|--live] [--net-only] [--stage d1|d2] <RUN> <step> [arg]" >&2; exit 2; }
 RUN=$1 STEP=$2 ARG=${3:-}
 case $STEP in net:*) ARG=${STEP#net:}; STEP=net ;; esac
 [[ $ARG =~ ^[A-Za-z0-9_-]{0,32}$ ]] || { echo "bad arg" >&2; exit 2; }
@@ -78,7 +83,10 @@ if [ -n "${IDP_CIDRS+x}" ] && [ -n "${IDP_CIDR:-}" ]; then echo "refusing: IDP_C
 if [ "$D1_SCOPE" = net ] && [ -n "${IDP_CIDR:-}" ]; then echo "refusing: --net-only accepts only IDP_CIDRS (exact /32 set), never the legacy IDP_CIDR" >&2; exit 2; fi
 # shellcheck source=lib.sh
 . "$HERE/lib.sh" || exit 2
+# shellcheck source=../d2/lib-d2.sh
+if d2; then . "$HERE/../d2/lib-d2.sh" || exit 2; fi
 d1_init "$RUN" || exit 2
+if d2; then d2_init || exit 2; fi
 export STEP
 
 # ---- parameters (no internal names in the repository: the owner supplies them in $HX/site-d1.env)
@@ -143,6 +151,8 @@ if [ "$D1_SCOPE" = net ] && [ "$D1_MODE" = live ]; then
   readonly CTX KUBECTL_BIN PIN_KUBE_SYSTEM_UID
 fi
 [ "$D1_SCOPE" = full ] || echo "$(date -u +%FT%TZ) scope=net mode=$D1_MODE step=$STEP${ARG:+ $ARG}" >>"$E/auth-scope"
+# live D2: every binding of the owner's D2 record (run, revision, context, pin, site file, images, provider, budget, cadence) after the site file
+if d2 && [ "$D1_MODE" = live ]; then _why=$(d2_approval_gate) || { echo "D2 authorization refused: $_why ($HX/owner-approval-d2)" >&2; exit 2; }; fi
 GATEWAY_SVC_DNS=${GATEWAY_SVC_DNS:-openshell.gateway-ns.svc.cluster.local}
 GATEWAY_NS=${GATEWAY_NS:-gateway-ns} GATEWAY_POD_LABEL_KEY=${GATEWAY_POD_LABEL_KEY:-app.kubernetes.io/name} GATEWAY_POD_LABEL_VALUE=${GATEWAY_POD_LABEL_VALUE:-openshell}
 CRED_SECRET=${CRED_SECRET:-exp008d-gateway-credential} PROBE_HOST=${PROBE_HOST:-example.com}
@@ -251,6 +261,7 @@ herdr_event() {
   image) KW -n "$NS" set image "statefulset/$HSTS" "$HCTR=$ref" || stop "$ev: set image failed" ;;
   esac
   t_gone=$(ems)
+  if d2; then d2_poll_server_gone "$old"; fi
   KW -n "$NS" rollout status "statefulset/$HSTS" --timeout=240s || stop "$ev: StatefulSet rollout failed"
   K -n "$NS" wait --for=condition=Ready "pod/$HPOD" --timeout=240s || stop "$ev: Herdr pod not Ready (Kubernetes readiness is not session recovery)"
   t_ready=$(ems)
@@ -334,7 +345,8 @@ herdr_event() {
   # progress inside the Herdr-absent window [t_gone, t_att]: counter ticks (no model, no ledger)
   KXW log >"$L/$ev-counter.log" 2>/dev/null
   EV_TICKS=na
-  if ! dry; then
+  if d2; then d2_progress "$ev" "$t0" "$t_gone" "$t_ready" "$t_att"
+  elif ! dry; then
     ticks_in_window "$L/$ev-counter.log" "$t_gone" "$t_att" "${SKEW_MS:-0}" >"$E/obs/$ev-window-ticks.txt"
     local tk; tk=$(sed -n 's/^ticks=\([0-9]*\) .*/\1/p' "$E/obs/$ev-window-ticks.txt")
     if [ "${tk:-0}" -ge 2 ] && grep -q 'consecutive=yes' "$E/obs/$ev-window-ticks.txt"; then EV_TICKS=ok; else EV_TICKS=no; fi
@@ -347,9 +359,12 @@ finish_event() { # finish_event <gate-name> <event-label>
   local g
   record_event "$2" "$EV_IDENT" "$EV_REATTACH" "$EV_SCHEMA" "lease=$EV_LEASE ticks_in_window=$EV_TICKS"
   g=$(gate "$1" "$EV_IDENT" "$EV_REATTACH" "$EV_LEASE" "$EV_TICKS"); echo "$1 $g" >>"$E/obs/gates.txt"; log "GATE $1 $g"
+  if d2 && [ "$EV_IDENT" = same ]; then d2_after_gate "$1" "$g"; fi   # M5 only after the M4 gate line is written (OD-6), never after a hard FAIL
   stop_rules
 }
 need_pane() { P1=$(cat "$(panefile p1)" 2>/dev/null); nz "$P1" || fail "no p1 pane recorded (run t1 first)"; }
+# shellcheck source=../d2/late-d2.sh
+if d2; then . "$HERE/../d2/late-d2.sh" || exit 2; fi   # D2 replacements of the staged1.sh helpers above
 
 # ---------------------------------------------------------------- steps
 step_pre() {
@@ -468,6 +483,7 @@ step_herdr() { # the StatefulSet: needs the owner's Secret (checked by NAME only
 }
 step_create() {
   once create
+  if d2; then d2_create_preflight; fi
   build_create || stop "create argv failed the per-element byte preflight"
   # re-check the Herdr-side workspace immediately before the one mutation (the Secret may have changed since the herdr step)
   KXH credws >"$E/obs/cred-workspace-create.txt" 2>&1
@@ -495,6 +511,7 @@ step_create() {
   # Kata early-stop gate (kata-compat.md 5). The sandbox id is verified and recorded above, so a STOP here leaves it
   # tracked: cleanup deletes it only through the unchanged name+label+workspace+id guard. Workload pods are never deleted directly.
   local kwhy; kwhy=$(kata_runtime_check); if ! dry; then [ "$kwhy" = ok ] || stop "Kata gate: $kwhy"; fi
+  if d2; then d2_wait_transcript || stop "Kata gate: the agent transcript did not appear (baseline conversation identity not capturable)"; fi
   ident_capture base || stop "Kata gate: baseline identity not capturable"
   [ ! -s "$E/obs/base-ident.txt" ] || cp "$E/obs/base-ident.txt" "$E/obs/base-ident.txt.keep"
   KXW ptysize >"$E/obs/create-ptysize.txt" 2>&1; local prc=$?
@@ -502,6 +519,7 @@ step_create() {
   if dry; then echo "verdict=DRY-RUN-not-measured" >"$E/obs/kata-gate.txt"
   else { cat "$E/obs/kata-runtime.txt"; echo "baseline_identity=captured"; echo "ptysize=$(cat "$E/obs/create-ptysize.txt")"; echo "verdict=pass"; } >"$E/obs/kata-gate.txt"; fi
   log "create done (Kata gate: $(sed -n 's/^verdict=//p' "$E/obs/kata-gate.txt"))"
+  if d2; then d2_create_post; fi
 }
 # no_prior_attachment <event>: before a NEW attachment is made for a probe, no other hn-attach instance in the Herdr pod may still be
 # connected: a retained attachment can hold the OpenShell input lease, so ownership of the new pane could not be established (RUN 1202-1636
@@ -531,6 +549,7 @@ t1_record() {
   not-sent | not-delivered | unmeasured)
     record_event "$ev" same na not-applicable "probe $d; identity unchanged (independent capture)" "$d"; stop "$ev: probe $d (identity unchanged)" ;;
   pane-unverified) record_event "$ev" same na not-applicable "probe ACK in the counter log but not in the pane; identity unchanged" pane-unverified; stop "$ev: pane verification failed (identity unchanged)" ;;
+  reply-invalid) record_event "$ev" same na not-applicable "probe delivered but the reply failed the strict format/codeword check; identity unchanged" reply-invalid; stop "$ev: probe reply invalid (identity unchanged)" ;;
   *) stop "$ev: unknown delivery result '$d'" ;;
   esac
 }
@@ -540,17 +559,21 @@ step_t1() { # D-T1 attach (also A-prime-T1). Every tag is the event name, so D-T
   P1=$(pane_new p1)
   ta=$(ems); manual_attach "$P1" || stop "$ev: hn-attach was not delivered to $P1 (manual action attempted, not confirmed: $(tail -n 1 "$E/manual.log"))"
   wait_ready "$P1" "$ev" "$ta" "${READY_TIMEOUT:-300}" || stop "$ev: pane never became input-ready ($(cat "$E/obs/$ev-ready.txt" 2>/dev/null))"
+  if d2; then d2_before_probe "$ev"; fi   # S1b: first attachment active, before the first harness-typed input
   if type_when_ready "$P1" "$w" "$ev-tw"; then d=$(probe_delivery "$P1" "$w" "$ev-ack" "$TW_MIN_N"); else d=not-sent; fi
   id=$(ident_measure "$ev-post")
   t1_record "$ev" "$id" "$d"
   stop_rules
 }
 step_t2() { # D-T2 pane close: the counter keeps ticking with no client
-  need_pane; local t0; fetch_acks; t0=$(ems)
+  need_pane; local t0 nf; fetch_acks; t0=$(ems)
+  if d2; then nf=$(d2_t2_before_close); fi   # D2: close while a ledger step is in flight
   KH pane close "$P1"; dry || nap 8
+  if d2; then d2_t2_progress "$nf" "$1"; fi
   local r; r=$(ident_gate "$1-post"); KXW log >"$L/$1-counter.log" 2>/dev/null
-  dry || ticks_in_window "$L/$1-counter.log" "$t0" "$(ems)" "${SKEW_MS:-0}" >"$E/obs/$1-window-ticks.txt"
-  record_event "$1" "$r" na not-applicable "no attachment; progress in $E/obs/$1-window-ticks.txt (counter ticks, not a model ledger)"
+  if d2; then record_event "$1" "$r" na not-applicable "no attachment; in-flight step and ledger progress in $E/obs/$1-progress.txt"
+  else dry || ticks_in_window "$L/$1-counter.log" "$t0" "$(ems)" "${SKEW_MS:-0}" >"$E/obs/$1-window-ticks.txt"
+  record_event "$1" "$r" na not-applicable "no attachment; progress in $E/obs/$1-window-ticks.txt (counter ticks, not a model ledger)"; fi
   [ "$r" = same ] || stop "$1: identity changed"
   stop_rules
 }
@@ -559,7 +582,8 @@ step_t3() { # D-T3 reattach: replay contains output from before the close; same 
   local ta d; ta=$(ems); manual_attach "$P1" || stop "$1: hn-attach was not delivered to $P1 (manual action attempted, not confirmed)"
   wait_ready "$P1" "$1" "$ta" "${READY_TIMEOUT:-300}" || stop "$1: not input-ready"
   local r; r=$(ident_gate "$1-post"); local replay=ok
-  if ! dry; then fetch_acks; local old; old=$(agent_ack_line probe1); cap_pane "$P1" "$1-replay"; ack_rows_match "$L/cap/$1-replay.txt" "$old" >/dev/null || replay=missing; fi
+  if d2; then dry || { cap_pane "$P1" "$1-replay"; d2_replay_check "$L/cap/$1-replay.txt" || replay=missing; }
+  elif ! dry; then fetch_acks; local old; old=$(agent_ack_line probe1); cap_pane "$P1" "$1-replay"; ack_rows_match "$L/cap/$1-replay.txt" "$old" >/dev/null || replay=missing; fi
   if type_when_ready "$P1" probe3 "$1-tw"; then d=$(probe_delivery "$P1" probe3 "$1-ack" "$TW_MIN_N"); else d=not-sent; fi
   [ "$d" = delivered ] || replay="$replay,ack-$d"
   if [ "$d" = ack-identity-differs ]; then note_identity_change "$1: probe3 ACK carries another pid/start/nonce"; r=changed; fi
@@ -697,6 +721,7 @@ step_t8() { # D1 subset of D-T8
   { echo "i: scan (counts only) -> $f"; echo "ii: not-applicable-D1 (no provider, no placeholders to inspect)"; echo "iii: not-applicable-D1 (no model traffic)"
     echo "iv: policy hash compared with the create-time hash"; echo "v: not-applicable-D1 (blocked-destination probe belongs to D2)"; echo "vi: external egress probe from the Herdr pod -> $E/obs/t8-egress.txt"
     echo "vii: owner-gated (gateway audit per principal, D-4)"; } >"$E/obs/t8-items.txt"
+  if d2; then d2_t8_extra; fi   # (ii), (iii), (v) for the real agent; replaces t8-items.txt
   stop_rules
 }
 step_cleanup() { # no once(): cleanup must be runnable after any STOP, repeatedly
@@ -711,15 +736,19 @@ step_report() {
   input_account
   echo "universal_automatic_recovery=$(universal_claim)"
   if [ -r "$E/obs/gates.txt" ]; then cat "$E/obs/gates.txt"; fi   # a run without D-T steps (e.g. --net-only) has no gates: not an error
+  if d2; then d2_report; fi
 }
+step_scan0() { once scan0; d2_step_scan0; }   # D2 only: S0 baseline, after herdr and BEFORE the owner creates the provider and key
 
 run_step() {
   STEP=$1
   case $1 in cleanup | report) ;; *) [ ! -e "$E/STOPPED" ] || fail "a previous step stopped: $(cat "$E/STOPPED")" ;; esac
   # nothing past create runs unless the Kata early-stop gate passed in this run
   case $1 in ctl | t1 | t2 | t3 | t4a | t5a | t6 | t5b | t7a | t7b | t4b | t8) kata_gate_passed || fail "the Kata gate has not passed in this run (create)" ;; esac
+  if d2; then case $1 in t1 | t2 | t3 | t4a | t5a | t6 | t5b | t7a | t7b | t4b | t8) d2_scan_clean S1b || fail "D2: the S1b scan (ctl) is not clean in this run" ;; esac; fi
+  case $1 in scan0) d2 || { echo "scan0 is a D2 step (--stage d2)" >&2; exit 2; } ;; esac
   case $1 in
-  pre) step_pre ;; apply) step_apply ;; net) step_net ;; idp) step_idp ;; herdr) step_herdr ;; create) step_create ;;
+  pre) step_pre ;; apply) step_apply ;; net) step_net ;; idp) step_idp ;; herdr) step_herdr ;; scan0) step_scan0 ;; create) step_create ;;
   ctl) step_ctl ;; t1) step_t1 D-T1 ;; t2) step_t2 D-T2 ;; t3) step_t3 D-T3 ;; t4a) step_t4a ;; t5a) step_t5a ;; t6) step_t6 ;; t5b) step_t5b ;;
   t7a) step_t7a ;; t7b) step_t7b ;; t4b) step_t4b ;; t8) step_t8 ;; cleanup) step_cleanup ;; report) step_report ;;
   *) echo "unknown step $1" >&2; exit 2 ;;
@@ -727,6 +756,7 @@ run_step() {
 }
 if [ "$STEP" = all ]; then
   [ "$D1_MODE" != live ] || { echo "'all' is not available in live mode" >&2; exit 2; }
-  for s in pre apply net:dns idp net:verify herdr create ctl t1 t2 t3 t4a t5a t6 t5b t7a t7b t4b t8 cleanup report; do
+  _all="pre apply net:dns idp net:verify herdr create ctl t1 t2 t3 t4a t5a t6 t5b t7a t7b t4b t8 cleanup report"; if d2; then _all=${_all/herdr create/herdr scan0 create}; fi
+  for s in $_all; do
     case $s in net:*) ARG=${s#net:}; run_step net ;; *) run_step "$s" ;; esac; done
 else run_step "$STEP"; fi

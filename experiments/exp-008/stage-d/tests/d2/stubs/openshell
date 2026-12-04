@@ -1,0 +1,9 @@
+#!/bin/bash
+# Offline openshell stub for the D2 tests: read-only provider/profile listings from $SIM, then the unchanged D1 stub.
+#   providers / profiles   the listing the gateway would print (written by the test to simulate owner step OC-3b)
+H=$(cd "$(dirname "$0")" && pwd)
+case "${3:-} ${4:-}" in
+"provider list") echo "${*:3}" >>"$SIM/openshell-calls"; [ -e "$SIM/fail-provider-list" ] && exit 1; cat "$SIM/providers" 2>/dev/null; exit 0 ;;
+"profile list") echo "${*:3}" >>"$SIM/openshell-calls"; cat "$SIM/profiles" 2>/dev/null || echo "ID TYPE"; exit 0 ;;
+esac
+exec "$H/../../d1/stubs/openshell" "$@"
