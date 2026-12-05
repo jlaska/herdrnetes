@@ -312,6 +312,17 @@ KXH -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c printenv HN_G
 KXP -n herdrnetes-exp008d-1128-1200 exec herdr-0 -c herdr -- sh -c timeout 5 bash -c 'exec 3<>/dev/tcp/example.com/443' && echo reachable || echo blocked
 O sandbox get --workspace exp008d exp008d-1128-1200 -o json
 KXW -n openshell exec wpod-dry -c main -- sh -c r=0; u=0; for p in /proc/[0-9]*/environ; do if tr "\0" "\n" <$p >/dev/null 2>&1; then r=$((r+1)); else u=$((u+1)); fi; done; echo "environ_readable=$r environ_unreadable=$u"; for p in /proc/[0-9]*/environ; do tr "\0" "\n" <$p 2>/dev/null | grep -c -E "^[A-Z_]+=sk-""ant-" ; done | awk "{s+=\$1} END {print \"env_real_key_shape=\" s+0}"; echo "fs_real_key_shape_files=$(grep -r -l -I -E "sk-""ant-(api|admin)[0-9]{2}-" /sandbox 2>/dev/null | wc -l)"; echo "fs_placeholder_files=$(grep -r -l -I -F "openshell:resolve:" /sandbox 2>/dev/null | wc -l)"
+KXW -n openshell exec wpod-dry -c main -- sh -c date +%s%3N
+O sandbox exec --workspace exp008d exp008d-1128-1200 --no-tty --no-login-shell --timeout 60 -- python3 -I -c import os,socket
+k=os.environ.get("ANTHROPIC_API_KEY","")
+print("probe_key_form="+("absent" if not k else "placeholder" if k.startswith("openshell:resolve:") else "REAL-KEY-SHAPE" if k.startswith("sk-"+"ant-") else "other"))
+for n,h in (("disallowed_host","example.com"),("anthropic_from_python","api.anthropic.com")):
+    try:
+        s=socket.create_connection((h,443),timeout=15); s.close(); print(n+"=connected")
+    except Exception as e:
+        print(n+"=blocked:"+type(e).__name__+":"+str(getattr(e,"errno","")))
+KXW -n openshell exec wpod-dry -c main -- sh -c date +%s%3N
+O logs --workspace exp008d exp008d-1128-1200 -n 1000 --since 15m
 KXW -n openshell exec wpod-dry -c main -- sh -c python3 -I -c 'import os,socket
 k=os.environ.get("ANTHROPIC_API_KEY","")
 print("probe_key_form="+("absent" if not k else "placeholder" if k.startswith("openshell:resolve:") else "REAL-KEY-SHAPE" if k.startswith("sk-"+"ant-") else "other"))
@@ -320,6 +331,17 @@ for n,h in (("disallowed_host","example.com"),("anthropic_from_python","api.anth
         s=socket.create_connection((h,443),timeout=15); s.close(); print(n+"=connected")
     except Exception as e:
         print(n+"=blocked:"+type(e).__name__+":"+str(getattr(e,"errno","")))'
+KXW -n openshell exec wpod-dry -c main -- sh -c f=/sandbox/c/launch/identity; pid=$(sed -n "s/^pid=//p" $f); case "$pid" in "" | *[!0-9]*) echo agent_pid=none; exit 0 ;; esac
+st() { sed "s/.*) //" /proc/$pid/stat 2>/dev/null | awk "{print \$20}"; }
+s1=$(st); x=$(readlink /proc/$pid/exe 2>/dev/null); case "$x" in /usr/local/bin/claude) xe=claude ;; "") xe=unreadable ;; *) xe=other ;; esac
+if e=$(tr "\0" "\n" 2>/dev/null <"/proc/$pid/environ"); then er=readable; else er=unreadable; e=; fi
+nv=$(printf "%s\n" "$e" | grep -c "=")
+n=$(printf "%s\n" "$e" | grep -c "^ANTHROPIC_API_KEY=")
+v=$(printf "%s\n" "$e" | sed -n "s/^ANTHROPIC_API_KEY=//p" | head -n 1)
+case "$v" in "") kf=absent ;; openshell:resolve:*) kf=placeholder ;; sk-""ant-*) kf=REAL-KEY-SHAPE ;; *) kf=other ;; esac
+r=$(printf "%s\n" "$e" | grep -c -E "^[A-Za-z_0-9]+=sk-""ant-")
+s2=$(st)
+echo "agent_pid=$pid"; echo "agent_exe=$xe"; echo "agent_environ=$er"; echo "agent_environ_vars=$nv"; echo "agent_key_count=$n"; echo "agent_key_form=$kf"; echo "agent_real_shape_vars=$r"; echo "agent_start_before=${s1:-none}"; echo "agent_start_after=${s2:-none}"
 KXW -n openshell exec wpod-dry -c main -- sh -c sed -n "s/^key_form=//p" /sandbox/c/launch/identity
 KXW -n openshell exec wpod-dry -c main -- sh -c s=$(sed -n "s/^sid=//p" /sandbox/c/launch/identity); f=$(ls /sandbox/c/claude/projects/*/$s.jsonl 2>/dev/null); [ "$(printf "%s\n" "$f" | grep -c .)" = 1 ] && cat -- "$f"
 O sandbox delete --workspace exp008d exp008d-1128-1200
