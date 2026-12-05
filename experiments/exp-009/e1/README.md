@@ -47,8 +47,9 @@ and every reused piece is either sourced unchanged or changed by an asserted, co
   run provider or the D2 profile, or a failed listing, STOPs before any create. A listing counts as failed when it carries error text
   (kubectl/openshell errors, klog lines, the network-preflight-only marker), when the namespace listing lacks `kube-system`, or when a client
   timeout was recorded during `pre`; an empty sandbox, Sandbox CR or PV listing is legitimate. The baseline is evaluated once, at `pre`. Between
-  `pre` and the creates come the harness's own `apply`, `net dns`, `idp`, `net verify`, `herdr` and `scan0`, none of which creates a sandbox,
-  PVC or provider, and then the owner's provider/profile step. `scan0` re-checks only that the run provider does not yet exist, so the
+  `pre` and the creates come the harness's own `apply`, `net dns`, `idp`, `net verify`, `herdr` and `scan0`, none of which creates a sandbox
+  or provider (`apply` creates the run namespace, and `herdr` the Herdr StatefulSet with its home PVC), and then the owner's
+  provider/profile step. `scan0` re-checks only that the run provider does not yet exist, so the
   baseline is a snapshot from before those steps. (b) is the approval-record key `d2_owner_checklist_complete`,
   which must read exactly `key-revoked,spend-confirmed,authentik-app-password-removed,membership-removed,gateway-generation-checked,t8-vii-counts-recorded,cli-logged-out`.
 - **Owner-accepted (no longer proposals):** the sandbox names `exp009e-<RUN>-{agent,counter}`; the Herdr 0.9.4 -> 0.9.5 upgrade (H_A

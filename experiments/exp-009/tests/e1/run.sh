@@ -584,6 +584,8 @@ from t8; o=$(L1 stub-exec 'd2_evidence_scan >"$E/obs/evidence-scan.txt"; e1_verd
 chk "security PASS on the complete stub run (before cleanup)" PASS "$(sed -n 1p <<<"$o")"
 o6=$(from t8; L1 stub-exec 'echo "evidence-scan=INCOMPLETE (no evidence directory)" >"$E/obs/evidence-scan.txt"; rm -f "$E/obs/evidence-secret-hit"; e1_verdict_security' 2>&1 | tail -n 1)
 chk "round 6: a scan result other than clean, with no hit file, makes security UNVERIFIED" "UNVERIFIED (evidence-scan-not-clean)" "$o6"
+o6=$(from t8; L1 stub-exec 'echo "evidence-scan=HIT files=1" >"$E/obs/evidence-scan.txt"; rm -f "$E/obs/evidence-secret-hit"; e1_verdict_security' 2>&1 | tail -n 1)
+chk "round 6: a HIT scan line is security FAIL even when the hit file is missing" "FAIL (evidence-secret-shape)" "$o6"
 has "correction 2: a cross-sandbox log flag makes security UNVERIFIED with a named ambiguous-attribution reason" "UNVERIFIED (security-unverified:ambiguous-attribution:cross-sandbox:" "$(sed -n 2p <<<"$o")"
 chk "  ...never continuity window-limited or not-demonstrated" PASS "$(sed -n 3p <<<"$o")"
 has "  ...and overall is UNVERIFIED, never PASS" "UNVERIFIED (continuity: PASS; security: UNVERIFIED; restoration: INCOMPLETE)" "$(sed -n 4p <<<"$o")"

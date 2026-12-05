@@ -685,7 +685,8 @@ e1_kata_passed() { dry || grep -qx 'verdict=pass' "$E/sbx/$1/obs/kata-gate.txt" 
 # `pre` inventory files that the D1/D2 inventory already collected (no new cluster call) and STOPs before any create when it finds a leftover
 # exp008d/exp009e sandbox or Sandbox CR, run namespace (Herdr pods), workspace or run PVC, run provider or the D2 profile, or when a listing
 # is missing or failed (unverifiable is not clean). It is evaluated once, at `pre`. Between `pre` and the creates come the harness's own
-# apply, net dns, idp, net verify, herdr and scan0 (none of which creates a sandbox, PVC or provider) and the owner's provider/profile step;
+# apply, net dns, idp, net verify, herdr and scan0 (none creates a sandbox or provider; apply creates the run namespace and herdr the Herdr
+# StatefulSet with its home PVC) and the owner's provider/profile step;
 # scan0 re-checks only that the run provider does not yet exist. The baseline is therefore a snapshot from before those steps.
 e1_baseline_check() {
   local d=$E/inv/pre f=$E/obs/baseline-check.txt why='' x
@@ -1341,6 +1342,7 @@ e1_verdict_security() {
   # incomplete scan UNVERIFIED, no scan yet INCOMPLETE
   if [ -e "$E/obs/evidence-secret-hit" ]; then if grep -q 'INCOMPLETE' "$E/obs/evidence-secret-hit"; then _e1_add UNVERIFIED evidence-scan-incomplete; else _e1_add FAIL evidence-secret-shape; fi
   elif [ ! -e "$E/obs/evidence-scan.txt" ]; then _e1_add INCOMPLETE evidence-scan-not-run
+  elif grep -q '^evidence-scan=HIT' "$E/obs/evidence-scan.txt"; then _e1_add FAIL evidence-secret-shape   # a HIT line even if the hit file is missing
   elif ! grep -q '^evidence-scan=clean' "$E/obs/evidence-scan.txt"; then _e1_add UNVERIFIED evidence-scan-not-clean   # e.g. no evidence directory; round 6
   fi
   _e1_v "$w" "$det"
