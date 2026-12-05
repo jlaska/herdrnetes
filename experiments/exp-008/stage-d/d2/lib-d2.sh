@@ -428,9 +428,14 @@ d2_lists() { # d2_lists <dir>
 # and writes a separate obs/restoration-final-<k>.txt; the sealed files are never modified, so the original verdict is never reclassified.
 d2_sealed() { # a measured (non-dry) original verdict exists in this run
   dry && return 1
-  [ -s "$E/obs/restoration.txt" ] && ! grep -q -x 'restoration=DRY-RUN-not-measured' "$E/obs/restoration.txt"
+  # fail closed: only a first line that is a real measured verdict seals. An empty or garbage restoration.txt is not a verdict; it is not sealed and the
+  # next cleanup rewrites it as the original (a crash between `inventory post` and the first verdict likewise leaves nothing sealed).
+  local first; first=$(head -n 1 "$E/obs/restoration.txt" 2>/dev/null)
+  [[ $first == restoration=* ]] && [ "$first" != restoration=DRY-RUN-not-measured ]
 }
-d2_next_final() { local k=1; while [ -e "$E/inv/final-$k" ] || [ -e "$E/obs/restoration-final-$k.txt" ]; do k=$((k + 1)); done; echo "$k"; }
+# d2_next_final: claim the next free k ATOMICALLY with a plain mkdir (never mkdir -p), so concurrent cleanups cannot pick the same k. A k whose inv/final-k
+# exists without a verdict (crash between inventory and verdict) is skipped, never reused.
+d2_next_final() { local k=1; mkdir -p "$E/inv"; while [ -e "$E/obs/restoration-final-$k.txt" ] || ! mkdir "$E/inv/final-$k" 2>/dev/null; do k=$((k + 1)); done; echo "$k"; }
 D2_FINAL=
 inventory() {
   local t=$1
@@ -837,8 +842,8 @@ restoration_verdict() {
   echo "providers=$pv profiles=$pf" >"$names"
   v=$(bash "$rc" verdict "$unexpected" "$gen" "$pv" "$pf")
   if [ "$basis" = post ]; then
+    cp "$E/obs/residue.txt" "$E/obs/residue-original.txt" 2>/dev/null || :   # BEFORE the verdict is written: residue.txt is rewritten by every cleanup, a crash must not leave a sealed verdict without it
     printf '%s\n' "$v" | tee "$out"
-    cp "$E/obs/residue.txt" "$E/obs/residue-original.txt" 2>/dev/null || :   # residue.txt is rewritten by every cleanup; keep the input of the original verdict
   else
     orig=$(head -n 1 "$E/obs/restoration.txt")
     { echo "original_verdict=$orig"; echo "final_accounting=$v"; echo "basis=inv/$basis"; echo "at=$(date -u +%FT%TZ)"
@@ -866,7 +871,9 @@ d2_report() {
   echo "d2: scans detect only key-prefix, JWT and oidc_token.json patterns; a clean result is not proof that no opaque credential is present"
   if [ -s "$E/obs/restoration.txt" ]; then
     echo "d2: restoration original verdict: $(head -n 1 "$E/obs/restoration.txt")"
-    local fl= fk=1; while [ -e "$E/obs/restoration-final-$fk.txt" ]; do fl=$E/obs/restoration-final-$fk.txt; fk=$((fk + 1)); done
+    local fl= fk fmax=0 f2   # the highest k that has a verdict record (numeric; gaps are possible after a crash)
+    for f2 in "$E"/obs/restoration-final-*.txt; do fk=${f2##*/restoration-final-}; fk=${fk%.txt}
+      [[ $fk =~ ^[1-9][0-9]*$ ]] && [ "$fk" -gt "$fmax" ] && { fmax=$fk; fl=$f2; }; done
     [ -z "$fl" ] || echo "d2: final accounting after owner-only cleanup (separate record; original verdict unchanged): $(sed -n 's/^final_accounting=//p' "$fl") ($(basename -- "$fl"), $(sed -n 's/^at=//p' "$fl"))"
   fi
   local f; for f in "$E"/obs/D-T*-window-ticks.txt; do [ -e "$f" ] && echo "d2: $(basename -- "$f" -window-ticks.txt) $(cat "$f")"; done

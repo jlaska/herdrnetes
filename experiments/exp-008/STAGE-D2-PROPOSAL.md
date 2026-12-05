@@ -252,7 +252,7 @@ Nothing here was run live, and none of it changes the text of Amendment 4. Each 
 - *Residual false-pass direction (documented, not closed).* The shorthand pid is always `(0)` and carries no command line. A record is bound to the probe only
   by binary, host, port, reason and a narrow window. The window is now the **node-clock bracket** around the mediated exec (`WXS[clock]` read
   immediately before and after, tolerance 2 s for the 1 s counter truncation, the ms record timestamp and exec latency), not an operator-clock
-  +/-60 s (an earlier design; not implemented). The two clock reads are strictly validated before use (R1 correction: one 13-digit line, plausible range, not reversed, bracket not longer than the operator-observed elapsed time + 1 s). A foreign python3 connect to the same host:port inside those few seconds, together with a dropped probe record, would still pass.
+  +/-60 s (an earlier design: f07b1c8 implemented t0 - 60 s .. t1 + 60 s in `d2_policy_verdict` and b984e8b replaced it with the +/-2 s node bracket; neither was run live with that window). The two clock reads are strictly validated before use (R1 correction: one 13-digit line, plausible range, not reversed, bracket not longer than the operator-observed elapsed time + 1 s). A foreign python3 connect to the same host:port inside those few seconds, together with a dropped probe record, would still pass.
   **Proposal for owner review, not implemented (it would change the approved probe):** a per-probe discriminator such as a unique destination port or
   marker host, so the record can be matched to this probe exactly.
 

@@ -634,6 +634,21 @@ has "  ...as run-provider UNEXPECTED" "providers:UNEXPECTED" "$(cat "$Ee/obs/res
 newsim; o=$(L2 dry-run 'inventory post; inventory post; restoration_verdict; restoration_verdict' 2>&1); has "dry-run: restoration is DRY-RUN-not-measured both times" "restoration=DRY-RUN-not-measured" "$o"
 [ ! -e "$Ee/obs/restoration-final-1.txt" ] && [ ! -d "$Ee/inv/final-1" ] && ok "dry-run: never seals, no final record" || bad "dry-run created a final record"
 
+# --- 5. review fixes: report picks the highest k, atomic k, fail-closed seal, residue copy, clock-read ordering
+evsetup2; r=$(runstep cleanup); [ -e "$Ee/obs/residue-original.txt" ] && ok "the first verdict keeps obs/residue-original.txt" || bad "no residue-original.txt"
+mkdir -p "$Ee/inv/final-1"; : >"$SIM/providers"; printf 'ID TYPE\n' >"$SIM/profiles"; r=$(runstep cleanup)
+[ -e "$Ee/obs/restoration-final-2.txt" ] && [ ! -e "$Ee/obs/restoration-final-1.txt" ] && ok "an existing inv/final-1 (crash before its verdict) is never reused: the next record is final-2" || bad "final-k numbering over a pre-existing directory"
+printf 'original_verdict=x\nfinal_accounting=restoration=gap-three\nbasis=inv/final-3\nat=2026-01-01T00:00:00Z\n' >"$Ee/obs/restoration-final-3.txt"
+cp "$Ee/obs/restoration-final-2.txt" "$Ee/obs/restoration-final-10.txt"; sed -i 's/^final_accounting=.*/final_accounting=restoration=ten/' "$Ee/obs/restoration-final-10.txt"
+o=$(L2 stub-exec 'd2_report' 2>/dev/null); has "report: the highest k wins numerically (10 over 3 over 2)" "restoration=ten (restoration-final-10.txt" "$o"
+rm "$Ee/obs/restoration-final-10.txt"; o=$(L2 stub-exec 'd2_report' 2>/dev/null); has "report: with final-1 missing and final-2, final-3 present the latest is final-3 (gap)" "restoration=gap-three (restoration-final-3.txt" "$o"
+newsim; o=$(L2 stub-exec 'mkdir -p "$E/obs"; for c in "" garbage "restoration=DRY-RUN-not-measured" "restoration=NOT-CLEAN x"; do printf "%s\n" "$c" >"$E/obs/restoration.txt"; d2_sealed && echo "[$c]=sealed" || echo "[$c]=open"; done' 2>/dev/null)
+has "seal: an empty first line is not a verdict" "[]=open" "$o"; has "seal: garbage is not a verdict" "[garbage]=open" "$o"; has "seal: the dry-run line never seals" "[restoration=DRY-RUN-not-measured]=open" "$o"; has "seal: a restoration= line seals" "[restoration=NOT-CLEAN x]=sealed" "$o"
+# op_start before the first node-clock read, op_end after the second (fake ems and the stub log share one call log)
+evsetup2; o=$(L2 stub-exec "ems() { echo EMS >>\"\$SIM/kubectl-calls\"; date +%s%3N; }; d2_t8_extra" 2>&1)
+ord=$(awk '$0 == "EMS" {print "EMS"} /date \+%s%3N/ {print "CLOCK"}' "$SIM/kubectl-calls" | tr '\n' ' ')
+chk "d2_t8_extra: op_start (ems) precedes the first node clock read and op_end follows the second" "EMS CLOCK CLOCK EMS " "$ord"
+
 echo "== 11. review fixes (Sonnet implementation review)"
 s2setup; owner_ready; r=$(runstep scan0); chk "scan0 with the run's provider already present STOPs (OC-3b out of order)" 3 "$r"; has "  ...reason" "already exists before the S0 baseline" "$(cat "$SC/step.out")"
 s2setup; touch "$SIM/fail-provider-list"; r=$(runstep scan0); chk "scan0 with a failing provider list STOPs (order unverifiable)" 3 "$r"
