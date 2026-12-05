@@ -54,7 +54,7 @@ readonly D2_TMO_KILL_S=5
 d2_tmo() { # d2_tmo <kubectl|openshell> <args of the call> -> seconds
   local t a w=$1; shift
   if [ "$w" = kubectl ]; then
-    t=60; for a in "$@"; do [[ $a =~ ^--timeout=([0-9]+)s$ ]] && t=$((BASH_REMATCH[1] + 30)); done
+    t=60; for a in "$@"; do [[ $a =~ ^--timeout=([0-9]+)s$ ]] && t=$((10#${BASH_REMATCH[1]} + 30)); done
   else
     case "${1:-} ${2:-}" in "sandbox exec") t=90 ;; "sandbox create") t=300 ;; "sandbox delete") t=180 ;; *) t=60 ;; esac
   fi
@@ -637,9 +637,9 @@ d2_policy_verdict() {
   [ -z "$out" ] || : >"$out"
   for h in "${D2_PROBE_DESTS[@]}"; do
     hre=${h//./\\.}; n=0 bad=0
-    while IFS= read -r l; do
+    while IFS= read -r l || [ -n "$l" ]; do
       case $l in *"-> $h:"*python3* | *python3*"-> $h:"*) ;; *) continue ;; esac
-      if [[ $l =~ ^\[([0-9]+)\.[0-9]{3}\]\ .*NET:OPEN(\ \[[A-Z]+\])?\ DENIED\ [^\ ]*/python3[0-9.]*\([0-9]+\)\ -\>\ $hre:443\ \[reason:transparent_tcp_policy_denied\]$ ]]; then
+      if [[ $l =~ ^\[([0-9]+)\.[0-9]{3}\]\ \[sandbox\]\ \[OCSF\ \]\ \[ocsf\]\ NET:OPEN(\ \[[A-Z]+\])?\ DENIED\ [^\ ]*/python3[0-9.]*\([0-9]+\)\ -\>\ $hre:443\ \[reason:transparent_tcp_policy_denied\]$ ]]; then
         ts=${BASH_REMATCH[1]}
         if [ "$ts" -ge $((t0 - 60)) ] && [ "$ts" -le $((t1 + 60)) ]; then n=$((n + 1)); [ -z "$out" ] || printf '%s\n' "${l#*] }" >>"$out"; else bad=out-of-window; fi
       else bad=conflicting; fi

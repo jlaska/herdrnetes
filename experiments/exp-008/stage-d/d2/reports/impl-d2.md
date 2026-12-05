@@ -176,6 +176,13 @@ anywhere in a probe or agent-key output is `secret` (a secret hit). The new STOP
   sha256 of the D1 `_exec`, so a D1 change forces a review of the D2 copy.
 - The raw supervisor log is kept in the local raw directory only; the evidence tree holds just the two decision lines.
 
+- Review (Sonnet) findings not fixed, for owner review: the shorthand pid is always `(0)` and carries no command line, so the record is bound to
+  the probe only by binary, host, reason and window (a delayed or dropped probe record could be replaced by another python3 record in the window);
+  `openshell logs` may drop lines or lag the probe (a false record-missing STOP is possible, no retry); the agent exe check needs the resolved
+  path `/usr/local/bin/claude` (a symlinked or node-wrapped install STOPs); only `ANTHROPIC_API_KEY` is classified and `sk-ant-` counted (no
+  OAuth/JWT variable counts); a local timeout does not stop the remote `sh -c` in the pod; raw logs rely on `d2_evidence_scan` over the raw directory.
+  Fixed: record anchored to `[sandbox] [OCSF ] [ocsf]`, last-line-without-newline, octal `--timeout=` parse, an invented fixture reason.
+
 ### 6.5 Inputs for EXP-009 (per-sandbox R1)
 
 Bind each observation to run, sandbox and role: the agent key form from that sandbox's own pid and baseline, the probe and log read naming that
@@ -184,4 +191,7 @@ mediated probe must still show the broker denial for both destinations. See A4-1
 
 ### 6.6 Results
 
-RESULTS_PLACEHOLDER
+Baselines verified at `cf729ea` before editing: D2 381/0/0, D1 1739/0/2, scanner 80/0/0. After the changes (D2 run on the final tree after
+review fixes; D1 and scanner run on the commit before the review fixes, which touch only D2 files): **D2 563/0/0**, **D1 1739/0/2**, **scanner 80/0/0**.
+The D1 golden is unchanged (no file under `d1/` or `k8s/` differs); the D2 golden gained only the `O logs` line and the `agentkey` script
+(12 added lines, none removed).
