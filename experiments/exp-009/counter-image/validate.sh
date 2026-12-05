@@ -6,14 +6,17 @@
 #                                      (read-only `git show` of the parser pin; VALIDATE_GIT=<wrapper> replaces `git`)
 #
 # It never pulls, never logs in and never pushes: every container is started with --network=none and --pull=never, and an
-# image that is not already in the local store is a FAIL. Containers run with a read-only root, no capabilities,
-# no-new-privileges and a tmpfs /tmp. No kubeconfig, credential or secret is read or mounted.
+# image that is not already in the local store is a FAIL. Containers run with no capabilities, no-new-privileges and a
+# tmpfs /tmp, and (except the E8 file listing) a read-only root as the image's own user. No kubeconfig, credential or
+# secret is read or mounted. Check ids are unique; a PASS/FAIL/SKIP count is a count of check lines.
 #
 # Checks (PASS/FAIL per check, INFO lines are records only; exit 1 on any FAIL, 2 on a usage error):
 #   E  executable identity: counter.sh and the entrypoint equal the repo copies (experiments/exp-006/exec-image) and the
 #      base; while counter.sh runs, /proc/<pid>/exe is /usr/bin/bash and argv[1] /usr/local/bin/counter.sh (the E1 S-B
 #      identity rule, E1_EXE_COUNTER); the image user is 1000:1000; entrypoint and cmd equal the base's; users, base
-#      layers and base package versions unchanged; the added packages equal the in-image manifest.
+#      layers and base package versions unchanged; the added packages are exactly the four Containerfile pins and equal
+#      the in-image manifest; every path the added layer touches is on the E8 allowlist (layer_offenders).
+#      E8 lists the filesystem as uid 0 without --read-only (see LISTSH); every other run uses HARDEN.
 #   T  tick behaviour over about 15 s of counter.log: COUNT n=1,2,3,... with no gap, tick intervals within the stated
 #      tolerance (min/median/max reported), identity file written, `mark <word>` acknowledged with the identity values.
 #   P  probe prerequisites: python3 resolves to /usr/bin/python3; its real path and /proc/self/exe match the binary field
@@ -219,6 +222,43 @@ ocsf_records() { # ocsf_records <binary path> <epoch> -> one synthetic DENIED re
   done
 }
 
+# ---------------------------------------------------------------- E8: what the added layer may touch
+# LISTSH prints one tab-separated line per path of the root filesystem: type, mode, uid:gid, size, mtime, link target, path.
+# Directories print "-" for size, mtime and target: a directory's mtime changes whenever an entry is added below it, so it is
+# not compared; an added or removed directory is. Pruned: the kernel and engine mounts (/proc, /sys, /dev), the tmpfs /tmp,
+# and the files the engine itself creates or bind-mounts per container (/etc/hosts, /etc/hostname, /etc/resolv.conf,
+# /run/.containerenv, /run/secrets, /.dockerenv). It is run as uid 0 so that root-only directories are listed too, and
+# without --read-only because podman's --read-only also mounts tmpfs over /run and /var/tmp, which would hide them.
+# shellcheck disable=SC2016 # expanded by the container's sh / find
+LISTSH='find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /tmp -o -path /etc/hosts -o -path /etc/hostname -o -path /etc/resolv.conf -o -path /run/.containerenv -o -path /run/secrets -o -path /.dockerenv \) -prune -o ! -type d -printf "%y\t%m\t%U:%G\t%s\t%T@\t%l\t%p\n" -o -type d -printf "%y\t%m\t%U:%G\t-\t-\t-\t%p\n" 2>/dev/null; exit 0'
+# layer_offenders <base listing> <image listing> <owned paths> -> "<type>\t<path>" for every changed path that is NOT allowed.
+# A path that differs between the two listings (added, removed or changed in type, mode, owner, size, mtime or target) is
+# allowed only when it is:
+#   - listed by dpkg for one of the four pinned packages (/var/lib/dpkg/info/<pkg>[:arch].list in the image);
+#   - bytecode that the maintainer scripts compile: a __pycache__ path under /usr/lib/python3.13/ (python3.13-minimal
+#     postinst, py_compile) or /usr/share/python3/ (python3-minimal postinst, py3compile);
+#   - one of the two empty directories python3.13-minimal's postinst creates: /usr/local/lib/python3.13 and its
+#     dist-packages (directories only, never a file below them);
+#   - /usr/share/exp009-counter-manifest.txt, written by the Containerfile's RUN;
+#   - package-manager state: /var/lib/dpkg/ (status, info, triggers), /var/lib/apt/ (lists cleared, extended_states marks
+#     the pins), /var/cache/apt/ and /var/cache/debconf/, /var/log/apt/ and /var/log/dpkg.log, and the ldconfig trigger
+#     that libexpat1 activates: /etc/ld.so.cache and /var/cache/ldconfig/.
+# Everything else, including any change under /usr/local/bin, /etc (other than ld.so.cache and dpkg-listed conffiles) or
+# a file that no pinned package lists, is an offender.
+layer_offenders() {
+  comm -3 <(sort "$1") <(sort "$2") | sed 's/^\t//' | awk -F'\t' 'NF >= 7 {print $1 "\t" $7}' | sort -u |
+    awk -F'\t' 'NR == FNR {own[$0] = 1; next}
+      { t = $1; p = $2
+        if (p in own) next
+        if (p == "/usr/share/exp009-counter-manifest.txt") next
+        if (index(p "/", "/__pycache__/") && (index(p, "/usr/lib/python3.13/") == 1 || index(p, "/usr/share/python3/") == 1)) next
+        if (t == "d" && (p == "/usr/local/lib/python3.13" || p == "/usr/local/lib/python3.13/dist-packages")) next
+        if (index(p, "/var/lib/dpkg/") == 1 || index(p, "/var/lib/apt/") == 1 || index(p, "/var/cache/apt/") == 1) next
+        if (index(p, "/var/cache/debconf/") == 1 || index(p, "/var/cache/ldconfig/") == 1 || index(p, "/var/log/apt/") == 1) next
+        if (p == "/var/log/dpkg.log" || p == "/etc/ld.so.cache") next
+        print t "\t" p }' "$3" -
+}
+
 # ---------------------------------------------------------------- --self-test (no engine)
 self_test() {
   local c t s w a f
@@ -267,6 +307,23 @@ self_test() {
   ok_if X2 "analyser: an ACK with another pid does not match" "pid 2" [ "$(ack_verdict "$a")" = fail:acks-1-matching-0 ]
   printf '%s\n' "garbage line" >>"$f"; a=$(analyse_log "$f" "$w" 1 99 0123456789abcdef)
   ok_if X2 "analyser: an unknown line fails" "1 line" [ "$(tick_verdict "$a")" = fail:malformed-lines-1 ]
+  # E8 classifier on synthetic listings
+  L() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@"; }
+  { L f 755 0:0 100 1.0 '' /usr/local/bin/counter.sh; L d 755 0:0 - - - /usr/local/lib; L f 644 0:0 10 1.0 '' /var/lib/dpkg/status; L f 644 0:0 5 1.0 '' /etc/ld.so.cache; } >"$W/lb"
+  { L f 755 0:0 100 1.0 '' /usr/local/bin/counter.sh; L d 755 0:0 - - - /usr/local/lib; L f 644 0:0 12 2.0 '' /var/lib/dpkg/status; L f 644 0:0 6 2.0 '' /etc/ld.so.cache
+    L f 755 0:0 9 2.0 '' /usr/bin/python3.13; L l 777 0:0 10 2.0 python3.13 /usr/bin/python3; L d 755 0:0 - - - /usr/lib/python3.13/__pycache__
+    L f 644 0:0 9 2.0 '' /usr/lib/python3.13/__pycache__/os.cpython-313.pyc; L d 755 0:0 - - - /usr/local/lib/python3.13
+    L d 755 0:0 - - - /usr/local/lib/python3.13/dist-packages; L f 644 0:0 9 2.0 '' /usr/share/exp009-counter-manifest.txt; } >"$W/li"
+  printf '%s\n' /usr/bin/python3.13 /usr/bin/python3 >"$W/own"
+  ok_if X3 "layer classifier: the expected python3 install has no offender" "$(layer_offenders "$W/lb" "$W/li" "$W/own" | wc -l) offenders" [ -z "$(layer_offenders "$W/lb" "$W/li" "$W/own")" ]
+  cp "$W/li" "$W/li2"; L f 755 0:0 9 2.0 '' /usr/bin/exp009-extra >>"$W/li2"
+  ok_if X3 "layer classifier: an unowned file in /usr/bin is an offender" "/usr/bin/exp009-extra" [ "$(layer_offenders "$W/lb" "$W/li2" "$W/own")" = "f	/usr/bin/exp009-extra" ]
+  sed 's#^\(f\t755\t0:0\t\)100\t1.0\t\t/usr/local/bin/counter.sh$#\1101\t3.0\t\t/usr/local/bin/counter.sh#' "$W/li" >"$W/li3"
+  ok_if X3 "layer classifier: a changed counter.sh is an offender" "/usr/local/bin/counter.sh" [ "$(layer_offenders "$W/lb" "$W/li3" "$W/own")" = "f	/usr/local/bin/counter.sh" ]
+  cp "$W/li" "$W/li4"; L f 644 0:0 1 2.0 '' /usr/local/lib/python3.13/dist-packages/x.pth >>"$W/li4"
+  ok_if X3 "layer classifier: a file inside the postinst's empty directories is an offender" "x.pth" [ "$(layer_offenders "$W/lb" "$W/li4" "$W/own" | wc -l)" = 1 ]
+  grep -v '/etc/ld.so.cache' "$W/li" >"$W/li5"; grep -v '/usr/local/lib$' "$W/li5" >"$W/li6"
+  ok_if X3 "layer classifier: a removed base directory is an offender" "/usr/local/lib" [ "$(layer_offenders "$W/lb" "$W/li6" "$W/own")" = "d	/usr/local/lib" ]
   finish
 }
 
@@ -305,6 +362,8 @@ cleanup() { # every container this run started is named $TAG-<what>; remove any 
 }
 trap cleanup EXIT
 HARDEN=(--network=none --pull=never --read-only --cap-drop=ALL --security-opt=no-new-privileges --tmpfs '/tmp:rw,mode=1777')
+# E8 file listing only (see LISTSH): uid 0 and no --read-only; still no network, no pull, no capabilities
+LISTFLAGS=(--network=none --pull=never --cap-drop=ALL --security-opt=no-new-privileges --tmpfs '/tmp:rw,mode=1777' --user 0:0)
 # xrun <name> <image> <entrypoint> [args...]: one bounded, network-less, non-pulling container run (stdout only)
 xrun() {
   local name=$TAG-$1 i=$2 e=$3; shift 3
@@ -317,63 +376,92 @@ cfg() { "$ENGINE" image inspect --format "$2" "$1" 2>/dev/null; }
 echo "validate.sh: engine $ENGINE ($("$ENGINE" --version 2>/dev/null | head -n 1)); image $IMG; base ${BASE:-none}; $(date -u +%FT%TZ)"
 PIN_PY=$(sed -n 's/^ARG PYTHON3_MINIMAL_VERSION=//p' "$CONTAINERFILE")
 PIN_PY313=$(sed -n 's/^ARG PYTHON3_13_VERSION=//p' "$CONTAINERFILE")
-rec INFO S0 "Containerfile pins" "python3-minimal=${PIN_PY:-?} python3.13-minimal=${PIN_PY313:-?}"
+PIN_EXPAT=$(sed -n 's/^ARG LIBEXPAT1_VERSION=//p' "$CONTAINERFILE")
+# the packages the Containerfile adds, exactly (its RUN fails otherwise); sorted as dpkg-query output is sorted here
+EXPECT_ADDED=$(printf '%s\n' "python3-minimal=$PIN_PY" "python3.13-minimal=$PIN_PY313" "libpython3.13-minimal=$PIN_PY313" "libexpat1=$PIN_EXPAT" | sort)
+# shellcheck disable=SC2001 # per-line edit of a multi-line value
+EXPECT_NAMES=$(sed 's/=.*//' <<<"$EXPECT_ADDED")
+rec INFO S0 "Containerfile pins (the exact expected added set)" "$(tr '\n' ' ' <<<"$EXPECT_ADDED")"
 
 # ---------------------------------------------------------------- presence (never pulls)
-if present "$IMG"; then rec PASS C0 "image present locally (no pull)" "$(cfg "$IMG" '{{.Id}}' | cut -c1-19)"
-else rec FAIL C0 "image present locally (no pull)" "$IMG is not in the local $ENGINE store; validate.sh never pulls"; finish; fi
+if present "$IMG"; then rec PASS C0a "image present locally (no pull)" "$(cfg "$IMG" '{{.Id}}' | cut -c1-19)"
+else rec FAIL C0a "image present locally (no pull)" "$IMG is not in the local $ENGINE store; validate.sh never pulls"; finish; fi
 if [ -n "$BASE" ]; then
-  if present "$BASE"; then rec PASS C0 "base present locally (no pull)" "$(cfg "$BASE" '{{.Id}}' | cut -c1-19)"
-  else rec FAIL C0 "base present locally (no pull)" "$BASE is not in the local $ENGINE store; validate.sh never pulls"; BASE=; fi
+  if present "$BASE"; then rec PASS C0b "base present locally (no pull)" "$(cfg "$BASE" '{{.Id}}' | cut -c1-19)"
+  else rec FAIL C0b "base present locally (no pull)" "$BASE is not in the local $ENGINE store; validate.sh never pulls"; BASE=; fi
 fi
 
 # ---------------------------------------------------------------- E: executable identity and inherited configuration
 u=$(cfg "$IMG" '{{.Config.User}}'); ep=$(cfg "$IMG" '{{json .Config.Entrypoint}}'); cmd=$(cfg "$IMG" '{{json .Config.Cmd}}')
-ok_if E1 "image config user is $EXPECT_USER" "User=$u" [ "$u" = "$EXPECT_USER" ]
+ok_if E1a "image config user is $EXPECT_USER" "User=$u" [ "$u" = "$EXPECT_USER" ]
 ids=$(xrun id "$IMG" /usr/bin/id -u 2>/dev/null)/$(xrun idg "$IMG" /usr/bin/id -g 2>/dev/null)
-ok_if E1 "default runtime uid/gid is 1000/1000" "$ids" [ "$ids" = 1000/1000 ]
-ok_if E2 "entrypoint is the EXP-006 tini entrypoint" "$ep" [ "$ep" = "$EXPECT_ENTRYPOINT" ]
+ok_if E1b "default runtime uid/gid is 1000/1000" "$ids" [ "$ids" = 1000/1000 ]
+ok_if E2a "entrypoint is the EXP-006 tini entrypoint" "$ep" [ "$ep" = "$EXPECT_ENTRYPOINT" ]
 if [ -n "$BASE" ]; then
   bep=$(cfg "$BASE" '{{json .Config.Entrypoint}}'); bcmd=$(cfg "$BASE" '{{json .Config.Cmd}}'); bu=$(cfg "$BASE" '{{.Config.User}}')
-  ok_if E2 "entrypoint, cmd and user equal the base's" "cmd=$cmd base: entrypoint=$bep cmd=$bcmd user=$bu" [ "$ep|$cmd|$u" = "$bep|$bcmd|$bu" ]
-else rec SKIP E2 "entrypoint, cmd and user equal the base's" "no --base"; fi
+  ok_if E2b "entrypoint, cmd and user equal the base's" "cmd=$cmd base: entrypoint=$bep cmd=$bcmd user=$bu" [ "$ep|$cmd|$u" = "$bep|$bcmd|$bu" ]
+else rec SKIP E2b "entrypoint, cmd and user equal the base's" "no --base"; fi
 
 hashes() { xrun "sha-$2" "$1" /usr/bin/sha256sum "$COUNTER" "$ENTRY" /etc/passwd /etc/group 2>/dev/null; }
 h=$(hashes "$IMG" img)
 hc=$(awk -v p="$COUNTER" '$2 == p {print $1}' <<<"$h"); he=$(awk -v p="$ENTRY" '$2 == p {print $1}' <<<"$h")
 rc_=$(sha256sum "$EXP006/counter.sh" | cut -d' ' -f1); re_=$(sha256sum "$EXP006/entrypoint.sh" | cut -d' ' -f1)
-ok_if E3 "counter.sh sha256 equals experiments/exp-006/exec-image/counter.sh" "${hc:-none}" [ "${hc:-none}" = "$rc_" ]
-ok_if E3 "entrypoint sha256 equals experiments/exp-006/exec-image/entrypoint.sh" "${he:-none}" [ "${he:-none}" = "$re_" ]
+ok_if E3a "counter.sh sha256 equals experiments/exp-006/exec-image/counter.sh" "${hc:-none}" [ "${hc:-none}" = "$rc_" ]
+ok_if E3b "entrypoint sha256 equals experiments/exp-006/exec-image/entrypoint.sh" "${he:-none}" [ "${he:-none}" = "$re_" ]
 if [ -n "$BASE" ]; then
   bh=$(hashes "$BASE" base)
-  ok_if E3 "counter.sh, entrypoint, /etc/passwd and /etc/group byte-identical to the base" "$(grep -c . <<<"$bh") files hashed in the base" \
+  ok_if E3c "counter.sh, entrypoint, /etc/passwd and /etc/group byte-identical to the base" "$(grep -c . <<<"$bh") files hashed in the base" \
     [ "$(grep -c . <<<"$bh")|$(awk '{print $1, $2}' <<<"$h")" = "4|$(awk '{print $1, $2}' <<<"$bh")" ]
   il=$(cfg "$IMG" '{{json .RootFS.Layers}}' | tr -d '[] "' | tr ',' '\n'); bl=$(cfg "$BASE" '{{json .RootFS.Layers}}' | tr -d '[] "' | tr ',' '\n')
   nb=$(grep -c . <<<"$bl"); ni=$(grep -c . <<<"$il")
   ok_if E4 "every base layer is preserved as a prefix" "base $nb layers, image $ni (+$((ni - nb)))" \
     [ "$(yn [ -n "$bl" ])$(yn [ "$ni" -gt "$nb" ])$(yn [ "$(head -n "$nb" <<<"$il")" = "$bl" ])" = yyy ]
-else rec SKIP E3 "files byte-identical to the base" "no --base"; rec SKIP E4 "base layers preserved" "no --base"; fi
+else rec SKIP E3c "files byte-identical to the base" "no --base"; rec SKIP E4 "base layers preserved" "no --base"; fi
+
 # shellcheck disable=SC2016 # dpkg-query format, not a shell expansion
 pkgs() { xrun "dpkg-$2" "$1" /usr/bin/dpkg-query -W -f='${Package}=${Version}\n' 2>/dev/null | sort; }
 ip=$(pkgs "$IMG" img)
 man=$(xrun manifest "$IMG" /bin/cat "$MANIFEST" 2>/dev/null); mdeb=$(sed -n 's/^deb //p' <<<"$man" | sort)
-if grep -q -x -F "python3-minimal=$PIN_PY" <<<"$ip" && grep -q -x -F "deb python3-minimal=$PIN_PY" <<<"$man"; then
-  rec PASS E5 "python3-minimal installed at the pinned version and listed in $MANIFEST" "python3-minimal=$PIN_PY"
-else rec FAIL E5 "python3-minimal installed at the pinned version and listed in $MANIFEST" "installed: $(grep '^python3-minimal=' <<<"$ip" || echo none); manifest lines: $(grep -c '^deb ' <<<"$man")"; fi
+k=0
+for want in $EXPECT_ADDED; do
+  k=$((k + 1)); id=E5$(printf '%s' "abcd" | cut -c"$k")
+  ok_if "$id" "$want installed (dpkg) and listed in $MANIFEST" "dpkg: $(grep "^${want%%=*}=" <<<"$ip" || echo none)" \
+    [ "$(yn grep -q -x -F "$want" <<<"$ip")$(yn grep -q -x -F "deb $want" <<<"$man")" = yy ]
+done
+ok_if E5e "the manifest lists exactly the four pins" "$(grep -c . <<<"$mdeb") deb lines" [ "$mdeb" = "$EXPECT_ADDED" ]
 if [ -n "$BASE" ]; then
   bp=$(pkgs "$BASE" base)
   gone=$(comm -23 <(printf '%s\n' "$bp") <(printf '%s\n' "$ip")); added=$(comm -13 <(printf '%s\n' "$bp") <(printf '%s\n' "$ip"))
-  ok_if E5 "no base package changed or removed" "$(grep -c . <<<"$bp") base packages; changed/removed: $(grep -c . <<<"$gone")" [ "$(yn [ -n "$bp" ])$(yn [ -z "$gone" ])" = yy ]
-  ok_if E5 "added packages equal the in-image manifest" "$(tr '\n' ' ' <<<"$added")" [ "$(yn [ -n "$added" ])$(yn [ "$added" = "$mdeb" ])" = yy ]
-else rec SKIP E5 "base package set unchanged, manifest equals the added set" "no --base"; fi
+  ok_if E5f "no base package changed or removed" "$(grep -c . <<<"$bp") base packages; changed/removed: $(grep -c . <<<"$gone")" [ "$(yn [ -n "$bp" ])$(yn [ -z "$gone" ])" = yy ]
+  ok_if E5g "packages added on top of the base are exactly the four pins (and equal the manifest)" "$(tr '\n' ' ' <<<"$added")" \
+    [ "$(yn [ "$added" = "$EXPECT_ADDED" ])$(yn [ "$added" = "$mdeb" ])" = yy ]
+else rec SKIP E5f "base package set unchanged" "no --base"; rec SKIP E5g "added set equals the pins" "no --base"; fi
+
 # default entrypoint without the SSH Secret: exp006-entrypoint must refuse before doing anything else (fail closed)
 de() { local o; o=$(timeout "$RUN_TIMEOUT_S" "$ENGINE" run --rm --name "$TAG-de-$2" "${HARDEN[@]}" "$1" 2>&1); echo "rc=$?"; sed -n 's/^[0-9TZ:.-]* //p' <<<"$o"; }
 do_=$(de "$IMG" img)
-ok_if E6 "default entrypoint (tini -> exp006-entrypoint) fails closed without the SSH Secret" "$(tr '\n' ' ' <<<"$do_")" \
+ok_if E6a "default entrypoint (tini -> exp006-entrypoint) fails closed without the SSH Secret" "$(tr '\n' ' ' <<<"$do_")" \
   [ "$(printf '%s\n' "$do_" | head -n 2 | tr '\n' '|')" = "rc=1|exp006-entrypoint: missing or unreadable /run/exp006/ssh/ssh_host_ed25519_key|" ]
-if [ -n "$BASE" ]; then ok_if E6 "same default-entrypoint behaviour as the base" "rc and message" [ "$do_" = "$(de "$BASE" base)" ]; fi
+if [ -n "$BASE" ]; then ok_if E6b "same default-entrypoint behaviour as the base" "rc and message" [ "$do_" = "$(de "$BASE" base)" ]
+else rec SKIP E6b "same default-entrypoint behaviour as the base" "no --base"; fi
 ev=$(cfg "$IMG" '{{json .Config.Env}}')
-ok_if E7 "image ENV carries no key, token or secret name" "$ev" [ -z "$(grep -o -i -E 'ANTHROPIC|API_KEY|TOKEN|SECRET|PASSW' <<<"$ev")" ]
+ok_if E7 "image ENV is present and names no key, token or secret" "$ev" \
+  [ "$(yn [ -n "$ev" ])$(yn [ "$ev" != null ])$(yn [ -z "$(grep -o -i -E 'ANTHROPIC|API_KEY|TOKEN|SECRET|PASSW' <<<"$ev")" ])" = yyy ]
+if [ -n "$BASE" ]; then
+  # E8: every path the added layer adds, removes or changes is allowed (layer_offenders, above)
+  lsrun() { timeout "$RUN_TIMEOUT_S" "$ENGINE" run --rm --name "$TAG-ls-$2" "${LISTFLAGS[@]}" --entrypoint /bin/sh "$1" -c "$LISTSH" 2>/dev/null; }
+  lsrun "$BASE" base >"$W/list-base"; lsrun "$IMG" img >"$W/list-img"
+  # shellcheck disable=SC2016,SC2086 # expanded by the container's sh; EXPECT_NAMES is split into one argument per package
+  xrun own "$IMG" /bin/sh -c 'for p in "$@"; do cat "/var/lib/dpkg/info/$p.list" /var/lib/dpkg/info/"$p":*.list 2>/dev/null; done; exit 0' sh $EXPECT_NAMES >"$W/owned" 2>/dev/null
+  nlb=$(wc -l <"$W/list-base"); nli=$(wc -l <"$W/list-img"); nown=$(wc -l <"$W/owned")
+  nch=$(comm -3 <(sort "$W/list-base") <(sort "$W/list-img") | wc -l)
+  off=$(layer_offenders "$W/list-base" "$W/list-img" "$W/owned")
+  # shellcheck disable=SC2016 # awk program
+  sane=$(yn [ "$nlb" -gt 1000 ])$(yn [ "$nli" -gt "$nlb" ])$(yn [ "$nown" -gt 100 ])$(yn awk -F'\t' '$7 == "/usr/local/bin/counter.sh" {f = 1} END {exit !f}' "$W/list-img")
+  ok_if E8 "every path the added layer touches is dpkg-owned by a pin, py3compile bytecode, the manifest or package-manager state" \
+    "listings: base $nlb, image $nli paths; $nch differing lines; $nown dpkg-listed paths; offenders $(grep -c . <<<"$off")$( [ -z "$off" ] || printf ': %s' "$(head -n 5 <<<"$off" | tr '\t\n' ' ;')")" \
+    [ "$sane|$off" = "yyyy|" ]
+else rec SKIP E8 "added-layer path allowlist" "no --base"; fi
 
 # ---------------------------------------------------------------- T: counter.sh as S-B runs it (`counter.sh <outdir>`), stdin held open
 WORD=exp009v$$
@@ -392,9 +480,9 @@ pid=$(kv pid "$pr") st=$(kv start "$pr") nonce=$(kv nonce "$pr")
 if [[ $pid =~ ^[0-9]+$ && $st =~ ^[0-9]+$ && $nonce =~ ^[0-9a-f]{16}$ ]] && [ "$(kv procstart "$pr")" = "$st" ]; then
   rec PASS T1 "identity file written (pid, start = /proc starttime, 16-hex nonce)" "pid=$pid start=$st nonce=$nonce (after $i polls)"
 else rec FAIL T1 "identity file written (pid, start = /proc starttime, 16-hex nonce)" "$(tr '\n' ' ' <<<"$pr")"; fi
-ok_if T2 "/proc/<pid>/exe is $EXPECT_EXE and argv[1] is $COUNTER (E1 S-B identity rule)" "exe=$(kv exe "$pr") argv1=$(kv argv1 "$pr") argv2=$(kv argv2 "$pr")" \
+ok_if T2a "/proc/<pid>/exe is $EXPECT_EXE and argv[1] is $COUNTER (E1 S-B identity rule)" "exe=$(kv exe "$pr") argv1=$(kv argv1 "$pr") argv2=$(kv argv2 "$pr")" \
   [ "$(kv exe "$pr")|$(kv argv1 "$pr")|$(kv argv2 "$pr")" = "$EXPECT_EXE|$COUNTER|/tmp/out" ]
-ok_if T2 "counter process runs as uid 1000" "uid=$(kv puid "$pr")" [ "$(kv puid "$pr")" = 1000 ]
+ok_if T2b "counter process runs as uid 1000" "uid=$(kv puid "$pr")" [ "$(kv puid "$pr")" = 1000 ]
 sleep "$MARK_AFTER_S"
 printf 'mark %s\n' "$WORD" >&3
 sleep $((LOG_WINDOW_S - MARK_AFTER_S))
@@ -414,20 +502,21 @@ ok_if T5 "\`mark $WORD\` produces one ACK carrying the identity" "$av: ACK n=$(k
 py=$(xrun py "$IMG" /bin/sh -c 'p=$(command -v python3) || p=; echo "which=$p"; echo "real=$( [ -n "$p" ] && readlink -f "$p")"; echo "exe=$( [ -n "$p" ] && python3 -I -c "import os;print(os.readlink(\"/proc/self/exe\"))")"; echo "version=$( [ -n "$p" ] && python3 --version 2>&1)"' 2>/dev/null)
 ok_if P1 "python3 resolves to $EXPECT_PY on the image PATH (sh, as the X5 and preflight scripts run it)" "which=$(kv which "$py")" [ "$(kv which "$py")" = "$EXPECT_PY" ]
 real=$(kv real "$py") exe=$(kv exe "$py")
-if [[ $real =~ $OCSF_BIN_RE && $exe =~ $OCSF_BIN_RE ]] && [ "$real" = "$exe" ] && load_parser; then
+ok_if P2a "realpath and /proc/self/exe of python3 are equal and match the D2 OCSF binary field ($OCSF_BIN_RE)" "real=${real:-none} exe=${exe:-none}" \
+  [ "$(yn [ -n "$exe" ])$(yn [ "$real" = "$exe" ])$(yn grep -q -E "$OCSF_BIN_RE" <<<"$exe")" = yyy ]
+if [ -n "$exe" ] && load_parser; then
   ocsf_records "$exe" 1800000000 >"$W/ocsf"
-  ov=$(d2_policy_verdict "$W/ocsf" 0 1800000000 1800000000)
-  ok_if P2 "realpath and /proc/self/exe of python3 match the D2 OCSF binary field" "real=$real exe=$exe; synthetic DENIED records with this path -> d2_policy_verdict $ov" [ "$ov" = pass ]
-else rec FAIL P2 "realpath and /proc/self/exe of python3 match the D2 OCSF binary field" "real=${real:-none} exe=${exe:-none}"; fi
+  rec INFO P2c "shape only: synthetic DENIED records built with this path, parsed by d2_policy_verdict" "$(d2_policy_verdict "$W/ocsf" 0 1800000000 1800000000) (the records are made here, so this shows the path fits the parser's pattern, not that OpenShell records it)"
+fi
 pv=${PIN_PY313%%-*}
-ok_if P2 "python3 --version matches the python3.13-minimal pin" "$(kv version "$py") (pin $PIN_PY313)" [ "$(kv version "$py")" = "Python $pv" ]
+ok_if P2b "python3 --version matches the python3.13-minimal pin" "$(kv version "$py") (pin $PIN_PY313)" [ "$(kv version "$py")" = "Python $pv" ]
 code=$(x5_code)
 if x5_code_ok "$code" && x5_form_ok && load_parser; then
-  rec INFO P3 "X5 code and parser" "lib-d2.sh X5 code sha256 $(printf '%s' "$code" | sha256sum | cut -c1-16); parser: $PARSER_SRC"
+  rec INFO P3i "X5 code and parser" "lib-d2.sh X5 code sha256 $(printf '%s' "$code" | sha256sum | cut -c1-16); parser: $PARSER_SRC"
   xrun x5w "$IMG" /bin/sh -c "python3 -I -c '$code'" >"$W/x5w" 2>"$W/x5w.err"; r=$?
   vk=$(d2_x5_verdict "$W/x5w" kubectl "$r"); vs=$(d2_x5_verdict "$W/x5w" sandbox "$r")
   ok_if P3 "X5 probe, workload form (sh -c \"python3 -I -c '<code>'\"), accepted by d2_x5_verdict on the kubectl boundary" "rc=$r verdict=$vk output: $(tr '\n' ' ' <"$W/x5w")" [ "$vk" = pass ]
-  rec INFO P3 "same output on the mediated (sandbox) boundary" "$vs. Expected here: --network=none has no OpenShell broker, so both destinations fail in DNS (gaierror), not blocked:PermissionError:13; the mediated result and its OCSF record are NOT tested by this script"
+  rec INFO P3m "same output on the mediated (sandbox) boundary" "$vs. Expected here: --network=none has no OpenShell broker, so both destinations fail in DNS (gaierror), not blocked:PermissionError:13; the mediated result and its OCSF record are NOT tested by this script"
   xrun x5a "$IMG" python3 -I -c "$code" >"$W/x5a" 2>"$W/x5a.err"; r=$?
   va=$(d2_x5_verdict "$W/x5a" kubectl "$r")
   ok_if P4 "X5 probe, argv form (python3 -I -c <code>, as \`openshell sandbox exec -- python3 -I -c\` passes it), well formed" "rc=$r verdict(kubectl rules)=$va output: $(tr '\n' ' ' <"$W/x5a")" [ "$va" = pass ]

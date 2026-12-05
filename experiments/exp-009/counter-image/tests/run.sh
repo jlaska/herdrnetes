@@ -25,19 +25,23 @@ base=$(sed -n 's/^ARG BASE_IMAGE=//p' "$CF")
 chk "exactly one FROM, and it is FROM \${BASE_IMAGE}" "1 FROM \${BASE_IMAGE}" "$(grep -c '^FROM ' "$CF") $(grep '^FROM ' "$CF")"
 chk "BASE_IMAGE is digest-pinned" 1 "$(grep -c -E "^ARG BASE_IMAGE=$DIGEST_RE\$" "$CF")"
 chk "BASE_IMAGE equals the current counter pin (exp-008 stage-d sandbox-counter.env)" "$pin" "$base"
-for a in PYTHON3_MINIMAL_VERSION PYTHON3_13_VERSION; do
+for a in PYTHON3_MINIMAL_VERSION PYTHON3_13_VERSION LIBEXPAT1_VERSION; do
   v=$(sed -n "s/^ARG $a=//p" "$CF")
   if [[ $v =~ ^([0-9]+:)?[0-9][A-Za-z0-9.+~]*-[A-Za-z0-9.+~]+$ ]]; then ok "$a is an exact Debian version ($v)"; else bad "$a is not an exact Debian version: [$v]"; fi
 done
-chk "python3-minimal is installed at the pinned ARG" 1 "$(grep -c -F '"python3-minimal=${PYTHON3_MINIMAL_VERSION}"' "$CF")"
-chk "python3.13-minimal and libpython3.13-minimal are installed at the pinned ARG" 2 "$(grep -c -E '"(lib)?python3\.13-minimal=\$\{PYTHON3_13_VERSION\}"' "$CF")"
+inst() { sed -n '/apt-get install -y --no-install-recommends/,/rm -rf \/var\/lib\/apt\/lists/p' "$CF"; }   # the install command's lines
+chk "python3-minimal is installed at the pinned ARG" 1 "$(inst | grep -c -F '"python3-minimal=${PYTHON3_MINIMAL_VERSION}"')"
+chk "python3.13-minimal and libpython3.13-minimal are installed at the pinned ARG" 2 "$(inst | grep -c -E '"(lib)?python3\.13-minimal=\$\{PYTHON3_13_VERSION\}"')"
+chk "libexpat1 is installed at the pinned ARG" 1 "$(inst | grep -c -F '"libexpat1=${LIBEXPAT1_VERSION}"')"
+chk "the install names exactly four packages" 4 "$(inst | grep -c -E '^      "[a-z0-9.+-]+=\$\{[A-Z0-9_]+\}"')"
+chk "the RUN fails the build unless the added set is exactly the four pins" 1 "$(grep -c -F 'added packages are not exactly the pins' "$CF")"
 lno() { grep -n -F -e "$1" "$CF" | head -n 1 | cut -d: -f1; }
 lp=$(lno 'apt-cache policy python3-minimal'); li=$(lno 'apt-get install -y --no-install-recommends'); lr=$(lno 'rm -rf /var/lib/apt/lists/*'); lm=$(lno '>/usr/share/exp009-counter-manifest.txt')
 if [ -n "$lp" ] && [ -n "$li" ] && [ -n "$lr" ] && [ -n "$lm" ] && [ "$lp" -lt "$li" ] && [ "$li" -lt "$lr" ] && [ "$lr" -lt "$lm" ]; then
   ok "apt-cache policy, then install, then apt lists cleared, then manifest written (lines $lp $li $lr $lm)"
 else bad "apt-cache policy / install / lists cleared / manifest order (lines ${lp:-?} ${li:-?} ${lr:-?} ${lm:-?})"; fi
 chk "the RUN fails the build when a base package changes" 1 "$(grep -c -F 'base packages changed or removed' "$CF")"
-chk "instruction sequence: ARG FROM ARG ARG ARG USER RUN LABEL USER" "ARG FROM ARG ARG ARG USER RUN LABEL USER" "$(ins | tr '\n' ' ' | sed 's/ $//')"
+chk "instruction sequence: ARG FROM ARG ARG ARG ARG USER RUN LABEL USER" "ARG FROM ARG ARG ARG ARG USER RUN LABEL USER" "$(ins | tr '\n' ' ' | sed 's/ $//')"
 chk "root only for the install: USER 0 before the RUN, USER 1000:1000 last" "USER 0|USER 1000:1000" "$(grep -E '^USER ' "$CF" | tr '\n' '|' | sed 's/|$//')"
 chk "no ENTRYPOINT, CMD, COPY, ADD, ENV, SHELL, WORKDIR, VOLUME or EXPOSE (all inherited from the base)" 0 "$(ins | grep -c -E '^(ENTRYPOINT|CMD|COPY|ADD|ENV|SHELL|WORKDIR|VOLUME|EXPOSE)$')"
 
@@ -65,52 +69,83 @@ print("steps=" + "|".join(s))' "$WF" 2>&1)
   STEPS=$(sed -n 's/^steps=//p' <<<"$o" | tr '|' '\n')
 else skip "pyyaml not available offline (structural YAML checks)"; STEPS=$(sed -n 's/^      - name: //p; s/^      - uses: //p' "$WF"); fi
 pos() { grep -n -x -F -e "$1" <<<"$STEPS" | head -n 1 | cut -d: -f1; }
-p0=$(pos 'Refuse a placeholder SOURCE_SHA'); pc=$(pos 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'); pv=$(pos 'Verify the checkout is the pinned source commit')
-pb=$(pos 'Build'); pva=$(pos 'Validate (validate.sh)'); pl=$(pos 'Log in to GHCR (GITHUB_TOKEN)'); pp=$(pos 'Push and report digest')
-if [ -n "$p0$pc$pv$pb$pva$pl$pp" ] && [ "${p0:-99}" = 1 ] && [ "${pc:-0}" -gt "${p0:-99}" ] && [ "${pv:-0}" -gt "${pc:-99}" ] && [ "${pb:-0}" -gt "${pv:-99}" ] \
-  && [ "${pva:-0}" -gt "${pb:-99}" ] && [ "${pl:-0}" -gt "${pva:-99}" ] && [ "${pp:-0}" -gt "${pl:-99}" ] && [ "$pp" = "$(grep -c . <<<"$STEPS")" ]; then
-  ok "step order: placeholder refusal, checkout, source verify, ..., build, validate, then login, then push (last)"
-else bad "step order (refuse=$p0 checkout=$pc verify=$pv build=$pb validate=$pva login=$pl push=$pp)"; fi
+ORDER=('Refuse a non-main dispatch or a placeholder SOURCE_SHA' 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+  'Verify the checkout is the pinned source commit on main' 'Verify the Containerfile base pin equals BASE_IMAGE'
+  'Pull the base image (anonymous, by digest, before any login)' 'Build' 'Validate (validate.sh)'
+  'Refuse an existing tag (anonymous, before login)' 'Log in to GHCR (GITHUB_TOKEN)' 'Push and report digest'
+  'Re-validate the published digest (anonymous pull by digest)')
+got=; for st in "${ORDER[@]}"; do got="$got $(pos "$st")"; done
+chk "steps, in this exact order: main/placeholder refusal, checkout, verify on main, base pin, base pull, build, validate, tag-free check, login, push, re-validate" \
+  " 1 2 3 4 5 6 7 8 9 10 11|11" "$got|$(grep -c . <<<"$STEPS")"
 chk "no always(), continue-on-error or if: anywhere" 0 "$(grep -c -E 'always\(\)|continue-on-error|^ +if:' "$WF")"
 chk "the only secret is GITHUB_TOKEN" "secrets.GITHUB_TOKEN" "$(grep -o -E 'secrets\.[A-Za-z_]+' "$WF" | sort -u | tr '\n' ' ' | sed 's/ $//')"
 chk "docker login appears once, in the login step, after validation" 1 "$(grep -c 'docker login' "$WF")"
-chk "validate step runs the self-test and validate.sh --engine docker --base \$BASE_IMAGE \$IMAGE:\$TAG" 2 "$(grep -c -E '^          bash "\$CONTEXT/validate.sh" (--self-test|--engine docker --base "\$BASE_IMAGE" "\$IMAGE:\$TAG")$' "$WF")"
+chk "validate.sh runs three times: self-test, local build, published digest (all --engine docker --base \$BASE_IMAGE)" 3 "$(grep -c -E '^          bash "\$CONTEXT/validate.sh" (--self-test|--engine docker --base "\$BASE_IMAGE" ("\$IMAGE:\$TAG"|"\$ref"))$' "$WF")"
+chk "checkout has fetch-depth: 0 and persist-credentials: false" 2 "$(grep -c -E '^          (fetch-depth: 0|persist-credentials: false)$' "$WF")"
 chk "push target is ghcr.io/jlaska/herdrnetes-exec:exp009-counter-py1" "ghcr.io/jlaska/herdrnetes-exec exp009-counter-py1" "$(sed -n 's/^  IMAGE: //p' "$WF") $(sed -n 's/^  TAG: //p' "$WF")"
 chk "workflow BASE_IMAGE equals the Containerfile pin" "$base" "$(sed -n 's/^  BASE_IMAGE: //p' "$WF")"
 sha=$(sed -n 's/^  SOURCE_SHA: //p' "$WF")
 if [[ $sha =~ ^[0-9a-f]{40}$ ]]; then skip "SOURCE_SHA is set ($sha): the placeholder check below uses a synthetic placeholder"; else ok "SOURCE_SHA is still a placeholder in this proposal ($sha)"; fi
-# the step scripts themselves, executed with a git shim (no real git)
+# the step scripts themselves, executed with `git` and `docker` replaced by shell functions (no binary is executed)
 step_run() { awk -v n="      - name: $1" '$0 == n {f = 1; next} f && /^        run: \|$/ {r = 1; next} r && /^          / {print substr($0, 11); next} r && /^ {0,8}[^ ]/ {exit} f && /^      - / {exit}' "$WF"; }
-s0=$(step_run 'Refuse a placeholder SOURCE_SHA'); s1=$(step_run 'Verify the checkout is the pinned source commit')
+s0=$(step_run 'Refuse a non-main dispatch or a placeholder SOURCE_SHA'); s1=$(step_run 'Verify the checkout is the pinned source commit on main')
+s2=$(step_run 'Refuse an existing tag (anonymous, before login)'); s3=$(step_run 'Push and report digest'); s4=$(step_run 'Re-validate the published digest (anonymous pull by digest)')
 H=0123456789abcdef0123456789abcdef01234567
-# sr <script> <SOURCE_SHA> <fake HEAD>: run a step script with `git` replaced by a shell function (no git binary is executed)
-GITSHIM='git() { if [ "$*" = "rev-parse HEAD" ]; then echo "$FAKE_HEAD"; else echo "git shim: unexpected git $*" >&2; return 99; fi; }'
-sr() { (cd "$SC" && env -i PATH=/usr/bin:/bin SOURCE_SHA="$2" FAKE_HEAD="$3" bash -c "$GITSHIM
-$1" >/dev/null 2>&1); echo $?; }
-[ -n "$s0" ] && [ -n "$s1" ] && ok "extracted the two source-pin step scripts" || bad "could not extract the source-pin step scripts"
+# git: rev-parse HEAD -> FAKE_HEAD; fetch -> FAKE_FETCH rc; rev-parse --verify -> 0; merge-base --is-ancestor -> FAKE_ANC rc
+GITSHIM='git() { case "$*" in "rev-parse HEAD") echo "$FAKE_HEAD" ;; fetch\ *) return "${FAKE_FETCH:-0}" ;; "rev-parse --verify --quiet refs/remotes/exp009/main") echo x ;;
+  "merge-base --is-ancestor $SOURCE_SHA refs/remotes/exp009/main") return "${FAKE_ANC:-0}" ;; *) echo "git shim: unexpected git $*" >&2; return 99 ;; esac; }'
+# docker manifest inspect -> prints FAKE_MI_OUT, returns FAKE_MI_RC
+DOCKERSHIM='docker() { [ "$1 $2" = "manifest inspect" ] || return 99; printf "%s\n" "$FAKE_MI_OUT"; return "$FAKE_MI_RC"; }'
+# sr <script> <SOURCE_SHA> <fake HEAD> [VAR=value...]: GITHUB_REF defaults to refs/heads/main
+sr() { local sc=$1 sh=$2 hd=$3; shift 3
+  (cd "$SC" && env -i PATH=/usr/bin:/bin GITHUB_REF=refs/heads/main GITHUB_SERVER_URL=https://github.invalid GITHUB_REPOSITORY=o/r IMAGE=i TAG=t \
+    SOURCE_SHA="$sh" FAKE_HEAD="$hd" "$@" bash -c "$GITSHIM
+$DOCKERSHIM
+$sc" >/dev/null 2>&1); echo $?; }
+[ -n "$s0" ] && [ -n "$s1" ] && [ -n "$s2" ] && [ -n "$s3" ] && [ -n "$s4" ] && ok "extracted the five step scripts under test" || bad "could not extract the step scripts"
 chk "placeholder SOURCE_SHA fails the first step (fail closed)" 1 "$(sr "$s0" "$sha" "$H")"
 chk "synthetic placeholder fails the first step" 1 "$(sr "$s0" REPLACE-WITH-REVIEWED-SQUASH-COMMIT-ON-MAIN "$H")"
 chk "short or upper-case SHA fails the first step" "1 1" "$(sr "$s0" 0123456 "$H") $(sr "$s0" "${H^^}" "$H")"
-chk "a 40-hex SOURCE_SHA passes the first step" 0 "$(sr "$s0" "$H" "$H")"
+chk "a 40-hex SOURCE_SHA dispatched from main passes the first step" 0 "$(sr "$s0" "$H" "$H")"
+chk "a dispatch from another ref fails the first step" "1 1 1" "$(sr "$s0" "$H" "$H" GITHUB_REF=refs/heads/agent/x) $(sr "$s0" "$H" "$H" GITHUB_REF=refs/tags/v1) $(sr "$s0" "$H" "$H" GITHUB_REF=)"
 chk "verify step: placeholder fails" 1 "$(sr "$s1" "$sha" "$H")"
 chk "verify step: HEAD != SOURCE_SHA fails" 1 "$(sr "$s1" "$H" ffffffffffffffffffffffffffffffffffffffff)"
-chk "verify step: HEAD == SOURCE_SHA passes" 0 "$(sr "$s1" "$H" "$H")"
+chk "verify step: SOURCE_SHA not on main fails" 1 "$(sr "$s1" "$H" "$H" FAKE_ANC=1)"
+chk "verify step: main cannot be fetched fails" 1 "$(sr "$s1" "$H" "$H" FAKE_FETCH=128)"
+chk "verify step: HEAD == SOURCE_SHA on main passes" 0 "$(sr "$s1" "$H" "$H")"
+chk "tag check: an existing tag fails" 1 "$(sr "$s2" "$H" "$H" FAKE_MI_RC=0 FAKE_MI_OUT='{"schemaVersion":2}')"
+chk "tag check: the registry's not-found passes" "0 0" "$(sr "$s2" "$H" "$H" FAKE_MI_RC=1 FAKE_MI_OUT='no such manifest: i:t') $(sr "$s2" "$H" "$H" FAKE_MI_RC=1 FAKE_MI_OUT='manifest unknown')"
+chk "tag check: any other error fails closed" "1 1" "$(sr "$s2" "$H" "$H" FAKE_MI_RC=1 FAKE_MI_OUT='unauthorized: authentication required') $(sr "$s2" "$H" "$H" FAKE_MI_RC=1 FAKE_MI_OUT='')"
+chk "push and re-validate steps run with set -euo pipefail" "set -euo pipefail|set -euo pipefail" "$(head -n 1 <<<"$s3")|$(head -n 1 <<<"$s4")"
+chk "push step tees through pipefail and records the digest" 2 "$(grep -c -E '^docker push "\$IMAGE:\$TAG" \| tee |>"\$RUNNER_TEMP/digest"$' <<<"$s3")"
+chk "re-validate: logout, pull by digest, image id and layers equal the validated build" 5 "$(grep -c -E '^docker logout ghcr\.io$|^ref="\$IMAGE@\$digest"$|^docker pull "\$ref"$|validated-id|validated-layers' <<<"$s4" | awk '{print ($1 >= 5) ? 5 : $1}')"
+chk "summary: digest marked not validated until the re-validation step appends its result" 2 "$(grep -c -E 'Not yet validated as published|Published digest re-validated' "$WF")"
 
 echo "-- validate.sh"
 bash -n "$V" && ok "bash -n validate.sh" || bad "bash -n validate.sh"
 bash -n "$T/run.sh" && ok "bash -n tests/run.sh" || bad "bash -n tests/run.sh"
 if command -v shellcheck >/dev/null 2>&1; then
-  o=$(shellcheck "$V" "$T/run.sh" 2>&1); [ -z "$o" ] && ok "shellcheck clean ($(shellcheck --version | sed -n 's/^version: //p'))" || bad "shellcheck: $(head -n 8 <<<"$o")"
+  o=$(shellcheck "$V" "$T/run.sh" "$T/mutation-controls.sh" 2>&1); [ -z "$o" ] && ok "shellcheck clean ($(shellcheck --version | sed -n 's/^version: //p'))" || bad "shellcheck: $(head -n 8 <<<"$o")"
 else skip "shellcheck not on PATH"; fi
 code=$(grep -v -E '^[[:space:]]*#' "$V")
 chk "HARDEN has --network=none and --pull=never" 1 "$(grep -c -E '^HARDEN=\(--network=none --pull=never ' <<<"$code")"
-chk "every container run uses HARDEN" "$(grep -c -E '"\$ENGINE" run ' <<<"$code")" "$(grep -E '"\$ENGINE" run ' <<<"$code" | grep -c -F '"${HARDEN[@]}"')"
+chk "LISTFLAGS (E8 listing) has --network=none and --pull=never" 1 "$(grep -c -E '^LISTFLAGS=\(--network=none --pull=never ' <<<"$code")"
+chk "every container run uses HARDEN or LISTFLAGS" "$(grep -c -E '"\$ENGINE" run ' <<<"$code")" "$(grep -E '"\$ENGINE" run ' <<<"$code" | grep -c -E '"\$\{(HARDEN|LISTFLAGS)\[@\]\}"')"
 chk "no engine pull, login, push, build or load" 0 "$(grep -c -E '"\$ENGINE" +(pull|login|push|build|load|import|tag)\b|(docker|podman) +(pull|login|push)\b' <<<"$code")"
 chk "repo copies compared: exp-006 counter.sh and entrypoint.sh" 2 "$(grep -c -E 'sha256sum "\$EXP006/(counter|entrypoint)\.sh"' <<<"$code" | awk '{print $1 * 2}')"
 o=$(env -i PATH="$PATH" HOME="${HOME:-/nonexistent}" VALIDATE_GIT="${VALIDATE_GIT:-git}" bash "$V" --self-test 2>&1); r=$?
 chk "validate.sh --self-test passes" 0 "$r"
 [ "$r" = 0 ] || tail -n 25 <<<"$o"
 chk "validate.sh refuses to run without an image" 2 "$(bash "$V" >/dev/null 2>&1; echo $?)"
+chk "image check ids are unique: every ok_if id outside the self-test (X*) occurs once" "" "$(grep -o -E 'ok_if "?[A-WYZ][0-9]+[a-z]?\b' <<<"$code" | awk '{print $2}' | tr -d '"' | sort | uniq -d | tr '\n' ' ')"
+
+echo "-- tests/mutation-controls.sh (not run here: it builds images)"
+M=$T/mutation-controls.sh; mc=$(grep -v -E '^[[:space:]]*#' "$M")
+bash -n "$M" && ok "bash -n mutation-controls.sh" || bad "bash -n mutation-controls.sh"
+chk "every build is podman build --pull=never --network=none" "$(grep -c -E '(podman|docker) build' <<<"$mc")" "$(grep -c -E 'podman build --pull=never --network=none ' <<<"$mc")"
+chk "no pull, push, login or run outside validate.sh" 0 "$(grep -c -E '(podman|docker) +(pull|push|login|run)\b' <<<"$mc")"
+chk "mutants build FROM the local variant only" 1 "$(grep -c -F "printf 'FROM %s\n%s\n' \"\$VARIANT\"" <<<"$mc")"
+chk "seven mutants, the control expecting no FAIL" "control counter-byte counter-tick extra-file user-root entrypoint extra-pkg|" "$(sed -n "s/^NAMES='\(.*\)'$/\1/p" "$M")|$(sed -n "s/^EXPECT\[control\]='\(.*\)'$/\1/p" "$M")"
 
 echo "-- historical pins unchanged"
 chk "D1 counter pin (sandbox-counter.env)" 1 "$(grep -c -x 'COUNTER_IMG=ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16' "$R/experiments/exp-008/stage-d/k8s/sandbox-counter.env")"

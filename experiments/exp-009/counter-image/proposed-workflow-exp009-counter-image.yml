@@ -1,23 +1,29 @@
 # Proposed for owner review; not yet authorized to run. Agent-generated. INACTIVE COPY: the owner installs it as
 # .github/workflows/exp009-counter-image.yml in an owner-operated commit and the owner dispatches it. The agent token has no
-# `workflow` scope, so an agent cannot install, change or dispatch it.
+# `workflow` scope, so an agent cannot install, change or dispatch it. The installed copy must equal this file except for
+# the SOURCE_SHA line (README.md gives the diff command).
 #
 # EXP-009 counter image variant (owner decision OD-9f, issues #79 and #70): build the EXP-006 stage-2 counter image plus
-# python3-minimal, validate it with validate.sh, then push it to GHCR. Inert until this file is on the default branch AND
-# the owner dispatches it (workflow_dispatch only: no push, pull_request, schedule or other trigger).
+# python3-minimal, validate it with validate.sh, then push it to GHCR and validate the pushed digest. Inert until this file
+# is on the default branch AND the owner dispatches it (workflow_dispatch only: no push, pull_request, schedule or other
+# trigger).
 #
-# Source pinning: a workflow_dispatch run executes the workflow file from main, but this job builds from the pinned,
-# reviewed SOURCE_SHA, not from main or any branch. That commit contains experiments/exp-009/counter-image/
-# (Containerfile, validate.sh) and the files validate.sh compares against (experiments/exp-006/exec-image/counter.sh and
-# entrypoint.sh, experiments/exp-008/stage-d/d2/lib-d2.sh). Before installing, the owner replaces the placeholder with the
-# reviewed squash commit on main. The job refuses a SOURCE_SHA that is not a 40-hex commit (so the placeholder fails
-# closed) and fails unless the checked-out HEAD equals SOURCE_SHA.
+# Source pinning: a workflow_dispatch run executes the workflow file from the dispatched ref; this job refuses any ref but
+# refs/heads/main. It builds from the pinned, reviewed SOURCE_SHA, not from main's tip. That commit contains
+# experiments/exp-009/counter-image/ (Containerfile, validate.sh) and the files validate.sh compares against
+# (experiments/exp-006/exec-image/counter.sh and entrypoint.sh, experiments/exp-008/stage-d/d2/lib-d2.sh). Before
+# dispatching, the owner replaces the placeholder with the reviewed squash commit on main. The job refuses a SOURCE_SHA that
+# is not a 40-hex commit (so the placeholder fails closed), fails unless the checked-out HEAD equals SOURCE_SHA, and fails
+# unless SOURCE_SHA is an ancestor of (or equal to) the main branch fetched from this repository.
 #
 # Order: anonymous pull of the public base by digest, build, validate.sh (--network=none containers, no registry
-# credentials exist yet), and only then GHCR login and push. A validation failure stops the job and nothing is
-# published. Auth is the repository-scoped GITHUB_TOKEN; no PAT, no other secret. The pushed digest, not the tag, is what
-# consumers pin. Package visibility is NOT changed here; the owner checks it by hand in the GHCR package settings (the
-# exp006 package `herdrnetes-exec` was set PUBLIC by the owner; this tag goes to the same package).
+# credentials exist yet), an anonymous check that the tag does not exist yet (tags are never overwritten), and only then
+# GHCR login and push. After the push the job logs out, pulls the pushed DIGEST anonymously, checks that its image id
+# equals the validated build's, and runs validate.sh against it. A failure before the push publishes nothing; a failure
+# after it leaves a digest that must not be pinned (the job summary says so). Auth is the repository-scoped GITHUB_TOKEN;
+# no PAT, no other secret. Consumers pin the digest, never the tag. Package visibility is NOT changed here; the owner sets or
+# confirms it by hand in the GHCR package settings (the exp006 package `herdrnetes-exec` was set PUBLIC by the owner; this
+# tag goes to the same package).
 name: exp009-counter-image
 
 on:
@@ -42,22 +48,26 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      # Fail closed before anything else while SOURCE_SHA is still the placeholder (or anything but a full commit id).
-      - name: Refuse a placeholder SOURCE_SHA
+      # Fail closed before anything else: dispatched from main only, and SOURCE_SHA must be a full commit id.
+      - name: Refuse a non-main dispatch or a placeholder SOURCE_SHA
         run: |
           set -eu
+          [ "${GITHUB_REF:-}" = refs/heads/main ] \
+            || { echo "dispatched from ${GITHUB_REF:-unknown}; only refs/heads/main is allowed" >&2; exit 1; }
           printf '%s' "$SOURCE_SHA" | grep -Eq '^[0-9a-f]{40}$' \
             || { echo "SOURCE_SHA is not a 40-hex commit (placeholder not substituted?)" >&2; exit 1; }
 
       # actions/checkout v7.0.1 (release 2026-07-20); SHA is the commit the tag points to (same pin as the exp006 workflows).
+      # Full history, so that the ancestry check below is not limited by a shallow clone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify the checkout is the pinned source commit
+      - name: Verify the checkout is the pinned source commit on main
         run: |
           set -eu
           printf '%s' "$SOURCE_SHA" | grep -Eq '^[0-9a-f]{40}$' \
@@ -65,7 +75,14 @@ jobs:
           head=$(git rev-parse HEAD)
           [ "$head" = "$SOURCE_SHA" ] \
             || { echo "HEAD $head != SOURCE_SHA $SOURCE_SHA" >&2; exit 1; }
-          echo "building from $head"
+          # main from this repository, fetched anonymously into a dedicated ref (public repository; no credential)
+          git fetch --no-tags --quiet "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" +refs/heads/main:refs/remotes/exp009/main \
+            || { echo "could not fetch main" >&2; exit 1; }
+          git rev-parse --verify --quiet refs/remotes/exp009/main >/dev/null \
+            || { echo "main was not fetched" >&2; exit 1; }
+          git merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/exp009/main \
+            || { echo "SOURCE_SHA $SOURCE_SHA is not on main" >&2; exit 1; }
+          echo "building from $head (on main)"
 
       - name: Verify the Containerfile base pin equals BASE_IMAGE
         run: |
@@ -83,11 +100,27 @@ jobs:
       # All containers run with --network=none and --pull=never. A failure stops the job, so nothing is published.
       - name: Validate (validate.sh)
         env:
-          VALIDATE_TABLE_FILE: ${{ runner.temp }}/validate-table.md
+          VALIDATE_TABLE_FILE: ${{ runner.temp }}/validate-local.md
         run: |
-          set -eu
+          set -euo pipefail
           bash "$CONTEXT/validate.sh" --self-test
           bash "$CONTEXT/validate.sh" --engine docker --base "$BASE_IMAGE" "$IMAGE:$TAG"
+          docker image inspect --format '{{.Id}}' "$IMAGE:$TAG" >"$RUNNER_TEMP/validated-id"
+          docker image inspect --format '{{json .RootFS.Layers}}' "$IMAGE:$TAG" >"$RUNNER_TEMP/validated-layers"
+          echo "validated image id: $(cat "$RUNNER_TEMP/validated-id")"
+
+      # Tags are mutable labels; this one is never overwritten. Anonymous (still no login): "exists" fails the job, and so
+      # does any answer other than the registry's not-found.
+      - name: Refuse an existing tag (anonymous, before login)
+        run: |
+          set -eu
+          if out=$(docker manifest inspect "$IMAGE:$TAG" 2>&1); then
+            echo "$IMAGE:$TAG already exists; this workflow never overwrites a tag" >&2; exit 1
+          fi
+          case $out in
+          *"no such manifest"* | *"manifest unknown"*) echo "$IMAGE:$TAG does not exist yet" ;;
+          *) echo "cannot confirm that $IMAGE:$TAG is free: $out" >&2; exit 1 ;;
+          esac
 
       - name: Log in to GHCR (GITHUB_TOKEN)
         env:
@@ -97,13 +130,14 @@ jobs:
 
       - name: Push and report digest
         env:
-          VALIDATE_TABLE_FILE: ${{ runner.temp }}/validate-table.md
+          VALIDATE_TABLE_FILE: ${{ runner.temp }}/validate-local.md
           WORKFLOW_COMMIT: ${{ github.sha }}
         run: |
-          set -eu
-          docker push "$IMAGE:$TAG" | tee push.log
-          digest=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' push.log | tail -1)
+          set -euo pipefail
+          docker push "$IMAGE:$TAG" | tee "$RUNNER_TEMP/push.log"
+          digest=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' "$RUNNER_TEMP/push.log" | tail -1)
           [ -n "$digest" ] || { echo "could not read digest from docker push output" >&2; exit 1; }
+          printf '%s\n' "$digest" >"$RUNNER_TEMP/digest"
           echo "pushed $IMAGE@$digest"
           {
             echo "### EXP-009 counter image (python3-minimal)"
@@ -113,15 +147,47 @@ jobs:
             echo "- Base: \`$BASE_IMAGE\`"
             echo "- Tag: \`$IMAGE:$TAG\`"
             echo "- Digest: \`$IMAGE@$digest\`"
+            echo "- Validated local image id: \`$(cat "$RUNNER_TEMP/validated-id")\`"
+            echo
+            echo "**Not yet validated as published.** Do not pin this digest unless the next section says the published digest passed."
             echo
             echo "Added packages (manifest):"
             echo '```'
             docker run --rm --network=none --pull=never --entrypoint /bin/cat "$IMAGE:$TAG" /usr/share/exp009-counter-manifest.txt
             echo '```'
             echo
-            echo "validate.sh (run before the push):"
+            echo "validate.sh on the local build (run before the push):"
             echo
             cat "$VALIDATE_TABLE_FILE"
             echo
-            echo "**Owner action:** confirm the GHCR package \`herdrnetes-exec\` is PUBLIC (this workflow does not change it), record the digest and source SHA in a reviewed commit, and run validate.sh against the published digest."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      # The registry credential is not needed after the push; the digest is pulled anonymously, which also shows that the
+      # package is readable without a login.
+      - name: Re-validate the published digest (anonymous pull by digest)
+        env:
+          VALIDATE_TABLE_FILE: ${{ runner.temp }}/validate-published.md
+        run: |
+          set -euo pipefail
+          docker logout ghcr.io
+          digest=$(cat "$RUNNER_TEMP/digest")
+          ref="$IMAGE@$digest"
+          docker pull "$ref"
+          id=$(docker image inspect --format '{{.Id}}' "$ref")
+          layers=$(docker image inspect --format '{{json .RootFS.Layers}}' "$ref")
+          [ "$id" = "$(cat "$RUNNER_TEMP/validated-id")" ] \
+            || { echo "published image id $id != validated id $(cat "$RUNNER_TEMP/validated-id")" >&2; exit 1; }
+          [ "$layers" = "$(cat "$RUNNER_TEMP/validated-layers")" ] \
+            || { echo "published layers differ from the validated build" >&2; exit 1; }
+          bash "$CONTEXT/validate.sh" --engine docker --base "$BASE_IMAGE" "$ref"
+          {
+            echo "### Published digest re-validated"
+            echo
+            echo "- \`$ref\`: image id \`$id\` equals the validated build; layers equal."
+            echo
+            echo "validate.sh on the published digest:"
+            echo
+            cat "$VALIDATE_TABLE_FILE"
+            echo
+            echo "**Owner action:** confirm the GHCR package \`herdrnetes-exec\` is PUBLIC (this workflow does not change it), record the digest and source SHA in a reviewed commit, run validate.sh against the published digest locally, and disable or remove this workflow."
           } >>"$GITHUB_STEP_SUMMARY"

@@ -15,18 +15,21 @@
 # exp006-s1, build source 35369c2, CI run 45033107115; experiments/exp-006/k8s/RUNBOOK.md). It is the image pinned by
 # experiments/exp-008/stage-d/k8s/sandbox-counter.env (D1) and is the same base that exec-image-agent uses.
 #
-# Debian packages are pinned to exact amd64 binary versions read from the live indexes on 2026-12-05 16:45 UTC. Each
-# Packages.xz sha256 matched the SHA256 list of its suite's InRelease file (the InRelease OpenPGP signature itself was not
-# verified). Index Release dates: trixie 13.8 of 2026-11-21 09:15:44 UTC, trixie-updates of 2026-12-05 14:14:26 UTC,
-# trixie-security of 2026-12-05 15:23:53 UTC.
+# Debian packages are pinned to exact amd64 binary versions read from the live indexes on 2026-12-05 16:45 UTC and
+# re-read on 2026-12-05 17:38 UTC (unchanged). Each Packages.xz sha256 matched the SHA256 list of its suite's InRelease file
+# (the InRelease OpenPGP signature itself was not verified). Index Release dates: trixie 13.8 of 2026-11-21 09:15:44 UTC,
+# trixie-updates of 2026-12-05 14:14:26 UTC, trixie-security of 2026-12-05 15:23:53 UTC.
 #   python3-minimal        3.13.5-1           suite trixie (source python3-defaults; trixie-updates and trixie-security
 #                                             carry no python3-minimal). Same version as exec-image-agent's 2026-11-22 pin.
 #   python3.13-minimal     3.13.5-2+deb13u5   suite trixie (the interpreter, /usr/bin/python3.13; not in trixie-security)
 #   libpython3.13-minimal  3.13.5-2+deb13u5   suite trixie (python3.13-minimal Depends on exactly this version)
+#   libexpat1              2.9.0-1~deb13u1    suites trixie and trixie-security (same version and same .deb sha256 in both;
+#                                             source expat). python3.13-minimal Depends on libexpat1 (>= 2.6.0); the base
+#                                             has no libexpat1, so it is the one dependency apt adds (observed in the first
+#                                             local build of this file).
 # The interpreter packages are pinned as well as python3-minimal, so a python3.13 point release cannot change the binary
-# that the X5 probe runs. Not pinned here, resolved by apt from the same suites if the base lacks them: libexpat1
-# (2.9.0-1~deb13u1 in trixie and trixie-security) and any other dependency the base does not already satisfy. Every added
-# package and version is written to /usr/share/exp009-counter-manifest.txt.
+# that the X5 probe runs. The RUN fails unless the packages added on top of the base are EXACTLY these four at these
+# versions; the list is written to /usr/share/exp009-counter-manifest.txt.
 # Sources:
 #   https://deb.debian.org/debian/dists/trixie/main/binary-amd64/Packages.xz
 #   https://deb.debian.org/debian/dists/trixie-updates/main/binary-amd64/Packages.xz
@@ -41,12 +44,14 @@ FROM ${BASE_IMAGE}
 ARG BASE_IMAGE
 ARG PYTHON3_MINIMAL_VERSION=3.13.5-1
 ARG PYTHON3_13_VERSION=3.13.5-2+deb13u5
+ARG LIBEXPAT1_VERSION=2.9.0-1~deb13u1
 
 # Root only for the package install; the runtime user is restored below.
 USER 0
 
 # 1. record the base's package set; 2. apt-get update and print the candidate versions; 3. install the exact pins;
-# 4. clear the apt lists; 5. fail if any base package changed or disappeared; 6. write the manifest of ADDED packages.
+# 4. clear the apt lists; 5. fail if any base package changed or disappeared, or if the added set is not exactly the four
+# pins; 6. write the manifest of ADDED packages.
 RUN set -eu \
  && dpkg-query -W -f='${Package}=${Version}\n' | LC_ALL=C sort >/tmp/exp009-pkgs-before \
  && apt-get update \
@@ -55,16 +60,20 @@ RUN set -eu \
       "python3-minimal=${PYTHON3_MINIMAL_VERSION}" \
       "python3.13-minimal=${PYTHON3_13_VERSION}" \
       "libpython3.13-minimal=${PYTHON3_13_VERSION}" \
+      "libexpat1=${LIBEXPAT1_VERSION}" \
  && rm -rf /var/lib/apt/lists/* \
  && dpkg-query -W -f='${Package}=${Version}\n' | LC_ALL=C sort >/tmp/exp009-pkgs-after \
  && changed=$(LC_ALL=C comm -23 /tmp/exp009-pkgs-before /tmp/exp009-pkgs-after) \
  && { [ -z "$changed" ] || { echo "base packages changed or removed: $changed" >&2; exit 1; }; } \
+ && added=$(LC_ALL=C comm -13 /tmp/exp009-pkgs-before /tmp/exp009-pkgs-after) \
+ && expected=$(printf '%s\n' "python3-minimal=${PYTHON3_MINIMAL_VERSION}" "python3.13-minimal=${PYTHON3_13_VERSION}" \
+      "libpython3.13-minimal=${PYTHON3_13_VERSION}" "libexpat1=${LIBEXPAT1_VERSION}" | LC_ALL=C sort) \
+ && { [ "$added" = "$expected" ] || { echo "added packages are not exactly the pins: $added" >&2; exit 1; }; } \
  && { echo "# EXP-009 counter image: packages added on top of ${BASE_IMAGE}"; \
-      echo "# pins: python3-minimal=${PYTHON3_MINIMAL_VERSION} python3.13-minimal=${PYTHON3_13_VERSION} libpython3.13-minimal=${PYTHON3_13_VERSION}"; \
-      LC_ALL=C comm -13 /tmp/exp009-pkgs-before /tmp/exp009-pkgs-after | sed 's/^/deb /'; \
+      echo "# pins: python3-minimal=${PYTHON3_MINIMAL_VERSION} python3.13-minimal=${PYTHON3_13_VERSION} libpython3.13-minimal=${PYTHON3_13_VERSION} libexpat1=${LIBEXPAT1_VERSION}"; \
+      printf '%s\n' "$added" | sed 's/^/deb /'; \
     } >/usr/share/exp009-counter-manifest.txt \
  && rm -f /tmp/exp009-pkgs-before /tmp/exp009-pkgs-after \
- && grep -q -x "deb python3-minimal=${PYTHON3_MINIMAL_VERSION}" /usr/share/exp009-counter-manifest.txt \
  && python3 --version \
  && cat /usr/share/exp009-counter-manifest.txt
 
