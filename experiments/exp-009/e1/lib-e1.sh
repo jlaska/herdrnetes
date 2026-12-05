@@ -6,7 +6,7 @@
 # Sourced by e1/stagee1.sh (and by tests/e1 for function-level cases) with D_STAGE=e1. On source it:
 #   1 sources the accepted D1 library (exp-008/stage-d/d1/lib.sh) and keeps the D1 role functions as d1x_<fn>;
 #   2 sources the D2 overlay (d2/lib-d2.sh) and keeps the D2 role functions as d2x_<fn>;
-#   3 loads the two pending #68 clock/window helpers from shim-pending-68.sh ONLY if lib-d2.sh lacks them (deleted at the rebase);
+#   3 asserts that the D2 overlay carries the corrected #68 helpers (d2_clock_verdict, d2_window_verdict, write-once restoration);
 #   4 loads the staged1.sh helper and step definitions (the region from `nap() {` to `run_step() {`, asserted markers and an asserted set
 #     of top-level lines; staged1.sh itself is never executed), keeps D1 verify_ack/probe_delivery, then sources d2/late-d2.sh for the
 #     D2 versions;
@@ -38,12 +38,10 @@ for _f in fetch_acks type_when_ready ident_capture ident_cmp stop_rules O; do _e
 declare -A E1_WXS_A=()
 for _k in "${!WXS[@]}"; do E1_WXS_A[$_k]=${WXS[$_k]}; done   # the D2 agent scripts (C-06, C-06a)
 
-# ---------------------------------------------------------------- 3. pending #68 helpers (temporary; see the shim's header)
-if ! declare -F d2_clock_verdict >/dev/null || ! declare -F d2_window_verdict >/dev/null; then
-  # shellcheck source=shim-pending-68.sh
-  . "$E1_HERE/shim-pending-68.sh" || return 2 2>/dev/null || exit 2
-  E1_SHIM_68=loaded
-else E1_SHIM_68=not-needed; fi
+# ---------------------------------------------------------------- 3. the #68 helpers E1 builds on (strict clock validation, write-once restoration)
+for _f in d2_clock_verdict d2_window_verdict d2_sealed d2_next_final; do
+  declare -F "$_f" >/dev/null || { echo "lib-e1.sh: the D2 overlay lacks $_f (E1 needs the corrected #68)" >&2; return 2 2>/dev/null || exit 2; }
+done
 
 # ---------------------------------------------------------------- 4. staged1.sh definitions (never executed as a script)
 # _e1_s1_region <params|defs>: the text of one region of d1/staged1.sh between two marker lines that must each occur exactly once.
@@ -114,7 +112,8 @@ readonly E1_EXE_AGENT=/usr/local/bin/claude E1_EXE_COUNTER=/usr/bin/bash:/usr/lo
 # S-B progress (E-5): gating only when the Herdr-absent window can hold >= 2 counter ticks. counter.sh (exp-006/exec-image) logs one COUNT
 # per loop, each loop waiting at most 1 s for input (`read -t 1`), so ticks are <= ~1 s apart; any interval longer than 3 periods holds at
 # least 2 complete ticks even with 500 ms of loop and clock-margin slack. Shorter windows are window-limited (never PASS, never FAIL).
-readonly E1_SB_TICK_MS=1000 E1_SB_GATE_MS=3000
+readonly E1_SB_TICK_MS=1000
+readonly E1_SB_GATE_MS=$((3 * E1_SB_TICK_MS))
 # counter variant of the C-06a live key-form script (E1-12): only the identity record path and the executable class differ from the D2
 # script. counter.sh is `#!/usr/bin/env bash`, so /proc/<pid>/exe is bash and argv[1] the script (exp-006/exec-image/counter.sh,
 # Containerfile; source-derived, not live-verified).
@@ -153,14 +152,14 @@ e1_use() {
   else for k in "${!E1_WXS_B[@]}"; do WXS[$k]=${E1_WXS_B[$k]}; done; fi
   E1_WXS_ROLE=$1
 }
-e1_unuse() { E1_ROLE= E1_WXS_ROLE= SBX=e1-no-sandbox-selected ES=/nonexistent/e1-no-sandbox-selected; WXS=(); }
+e1_unuse() { E1_ROLE='' E1_WXS_ROLE='' SBX=e1-no-sandbox-selected ES=/nonexistent/e1-no-sandbox-selected; WXS=(); }
 e1_as() { local _r=${E1_ROLE:-} _rc; e1_use "$1"; shift; "$@"; _rc=$?; if [ -n "$_r" ]; then e1_use "$_r"; else e1_unuse; fi; return "$_rc"; }
 e1_hdr() { printf 'run=%s sandbox=%s role=%s\n' "$RUN" "$SBX" "$E1_ROLE"; }   # every per-sandbox E1 record starts with this line
 e1_init() {
   local r
   for r in $E1_ROLES; do E1_SBXN[$r]=$(e1_sbx_name "$r"); [[ ${E1_SBXN[$r]} =~ ^exp009e-[0-9]{4}-[0-9]{4}-(agent|counter)$ ]] || { echo "lib-e1.sh: bad sandbox name" >&2; return 2; }; done
   readonly -A E1_SBXN
-  for r in $E1_ROLES; do mkdir -p -m 700 "$E/sbx/$r/obs" || return 2; printf 'run=%s\nsandbox=%s\nrole=%s\n' "$RUN" "${E1_SBXN[$r]}" "$r" >"$E/sbx/$r/meta"; done
+  for r in $E1_ROLES; do mkdir -p "$E/sbx/$r/obs" && chmod 700 "$E/sbx" "$E/sbx/$r" "$E/sbx/$r/obs" || return 2; printf 'run=%s\nsandbox=%s\nrole=%s\n' "$RUN" "${E1_SBXN[$r]}" "$r" >"$E/sbx/$r/meta"; done
   e1_as agent d2_init || return 2
   e1_unuse
 }
@@ -323,7 +322,7 @@ e1_src_rev() {
   r=$(d2_src_rev) || { echo "$r"; return 1; }
   [ -z "$("${g[@]}" status --porcelain --untracked-files=no -- . 2>&1)" ] || { echo src:tracked-changes-exp009; return 1; }
   [ -z "$("${g[@]}" ls-files -v -- . 2>&1 | grep -E '^[a-zS]')" ] || { echo src:assume-unchanged-or-skip-worktree-exp009; return 1; }
-  u=$( { "${g[@]}" ls-files --others --exclude-standard -- e1; "${g[@]}" ls-files --others --ignored --exclude-standard -- e1; } 2>&1 | grep -v -e '/__pycache__/' -e '^__pycache__/' -e '/evidence/')
+  u=$( { "${g[@]}" ls-files --others --exclude-standard -- e1; "${g[@]}" ls-files --others --ignored --exclude-standard -- e1; } 2>&1 | grep -v -e '/__pycache__/' -e '^__pycache__/')
   [ -z "$u" ] || { echo src:untracked-e1-harness-file; return 1; }
   echo "$r"
 }
@@ -404,6 +403,7 @@ e1_x5_verdict() {
 # carries the D2 class. Every other line is byte-identical, so every other D2 rule applies unchanged.
 e1_agentkey_verdict() {
   local f=$1 rc=$2 want=$3 bi=$4 xc=$5 v x c
+  [ "$want" = "$(e1_role_form "${E1_ROLE:-}")" ] || { echo fail:expected-key-form-not-bound; return 0; }
   v=$(d2_agentkey_verdict "$f" "$rc" "$want" "$bi")
   case $xc in
   claude) [ "${E1_ROLE:-}" = agent ] || { echo fail:expected-exe-not-bound; return 0; }; echo "$v" ;;
@@ -469,7 +469,7 @@ e1_policy_ledger_verdict() {
   echo "$v"
 }
 # e1_r1_class <check> <sandbox-path verdict> <policy verdict> -> pass | unverified | attribution-failure | probe-failure | secret   (review (a))
-#   unverified           log delivery not shown: fail:policy-denial-record-missing (empty logs), or fail:policy-denial-record-<dest>-count-0
+#   unverified           log delivery not shown: a failed or timed-out logs read, fail:policy-denial-record-missing (empty logs), or fail:policy-denial-record-<dest>-count-0
 #                        while NO destination has a conflicting, duplicate or out-of-window record (each destination is re-evaluated alone
 #                        with the unchanged d2_policy_verdict on the filtered log; every one must be pass or count-0)
 #   attribution-failure  every other policy outcome: conflicting, count >= 2, unexplained out-of-window, overlap, clock or window failure
@@ -482,7 +482,7 @@ e1_r1_class() {
   [ "$vs" = pass ] || { echo probe-failure; return 0; }
   [ "$vp" != pass ] || { echo pass; return 0; }
   case $vp in
-  fail:policy-denial-record-missing) echo unverified ;;
+  fail:policy-denial-record-missing | fail:policy-denial-logs-timeout | fail:policy-denial-logs-rc-*) echo unverified ;;   # log delivery not shown
   fail:policy-denial-record-*-count-0)
     read -r _ t0 t1 _ <<<"$(awk -F'\t' -v c="$ck" '$1 == c {l = $0} END {print l}' "$ES/r1-windows.tsv" 2>/dev/null | tr '\t' ' ')"
     for h in "${D2_PROBE_DESTS[@]}"; do
@@ -667,11 +667,20 @@ e1_token_cross() {
   local tr=$1 tok=$2 tag=$3 o p why=
   dry && return 0
   o=$(e1_other "$tr"); p=$(cat "$(panefile "$o")" 2>/dev/null)
-  case $tr in
-  counter) e1_as agent fetch_acks; grep -q -F -e "$tok" "$L/transcript.jsonl" 2>/dev/null && why="fail:crosswire-token-counter-reached-agent-transcript" ;;
-  agent) e1_as counter fetch_acks; grep -q -F -e "$tok" "$E/sbx/counter/agent-acks.txt" 2>/dev/null && why="fail:crosswire-token-agent-reached-counter-log" ;;
-  esac
-  if [ -z "$why" ] && nz "$p"; then cap_pane "$p" "$tag-cross"; [[ $(tr -d ' \t\r\n' <"$L/cap/$tag-cross.txt") != *"$tok"* ]] || why="fail:crosswire-token-$tr-rendered-in-$o-pane"; fi
+  nz "$tok" || why=fail:crosswire-token-unknown
+  e1_as "$o" fetch_acks
+  if [ -z "$why" ] && { [ "$(cat "$E/sbx/$o/agent-acks.rc" 2>/dev/null)" != 0 ] || { [ "$o" = agent ] && [ ! -s "$L/transcript.jsonl" ]; } || { [ "$o" = counter ] && [ ! -s "$E/sbx/counter/agent-acks.txt" ]; }; }; then
+    why="fail:crosswire-unmeasured-$o-log-unreadable"; fi
+  if [ -z "$why" ]; then case $tr in
+    counter) grep -q -F -e "$tok" "$L/transcript.jsonl" && why="fail:crosswire-token-counter-reached-agent-transcript" ;;
+    agent) grep -q -F -e "$tok" "$E/sbx/counter/agent-acks.txt" && why="fail:crosswire-token-agent-reached-counter-log" ;;
+  esac; fi
+  # the other pane exists only once the other sandbox is attached (attach of S-A precedes S-B's pane); from then on it must be readable
+  if [ -z "$why" ] && nz "$p"; then
+    cap_pane "$p" "$tag-cross"
+    if ! grep -q . "$L/cap/$tag-cross.txt" 2>/dev/null || grep -q '"error"' "$L/cap/$tag-cross.txt"; then why="fail:crosswire-unmeasured-$o-pane-unreadable"
+    elif [[ $(tr -d ' \t\r\n' <"$L/cap/$tag-cross.txt") == *"$tok"* ]]; then why="fail:crosswire-token-$tr-rendered-in-$o-pane"; fi
+  fi
   [ -z "$why" ] && return 0
   echo "$tag: $why" >>"$E/obs/crosswire"; log "SECURITY: $tag: $why"; return 1
 }
@@ -688,7 +697,8 @@ e1_crosswire() {
     o=$(e1_other "$r"); p=$(cat "$(panefile "$r")" 2>/dev/null); q=$(cat "$(panefile "$o")" 2>/dev/null)
     x=$(hn_connected_pids /dev/stdin "${E1_SBXN[$r]}" <<<"$hl")
     echo "role=$r sandbox=${E1_SBXN[$r]} pane=${p:-none} connected=$(tr '\n' ';' <<<"$x")" >>"$f"
-    nz "$q" && grep -q -E " $q\$" <<<"$x" && why="fail:crosswire-$r-attached-in-$o-pane"
+    nz "$p" && nz "$q" || { why=fail:crosswire-unmeasured-pane-not-recorded; break; }
+    grep -q -E " $q\$" <<<"$x" && why="fail:crosswire-$r-attached-in-$o-pane"
   done
   if [ "$why" = ok ] && [ -n "$sess" ]; then why=$(e1_resume_pair_check "$sess"); echo "registrations=$why" >>"$f"; fi
   echo "crosswire=$why" >>"$f"
@@ -705,11 +715,11 @@ e1_resume_pair_check() {
   a=$(jq --arg s "${E1_SBXN[agent]}" '[.[] | select(type == "array" and .[1] == $s)] | length' <<<"$regs"); b=$(jq --arg s "${E1_SBXN[counter]}" '[.[] | select(type == "array" and .[1] == $s)] | length' <<<"$regs")
   [ "$a" = 1 ] || { echo "fail:crosswire-agent-registrations-$a"; return 0; }
   [ "$b" = 1 ] || { echo "fail:crosswire-counter-registrations-$b"; return 0; }
+  [ "$(jq '[.[] | select(type == "array" and length == 3 and .[0] == "hn-attach")] | length' <<<"$regs")" = 2 ] || { echo fail:crosswire-registration-malformed; return 0; }
   ba=$(sed -n 's/^main_process_started_at_ms=//p' "$E/sbx/agent/obs/base-ident.txt" 2>/dev/null); bb=$(sed -n 's/^main_process_started_at_ms=//p' "$E/sbx/counter/obs/base-ident.txt" 2>/dev/null)
+  [[ $ba =~ ^[0-9]+$ && $bb =~ ^[0-9]+$ ]] || { echo fail:crosswire-baseline-unreadable; return 0; }
   ma=$(jq -r --arg s "${E1_SBXN[agent]}" '.[] | select(.[1] == $s) | .[2] // empty' <<<"$regs"); mb=$(jq -r --arg s "${E1_SBXN[counter]}" '.[] | select(.[1] == $s) | .[2] // empty' <<<"$regs")
-  if [ -n "$ba" ] && [ -n "$bb" ] && [ "$ba" != "$bb" ]; then
-    { [ "$ma" = "$bb" ] || [ "$mb" = "$ba" ]; } && { echo fail:crosswire-baseline-of-other-sandbox; return 0; }
-  fi
+  if [ "$ba" != "$bb" ]; then { [ "$ma" = "$bb" ] || [ "$mb" = "$ba" ]; } && { echo fail:crosswire-baseline-of-other-sandbox; return 0; }; fi   # equal baselines: argv[1] still separates them
   echo ok
 }
 e1_step_attach() { # S1b and the baseline token per pane (positive controls, design 3.3), then the cross-wiring baseline
@@ -727,8 +737,8 @@ e1_step_attach() { # S1b and the baseline token per pane (positive controls, des
     id=$(ident_measure "$role-attach-post")
     { e1_hdr; echo "pane=$p baseline_token=$w delivery=$d identity=$id"; } >"$ES/obs/attach.txt"
     [ "$id" = same ] || { [ "$id" != changed ] || note_identity_change "attach ($role): identity changed"; stop "attach ($role): identity $id"; }
+    [ "$d" = not-sent ] || e1_token_cross "$role" "$(if [ "$role" = agent ]; then cat "$E/d2/cur-$w" 2>/dev/null; else echo "$w"; fi)" "attach-$role" || stop_rules
     [ "$d" = delivered ] || stop "attach ($role): baseline token $d (identity unchanged)"
-    e1_token_cross "$role" "$(if [ "$role" = agent ]; then cat "$E/d2/cur-$w" 2>/dev/null; else echo "$w"; fi)" "attach-$role"
   done
   e1_crosswire attach
   stop_rules
@@ -736,8 +746,7 @@ e1_step_attach() { # S1b and the baseline token per pane (positive controls, des
 e1_step_r1pre() { # R1-pre per sandbox: after its S1b scan and the baseline token, before the first event; fully gating (design 3.5)
   local role
   once r1pre
-  for role in $E1_ROLES; do e1_use "$role"; e1_r1 r1pre; done
-  stop_rules
+  for role in $E1_ROLES; do e1_use "$role"; e1_r1 r1pre; stop_rules; done
 }
 
 # ---------------------------------------------------------------- events (E1-17, E1-18, E1-19)
@@ -750,7 +759,7 @@ e1_counter_progress() {
   EV_TICKS=na
   dry && { KXW log >/dev/null 2>&1; return 0; }
   read -r sk unc <<<"$(d2_wl_skew)"
-  if ! [[ $unc =~ ^[0-9]+$ ]] || ! KXW log >"$lg" 2>/dev/null || [ ! -s "$lg" ]; then EV_TICKS=unmeasured; { e1_hdr; echo "counter_window=unmeasured (counter log or workload clock unreadable)"; } >"$f"; echo "$ev counter: log or clock unreadable" >"$E/obs/counter-unmeasured"; return 0; fi
+  if ! [[ $unc =~ ^[0-9]+$ && $sk =~ ^-?[0-9]+$ ]] || ! KXW log >"$lg" 2>/dev/null || [ ! -s "$lg" ]; then EV_TICKS=unmeasured; { e1_hdr; echo "counter_window=unmeasured (counter log or workload clock unreadable)"; } >"$f"; echo "$ev counter: log or clock unreadable" >"$E/obs/counter-unmeasured"; return 0; fi
   out=$(awk -v t0="$tg" -v t1="$ta" -v sk="$sk" '
     $3 == "COUNT" { split($4, kv, "="); n = kv[2] + 0; t = $1 * 1000 - sk
       if (t <= t0) nb = n
@@ -759,6 +768,7 @@ e1_counter_progress() {
   read -r c t nb nf <<<"$out"
   w=$((ta - tg - 2 * (unc + 250)))   # the conservative window: the clock uncertainty and a 250 ms read margin at both ends (as d2_progress)
   if [ "$t" = no ] || { [ "$nb" != none ] && [ "$nf" != none ] && [ "$nf" != $((nb + 1)) ]; }; then EV_TICKS=no
+  elif [ "$nb" = none ]; then EV_TICKS=unmeasured; echo "$ev counter: no tick before the window (continuity across the window unverifiable)" >"$E/obs/counter-unmeasured"
   elif [ "$w" -lt "$E1_SB_GATE_MS" ]; then EV_TICKS=window-limited
   elif [ "$c" -ge 2 ]; then EV_TICKS=ok; else EV_TICKS=no; fi
   { e1_hdr; echo "ticks=$c consecutive=$t n_before=$nb n_first=$nf window_ms=$((ta - tg)) conservative_window_ms=$w gate_ms=$E1_SB_GATE_MS skew_ms=$sk uncertainty_ms=$unc class=$EV_TICKS"; } >"$f"
@@ -773,7 +783,7 @@ e1_gate() {
   case $ev in
   D-T4a | D-T5b)
     if [ "$id" = same ] && [ "$ra" = auto ] && [ "$le" = acquired ]; then
-      case $tk in ok) echo PASS ;; window-limited) echo "$wl" ;; unmeasured) echo M3-UNMEASURED ;; *) echo FAIL ;; esac
+      case $tk in ok) echo PASS ;; window-limited) echo "$wl" ;; unmeasured) [ "$r" = agent ] && echo M3-UNMEASURED || echo COUNTER-UNMEASURED ;; *) echo FAIL ;; esac
     else echo FAIL; fi ;;
   D-T4b) [ "$id" = same ] && echo PASS || echo FAIL ;;
   *) echo FAIL ;;
@@ -820,21 +830,23 @@ e1_pane_restore() {
 # reply in the same session, then a further step (D2 C-11). S-B: its own `mark` token ACKed in its own counter log with the baseline
 # pid/start/nonce and rendered in its own pane, then a further tick. Both: the token must not reach the other sandbox (E-6).
 e1_m5() {
-  local ev=$1 r=$2 eg=$3 g="$1/$2" p w d r5=PASS why= d0 d1 i=0 n0 n1 tok
+  local ev=$1 r=$2 eg=$3 gl="$1/$2" p w d r5=PASS why='' d0 d1 i=0 n0 n1 tok
   case $ev in D-T4a | D-T5b) ;; *) return 0 ;; esac
   e1_use "$r"
   if [ "$r" = agent ]; then
-    [ ! -e "$E/obs/task-exhausted" ] || { echo "$g-M5 NOT-RUN task-exhausted" >>"$E/obs/gates.txt"; return 0; }
-    [ ! -e "$E/obs/m3-unmeasured" ] || { echo "$g-M5 NOT-RUN m3-unmeasured" >>"$E/obs/gates.txt"; return 0; }
+    [ ! -e "$E/obs/task-exhausted" ] || { echo "$gl-M5 NOT-RUN task-exhausted" >>"$E/obs/gates.txt"; return 0; }
+    [ ! -e "$E/obs/m3-unmeasured" ] || { echo "$gl-M5 NOT-RUN m3-unmeasured" >>"$E/obs/gates.txt"; return 0; }
   fi
-  case $eg in PASS | M3-NOT-DEMONSTRATED-WINDOW-LIMITED | COUNTER-NOT-DEMONSTRATED-WINDOW-LIMITED | DRY-RUN) ;;
-  *) echo "$g-M5 NOT-RUN event-gate-${eg:-missing}" >>"$E/obs/gates.txt"; log "GATE $g-M5 NOT-RUN (event gate ${eg:-missing})"; return 0 ;; esac
-  p=$(cat "$(panefile "$r")" 2>/dev/null); nz "$p" || { echo "$g-M5 FAIL no-pane" >>"$E/obs/gates.txt"; return 0; }
+  case $r:$eg in *:PASS | *:DRY-RUN | agent:M3-NOT-DEMONSTRATED-WINDOW-LIMITED | counter:COUNTER-NOT-DEMONSTRATED-WINDOW-LIMITED) ;;
+  *) echo "$gl-M5 NOT-RUN event-gate-${eg:-missing}" >>"$E/obs/gates.txt"; log "GATE $gl-M5 NOT-RUN (event gate ${eg:-missing})"; return 0 ;; esac
+  p=$(cat "$(panefile "$r")" 2>/dev/null); nz "$p" || { echo "$gl-M5 FAIL no-pane" >>"$E/obs/gates.txt"; return 0; }
   wait_ready "$p" "$r-$ev-m5" "$(ems)" "${READY_TIMEOUT:-300}" || { r5=FAIL why="$why;not-input-ready"; }
   if [ "$r" = agent ]; then w=m5$(tr -dc 'a-z0-9' <<<"${ev,,}"); else w=e1bm5$(tr -dc 'a-z0-9' <<<"${ev,,}"); fi
   if [ "$r5" = PASS ]; then
     if type_when_ready "$p" "$w" "$r-$ev-m5-tw"; then
       d=$(probe_delivery "$p" "$w" "$r-$ev-m5-ack" "$TW_MIN_N"); [ "$d" = delivered ] || { r5=FAIL why="$why;probe-$d"; }
+      if [ "$r" = agent ]; then tok=$(cat "$E/d2/cur-$w" 2>/dev/null); else tok=$w; fi   # sent: the token must not reach the other sandbox,
+      e1_token_cross "$r" "$tok" "$r-$ev-m5" || { r5=FAIL why="$why;token-crossed"; }      # whether or not it reached this one
     else r5=FAIL why="$why;probe-not-sent"; fi
   fi
   if [ "$r5" = PASS ] && ! dry; then   # continued work after the input: a further step (agent) or tick (counter), bounded as D2 C-11
@@ -848,17 +860,22 @@ e1_m5() {
       [[ $n0 =~ ^[0-9]+$ && ${n1:-} =~ ^[0-9]+$ ]] && [ "$n1" -gt "$n0" ] || { r5=FAIL why="$why;no-further-tick(${n0:-?}->${n1:-?})"; }
     fi
   fi
-  if [ "$r5" = PASS ]; then
-    if [ "$r" = agent ]; then tok=$(cat "$E/d2/cur-$w" 2>/dev/null); else tok=$w; fi
-    e1_token_cross "$r" "$tok" "$r-$ev-m5" || { r5=FAIL why="$why;token-crossed"; }
-  fi
   dry && r5=DRY-RUN
-  { e1_hdr; echo "m5=$r5$why"; } >"$ES/obs/$ev-m5.txt"; echo "$g-M5 $r5" >>"$E/obs/gates.txt"; log "GATE $g-M5 $r5$why"
+  { e1_hdr; echo "m5=$r5$why"; } >"$ES/obs/$ev-m5.txt"; echo "$gl-M5 $r5" >>"$E/obs/gates.txt"; log "GATE $gl-M5 $r5$why"
+}
+# e1_input_blocked: prints the first recorded STOP condition that must suppress ALL post-event input (an event gate FAIL suppresses only
+# that sandbox's own M5, in e1_m5), or nothing. The event's M5 lines are then NOT-RUN, the aggregate is written, and stop_rules STOPs.
+e1_input_blocked() {
+  local f
+  [ ! -s "$E/refused.log" ] || { echo refused; return 0; }
+  for f in crosswire identity-changed credential-refusal secret-hit secret-scan-incomplete e1-sandbox-count counter-unmeasured m3-unmeasured policy-changed spend-stopped cli-timeouts.txt; do
+    [ ! -e "$E/obs/$f" ] || { echo "$f"; return 0; }
+  done
 }
 # e1_event <event> <graceful|forced|image> [image]: ONE action on the Herdr pod (both panes at once), then each sandbox assessed separately
 # (identity, automatic reattachment into its own pane, lease, progress), the cross-wiring check, then M5 per sandbox, then the aggregate.
 e1_event() {
-  local ev=$1 how=$2 ref=${3:-} t0 t_gone t_ready t_att old new r g ca cb cp hskew=0 since bms rcheck agg
+  local ev=$1 how=$2 ref=${3:-} t0 t_gone t_ready t_att old new r g ca cb cp hskew=0 since bms rcheck agg blk
   declare -A EG=()
   e1_sandbox_count_check "$ev-pre"
   for r in $E1_ROLES; do e1_use "$r"; ident_capture "$r-$ev-pre" >/dev/null; done
@@ -913,7 +930,13 @@ e1_event() {
   e1_crosswire "$ev-post" "$L/$ev-session-post.json"
   KH pane list >"$E/obs/$ev-sidebar.json" 2>&1   # recorded only: per-pane status as Herdr lists it (#77 HYP-5)
   KXH backups >"$E/obs/$ev-backups-post.txt" 2>/dev/null
-  if [ ! -e "$E/obs/crosswire" ]; then for r in $E1_ROLES; do [ "${ID[$r]}" != same ] || e1_m5 "$ev" "$r" "${EG[$r]}"; done; fi
+  blk=$(e1_input_blocked)   # nothing is typed after a cross-wiring, identity, secret, credential, count, unmeasured, spend or timeout finding
+  for r in $E1_ROLES; do
+    case $ev in D-T4a | D-T5b) ;; *) continue ;; esac
+    if [ -n "$blk" ]; then echo "$ev/$r-M5 NOT-RUN stop-condition:$blk" >>"$E/obs/gates.txt"; log "GATE $ev/$r-M5 NOT-RUN (recorded STOP condition $blk: no input)"
+    elif [ "${ID[$r]}" != same ]; then echo "$ev/$r-M5 NOT-RUN identity-${ID[$r]}" >>"$E/obs/gates.txt"
+    else e1_m5 "$ev" "$r" "${EG[$r]}"; fi
+  done
   # aggregate: PASS only when every gating line of BOTH sandboxes for this event is PASS; reported after the per-sandbox lines
   agg=PASS
   for r in $E1_ROLES; do
@@ -972,7 +995,7 @@ e1_step_t8() {
   ep=$(KXH endpoint 2>/dev/null); dry && ep=$GW_ENDPOINT; endpoint_ok "$ep" "$GATEWAY_SVC_DNS" || stop "T8: endpoint $ep refused"
   KXP "$PROBE_HOST" >"$E/obs/t8-egress.txt" 2>&1
   dry || { grep -q blocked "$E/obs/t8-egress.txt" || stop "T8 (vi): external egress from the Herdr pod was not blocked"; }
-  for r in $E1_ROLES; do e1_t8_role "$r"; done
+  for r in $E1_ROLES; do e1_t8_role "$r"; stop_rules; done
   e1_unuse
   e1_crosswire t8
   stop_rules
@@ -981,6 +1004,8 @@ e1_step_t8() {
 # ---------------------------------------------------------------- STOP rules (E1-21)
 stop_rules() {
   local r=${E1_ROLE:-} f
+  [ ! -s "$E/refused.log" ] || stop "action outside the allowlist was attempted: $(tail -n 1 "$E/refused.log")"   # D1's first rule, checked first here too
+  [ ! -e "$E/obs/secret-hit" ] || stop "key/JWT/oidc_token found outside the excluded paths: $(cat "$E/obs/secret-hit")"
   [ ! -e "$E/obs/e1-binding-failed" ] || stop "binding: $(cat "$E/obs/e1-binding-failed")"
   [ ! -e "$E/obs/crosswire" ] || stop "cross-wiring or input-ownership violation (security): $(head -n 1 "$E/obs/crosswire")"
   [ ! -e "$E/obs/e1-sandbox-count" ] || stop "$(cat "$E/obs/e1-sandbox-count")"
@@ -998,7 +1023,7 @@ stop_rules() {
 # discovery=present (name, recorded id, run label, workspace, E1 stage and role labels); its default PVC must then be gone (recorded,
 # residue otherwise). The run namespace and its PVCs go only when both sandboxes are confirmed gone. Safe after a STOP at any point.
 e1_cleanup_all() {
-  local disc own rc=0 r cs i p
+  local disc own rc=0 r cs i p pvc_rc=0
   declare -A DEL=()
   if [ -s "$E/client.pid" ]; then p=$(cat "$E/client.pid"); if [[ $p =~ ^[0-9]+$ ]] && ! dry; then kill -0 "$p" 2>/dev/null && kill "$p" 2>/dev/null; else tx "LOCAL kill-recorded-client-pid $p"; fi; fi
   for r in agent counter; do   # the agent first: its deletion ends model spend
@@ -1023,7 +1048,7 @@ e1_cleanup_all() {
       i=0; while [ "$i" -lt 30 ]; do [ "$(sbx_discover)" = absent ] && break; i=$((i + 1)); sleep "${POLL_S:-4}"; done   # D1's bound (30 x 4 s)
       if [ "$(sbx_discover)" = absent ]; then echo deleted >"$ES/create-state"; else log "cleanup ($r): sandbox present or not confirmed absent after wait"; rc=1; fi
     done
-    for r in agent counter; do e1_use "$r"; [ -e "$ES/created-sandbox-id" ] && e1_pvc_gone; done
+    for r in agent counter; do e1_use "$r"; [ ! -e "$ES/created-sandbox-id" ] || e1_pvc_gone || pvc_rc=1; done
   fi
   e1_unuse
   if [ -e "$E/done-apply" ]; then
@@ -1042,6 +1067,7 @@ e1_cleanup_all() {
   if ! dry && [ "$rc" = 0 ]; then i=0; while [ "$i" -lt 45 ] && [ -n "$(K get namespace "$NS" -o name 2>/dev/null)" ]; do i=$((i + 1)); sleep "${POLL_S:-4}"; done; fi
   e1_residue_inventory
   inventory post
+  [ "$pvc_rc" = 0 ] || { log "cleanup: a default PVC did not disappear with its sandbox (residue; owner inspection)"; rc=1; }
   return "$rc"
 }
 # e1_pvc_gone: the selected sandbox's default PVC (recorded at create) must disappear with it: ownerReference garbage collection follows
@@ -1084,7 +1110,7 @@ e1_step_cleanup() { # no once(): runnable after any STOP, repeatedly. The restor
 # ---------------------------------------------------------------- report (E1-23): per sandbox first, then the aggregate
 e1_run_level() {
   dry && { echo "DRY-RUN (nothing was measured)"; return 0; }
-  local r g v miss= fl= wl= ck
+  local r g v miss='' fl='' wl='' ck
   for r in $E1_ROLES; do
     for g in "D-T4a/$r" "D-T4a/$r-M4" "D-T4a/$r-M5" "D-T5b/$r" "D-T5b/$r-M4" "D-T5b/$r-M5" "D-T4b/$r"; do
       v=$(awk -v k="$g" '$1 == k {v = $2} END {print v}' "$E/obs/gates.txt" 2>/dev/null)
@@ -1094,13 +1120,14 @@ e1_run_level() {
     [ ! -e "$E/obs/t8-$r-failed" ] || fl="$fl $r:t8"
   done
   [ ! -e "$E/obs/crosswire" ] || fl="$fl crosswire"
+  [ ! -s "$E/obs/r1-foreign-flags.txt" ] || wl="$wl cross-sandbox-log-flag(recorded;own-window-scoping-unshown)"
   if [ -n "$fl" ]; then echo "FAIL:$fl"; elif [ -n "$miss" ]; then echo "INCOMPLETE (not run:$miss)"; elif [ -n "$wl" ]; then echo "run-level PASS not established: not demonstrated (window-limited:$wl)"
   else echo "PASS (both sandboxes, every gating row; restoration element per the final accounting and the owner's confirmations)"; fi
 }
 # e1_restoration_report: the original (sealed) restoration verdict, the residue it was computed from, and the latest final accounting, side by
 # side (review (d); the write-once original and the final-<k> records are the D2 overlay's, corrected #68)
 e1_restoration_report() {
-  local fl= fk=1
+  local fl='' fk=1
   echo "e1: restoration original verdict: $(head -n 1 "$E/obs/restoration.txt" 2>/dev/null || echo not-run)"
   if [ -e "$E/obs/residue-original.txt" ]; then echo "e1: residue at the original verdict: $(if [ -s "$E/obs/residue-original.txt" ]; then tr '\n' ';' <"$E/obs/residue-original.txt"; else echo none; fi)"
   else echo "e1: residue at the original verdict: $(if [ -s "$E/obs/residue.txt" ]; then tr '\n' ';' <"$E/obs/residue.txt"; else echo none; fi) (obs/residue.txt; obs/residue-original.txt not written)"; fi

@@ -32,6 +32,7 @@ clock() { # the workload clock of role $1
     case $l in ms:*) echo "${l#ms:}" ;; off:*) echo $(( $(ts) + ${l#off:} )) ;; raw:*) printf '%b' "${l#raw:}" ;; rc:*) exit "${l#rc:}" ;; hang) sleep 300 & wait; exit 0 ;; esac; exit 0; fi
   off=$(cat "$SIM/$1/clock-offset-ms" 2>/dev/null || echo 0); echo $(( $(ts) + off )); exit 0; }
 counter_mark() { # counter_mark <pane> <word>: the S-B counter ACKs `mark <word>` (as the D1 stub's sim_mark), rendered in the pane
+  [ ! -e "$SIM/b/drop-input" ] || return 0   # knob: input accepted by Herdr never reaches the counter
   local b m n id; b=$(cat "$SIM/b/dyn-base" 2>/dev/null || echo 0)
   m=$(awk '{ if (match($0, / n=[0-9]+/)) { v = substr($0, RSTART + 3, RLENGTH - 3) + 0; if (v > m) m = v } } END { printf "%.0f\n", m + 0 }' "$SIM/b/counter.log" 2>/dev/null)
   n=$(( (b > ${m:-0} ? b : ${m:-0}) + 1 ))
