@@ -113,7 +113,10 @@ _e1_lint_paths() {
   t=$(for c in $(declare -F | awk '{print $3}'); do [ "$c" = _e1_lint_paths ] || declare -f "$c"; done)   # every definition but this one
   b=$(grep -E "$_E1_PERSBX_RE" <<<"$t" | head -n 1); [ -z "$b" ] || { echo "lib-e1.sh: a per-sandbox path is still bound to \$E: $b" >&2; return 2; }
   for c in $(grep -o -E '\$E/[A-Za-z0-9_.$*{}-]+' <<<"$t" | sed 's#^\$E/##; s#/.*##' | sort -u); do
-    ok=0; for b in $E1_SHARED_E; do case $c in $b) ok=1 ;; esac; done
+    # the unquoted case pattern is intentional: E1_SHARED_E entries are globs (done-*)
+    ok=0
+    # shellcheck disable=SC2254
+    for b in $E1_SHARED_E; do case $c in $b) ok=1 ;; esac; done
     [ "$ok" = 1 ] || { echo "lib-e1.sh: \$E/$c is neither per-sandbox nor on the shared list" >&2; return 2; }
   done
   b=$(grep -o -E '\$\{E\}[^ ;)"]*|"\$E"/[^ ;)"]*' <<<"$t" | sed -E 's#^(\$\{E\}|"\$E")#$E#' | grep -E "$_E1_PERSBX_RE" | head -n 1)
@@ -727,6 +730,8 @@ e1_crosswire() {
     nz "$p" && nz "$q" || { why=fail:crosswire-unmeasured-pane-not-recorded; break; }
     # positive binding: at least one connected instance of this sandbox in its OWN pane, and none in any other pane
     if grep -q -E " $q\$" <<<"$x"; then why="fail:crosswire-$r-attached-in-$o-pane"
+    # deliberate fail-closed STOP, also for two benign-looking cases: an instance whose start line named no pane (pane=unknown), and a stale
+    # connect whose exit/done was never logged (the attachment may still hold the lease). Neither is ignored.
     elif grep -q -v -E " $p\$" <<<"$x" && [ -n "$x" ]; then why="fail:crosswire-$r-attached-in-an-unrecorded-pane"
     elif ! grep -q -E " $p\$" <<<"$x"; then why="fail:crosswire-unmeasured-$r-not-attached-in-own-pane"; fi
   done
@@ -788,27 +793,40 @@ e1_step_r1pre() { # R1-pre per sandbox: after its S1b scan and the baseline toke
 #   ok  the window is >= E1_SB_GATE_MS, holds >= 2 COUNT ticks, consecutive, continuing from the last tick before the window
 #   no  a gap or reset anywhere, or an adequate window with < 2 ticks       window-limited  the window is too short to hold 2 ticks
 #   unmeasured (log or clock unreadable: STOP, never PASS)
-e1_counter_progress() {
-  local ev=$1 tg=$2 ta=$3 sk unc f=$E/obs/$1-counter-window.txt lg=$L/$1-counter.log w out t c nb nf
-  EV_TICKS=na
-  dry && { KXW log >/dev/null 2>&1; return 0; }
-  read -r sk unc <<<"$(d2_wl_skew)"
-  if ! [[ $unc =~ ^[0-9]+$ && $sk =~ ^-?[0-9]+$ ]] || ! KXW log >"$lg" 2>/dev/null || [ ! -s "$lg" ]; then EV_TICKS=unmeasured; { e1_hdr; echo "counter_window=unmeasured (counter log or workload clock unreadable)"; } >"$f"; echo "$ev counter: log or clock unreadable" >"$E/obs/counter-unmeasured"; return 0; fi
-  out=$(awk -v t0="$tg" -v t1="$ta" -v sk="$sk" '
+# S-B continuity across the window end needs the first tick after t_client_attach. The log is read right after the event, possibly within one
+# tick of t_client_attach, so a missing "after" tick is re-read before it is called unmeasured: POLL_S apart (the harness's inherited poll
+# cadence), for at most 2 counter periods (2 x E1_SB_TICK_MS, from counter.sh's `read -t 1`). Not a run deadline; it never weakens a STOP.
+readonly E1_SB_EDGE_WAIT_MS=$((2 * E1_SB_TICK_MS))
+_e1_counter_scan() { # _e1_counter_scan <log> <t0> <t1> <skew> -> "c gap-free nb nf nl na"
+  awk -v t0="$2" -v t1="$3" -v sk="$4" '
     $3 == "COUNT" { split($4, kv, "="); n = kv[2] + 0; t = $1 * 1000 - sk
       if (t <= t0) nb = n
       else if (t < t1) { c++; if (nf == "") nf = n; if (prev != "" && n != prev + 1) gap = 1; prev = n }
       else if (na == "") na = n }
-    END { printf "%d %s %s %s %s %s\n", c + 0, (gap ? "no" : "yes"), (nb == "" ? "none" : nb), (nf == "" ? "none" : nf), (prev == "" ? "none" : prev), (na == "" ? "none" : na) }' "$lg")
-  read -r c t nb nf nl na <<<"$out"   # nl: last tick in the window; na: first tick after the window end (t_client_attach)
+    END { printf "%d %s %s %s %s %s\n", c + 0, (gap ? "no" : "yes"), (nb == "" ? "none" : nb), (nf == "" ? "none" : nf), (prev == "" ? "none" : prev), (na == "" ? "none" : na) }' "$1"
+}
+e1_counter_progress() {
+  local ev=$1 tg=$2 ta=$3 sk unc f=$E/obs/$1-counter-window.txt lg=$L/$1-counter.log w t c nb nf nl na polls=0 p0 pw=0
+  EV_TICKS=na
+  dry && { KXW log >/dev/null 2>&1; return 0; }
+  read -r sk unc <<<"$(d2_wl_skew)"
+  if ! [[ $unc =~ ^[0-9]+$ && $sk =~ ^-?[0-9]+$ ]] || ! KXW log >"$lg" 2>/dev/null || [ ! -s "$lg" ]; then EV_TICKS=unmeasured; { e1_hdr; echo "counter_window=unmeasured (counter log or workload clock unreadable)"; } >"$f"; echo "$ev counter: log or clock unreadable" >"$E/obs/counter-unmeasured"; return 0; fi
+  read -r c t nb nf nl na <<<"$(_e1_counter_scan "$lg" "$tg" "$ta" "$sk")"   # nl: last tick in the window; na: first tick after its end
+  p0=$(ems)
+  while [ "$na" = none ] && [ "$pw" -lt "$E1_SB_EDGE_WAIT_MS" ]; do
+    sleep "${POLL_S:-1}"; polls=$((polls + 1)); pw=$(( $(ems) - p0 ))
+    KXW log >"$lg" 2>/dev/null && [ -s "$lg" ] || continue
+    read -r c t nb nf nl na <<<"$(_e1_counter_scan "$lg" "$tg" "$ta" "$sk")"
+  done
   w=$((ta - tg - 2 * (unc + 250)))   # the conservative window: the clock uncertainty and a 250 ms read margin at both ends (as d2_progress)
   if [ "$t" = no ] || { [ "$nb" != none ] && [ "$nf" != none ] && [ "$nf" != $((nb + 1)) ]; }; then EV_TICKS=no
   elif [ "$nl" != none ] && [ "$na" != none ] && [ "$na" != $((nl + 1)) ]; then EV_TICKS=no   # a stall or reset at the window end
+  elif [ "$c" = 0 ] && [ "$nb" != none ] && [ "$na" != none ] && [ "$na" != $((nb + 1)) ]; then EV_TICKS=no   # no tick inside: before and after must be adjacent
   elif [ "$nb" = none ]; then EV_TICKS=unmeasured; echo "$ev counter: no tick before the window (continuity across the window unverifiable)" >"$E/obs/counter-unmeasured"
-  elif [ "$na" = none ]; then EV_TICKS=unmeasured; echo "$ev counter: no tick after the window end (continuity across the window end unverifiable)" >"$E/obs/counter-unmeasured"
+  elif [ "$na" = none ]; then EV_TICKS=unmeasured; echo "$ev counter: no tick after the window end within ${E1_SB_EDGE_WAIT_MS} ms of re-reads (continuity across the window end unverifiable)" >"$E/obs/counter-unmeasured"
   elif [ "$w" -lt "$E1_SB_GATE_MS" ]; then EV_TICKS=window-limited
   elif [ "$c" -ge 2 ]; then EV_TICKS=ok; else EV_TICKS=no; fi
-  { e1_hdr; echo "ticks=$c consecutive=$t n_before=$nb n_first=$nf n_last=$nl n_after=$na window_ms=$((ta - tg)) conservative_window_ms=$w gate_ms=$E1_SB_GATE_MS skew_ms=$sk uncertainty_ms=$unc class=$EV_TICKS"; } >"$f"
+  { e1_hdr; echo "ticks=$c consecutive=$t n_before=$nb n_first=$nf n_last=$nl n_after=$na window_ms=$((ta - tg)) conservative_window_ms=$w gate_ms=$E1_SB_GATE_MS skew_ms=$sk uncertainty_ms=$unc edge_rereads=$polls edge_wait_ms=$pw class=$EV_TICKS"; } >"$f"
 }
 # e1_gate <event> <role> <identity> <reattach> <lease> <progress> -> PASS | FAIL | <...>-NOT-DEMONSTRATED-WINDOW-LIMITED | M3-UNMEASURED | DRY-RUN
 # D-T4a and D-T5b: identity, AUTOMATIC reattachment and the input lease are gating for both sandboxes (owner, 2026-12-05); progress per
@@ -900,20 +918,22 @@ e1_m5() {
   dry && r5=DRY-RUN
   { e1_hdr; echo "m5=$r5$why"; } >"$ES/obs/$ev-m5.txt"; echo "$gl-M5 $r5" >>"$E/obs/gates.txt"; log "GATE $gl-M5 $r5$why"
 }
-# e1_input_blocked: prints the first recorded STOP condition that must suppress ALL post-event input (an event gate FAIL suppresses only
-# that sandbox's own M5, in e1_m5), or nothing. The event's M5 lines are then NOT-RUN, the aggregate is written, and stop_rules STOPs.
 # e1_stop_condition: the first recorded STOP condition of this run (every condition stop_rules acts on), or nothing:
-#   STOPPED, a refusal, any gating FAIL line (D2 rule `^[^ ]+ FAIL( |$)`), and every STOP marker file of D1, D2 and E1
+#   STOPPED, a refusal, any gating FAIL line (D2 rule `^[^ ]+ FAIL( |$)`), the OD-7 run-level wall clock (WALL_MAX, D1 stop_rules), and every
+#   STOP marker file of D1, D2 and E1
 readonly E1_STOP_FILES='crosswire identity-changed credential-refusal secret-hit secret-scan-incomplete e1-binding-failed e1-sandbox-count e1-provider python3-failed counter-unmeasured m3-unmeasured task-exhausted policy-changed spend-stopped cli-timeouts.txt t8-ii-failed t8-iii-failed t8-v-failed t8-agentkey-failed t8-agent-failed t8-counter-failed'
 e1_stop_condition() {
   local f g
   [ ! -e "$E/STOPPED" ] || { echo STOPPED; return 0; }
   [ ! -s "$E/refused.log" ] || { echo refused; return 0; }
   g=$(grep -m 1 -E '^[^ ]+ FAIL( |$)' "$E/obs/gates.txt" 2>/dev/null); [ -z "$g" ] || { echo "gating-fail:${g%% *}"; return 0; }
+  [ $(( ($(ems) - T_START) / 1000 )) -le "$WALL_MAX" ] || { echo "wall-clock-over-${WALL_MAX}s"; return 0; }
   for f in $E1_STOP_FILES; do [ ! -e "$E/obs/$f" ] || { echo "$f"; return 0; }; done
   for f in "$E"/obs/r1-*-failed; do [ ! -e "$f" ] || { echo "${f##*/}"; return 0; }; done
 }
-# e1_input_blocked: no input after a STOP condition (owner rule). Evaluated immediately before EACH post-event input.
+# e1_input_blocked: prints the first recorded STOP condition, or nothing (owner rule: no input after a STOP condition). Evaluated immediately
+# before EACH sandbox's post-event input, so ANY gating FAIL line (either sandbox's event, M4 or M5) blocks both sandboxes' later M5 input;
+# the M5 lines are then `NOT-RUN stop-condition:<f>`, the aggregate is written, and stop_rules STOPs.
 e1_input_blocked() { e1_stop_condition; }
 # e1_event <event> <graceful|forced|image> [image]: ONE action on the Herdr pod (both panes at once), then each sandbox assessed separately
 # (identity, automatic reattachment into its own pane, lease, progress), the cross-wiring check, then M5 per sandbox, then the aggregate.

@@ -32,7 +32,7 @@ env -i ... bash tests/d1/scan.sh
 
 | Suite | Result | Note |
 |---|---|---|
-| E1 (`tests/e1/run.sh`) | PASS 617 / FAIL 0 / SKIP 0 | after the second review round (541/0/0 at `92f0bca`); about 14 minutes; the E1 golden is unchanged |
+| E1 (`tests/e1/run.sh`) | PASS 626 / FAIL 0 / SKIP 0 | after the third review round (617/0/0 at `64f1a94`, 541/0/0 at `92f0bca`); about 14 minutes; the E1 golden is unchanged |
 | D2 (`tests/d2/run.sh`) | PASS 685 / FAIL 0 / SKIP 0 | at `c45def3` + E1; the D2 golden is byte-identical to `b984e8b` |
 | D1 (`tests/d1/run.sh`) | PASS 1739 / FAIL 0 / SKIP 2 | the two SKIPs are opt-in (kubeconform schema download, existing Stage C/C4 suites); D1 golden byte-identical |
 | Scanner (`tests/d1/scan.sh`) | PASS 80 / FAIL 0 / SKIP 0 | |
@@ -105,3 +105,17 @@ wall-clock gap at once and ran past the D2 task size (250 steps, M3 task-exhaust
 of the one under test; each copy now restarts the simulated agent's step clock.
 
 No finding is disputed. The E1 golden is unchanged by this round (the dry-run argv transcript is identical).
+
+## Third review round (independent re-review of `64f1a94`: no blocker; S5 judged partially fixed)
+
+| Finding | Disposition | Regression test (tests/e1/run.sh) |
+|---|---|---|
+| 1 (SHOULD-FIX) a window with no tick skipped both continuity checks, so a reset or stall was window-limited | Fixed: when the window holds no tick, the ticks before and after it must be adjacent, else `no` | "no tick in a short window, counter reset: no"; positive "adjacent ticks around it: window-limited"; "no tick in an adequate window: no" |
+| 2 (SHOULD-FIX) a missing first tick after `t_client_attach` STOPped at once | Fixed: re-read `POLL_S` apart (inherited cadence) for at most 2 counter periods (`E1_SB_EDGE_WAIT_MS`, from the 1 s cadence) before unmeasured; re-reads and time recorded; documented in README. No run deadline, no STOP weakened | "the first tick ... appears on a later re-read: classified normally"; "no tick after the window end, within the bounded re-reads: unmeasured" (records `edge_wait_ms`) |
+| 3 (NIT) unrecorded-pane branch also fires on `pane=unknown` and on a stale connect | Kept fail-closed; comment states both cases are deliberate STOPs | existing third-pane test |
+| 4 (NIT) run level ignored the OD-7 wall clock | Fixed: `e1_stop_condition` includes `WALL_MAX` (value unchanged), so it blocks input and run-level PASS | "FAIL once the OD-7 wall clock (WALL_MAX) is exceeded" |
+| 5 (NIT) stale comment above `e1_input_blocked` | Fixed | n/a |
+| 6 (NIT) other sandbox's M5 reason asserted by prefix only | Fixed: pinned to `NOT-RUN stop-condition:gating-fail:D-T5b/<other>` in both directions | the two M4-failure cases |
+| 7 (NIT) SC2254 on the allowlist-glob `case` | Fixed: `# shellcheck disable=SC2254` with the reason | n/a |
+
+No finding is disputed.

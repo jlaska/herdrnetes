@@ -97,7 +97,8 @@ profile listings (C-05), no `--driver-config*` for either sandbox (`allow_driver
 - Other: `fail:third-sandbox`, `fail:unexpected-provider`, `fail:sandbox-ids-not-distinct`, `fail:workload-pods-not-distinct`,
   `fail:python3-absent`, `fail:python3-check-{timeout,rc-<n>,malformed}`, gating `-M4 FAIL` lines, S-B progress unmeasured (`COUNTER-UNMEASURED`;
   also when no tick precedes the window or none follows it). No M5 input is typed into either pane after any recorded STOP condition
-  (`e1_stop_condition`: STOPPED, a refusal, any gating FAIL line including the other sandbox's, and every STOP marker file), re-evaluated
+  (`e1_stop_condition`: STOPPED, a refusal, any gating FAIL line including the other sandbox's, the OD-7 wall clock (`WALL_MAX`, value
+  unchanged), and every STOP marker file), re-evaluated
   immediately before each sandbox's input: `<event>/<role>-M5 NOT-RUN stop-condition:<f>`. The aggregate is written and the run STOPs on the
   underlying reason. The run level is never PASS while any STOP condition exists, and it also requires S0, S1a and S1b of both sandboxes, S2,
   and every D-T8 item of both sandboxes to pass.
@@ -135,6 +136,11 @@ for this controlled experiment only and is not mitigated here.
 - **Registered pane cwd** (design 3.4, E-6): recorded from the Herdr session JSON at every cross-wiring check with a session (`registered_cwd:`
   in `obs/<label>-crosswire.txt`). The Herdr snapshot stores a cwd (`persist/snapshot.rs`, research #77), but the JSON key `cwd` is an
   assumption not confirmed from a pinned fixture; when absent it is recorded as `not-measured`. It is never gating (distinct argv carry the check).
+- **S-B continuity at the window edges** (E1-17): the ticks just before and just after the Herdr-absent window must be adjacent to the ticks
+  inside it, and when the window holds no tick, to each other (a reset or stall is `no`). The first tick after `t_client_attach` may not be in
+  the log yet when it is read right after the event, so a missing one is re-read `POLL_S` apart (the harness's inherited poll cadence) for at
+  most 2 counter periods (`E1_SB_EDGE_WAIT_MS` = 2 x the 1 s cadence of `counter.sh`) before it is classified unmeasured (which STOPs). This is
+  not a run deadline and weakens no STOP; the re-reads and the time spent are recorded (`edge_rereads`, `edge_wait_ms`).
 - **PVC disappearance** (E1-20): the poll bound is inherited, not new: d1/lib.sh `cleanup_all` waits up to 30 x `POLL_S` for a deleted sandbox
   to be absent, and E1 waits the same bound (`E1_PVC_WAIT_POLLS=30`) for its default PVC, which ownerReference garbage collection removes after
   the Sandbox. The observed time is recorded; it never STOPs; a surviving PVC is residue and makes cleanup incomplete.

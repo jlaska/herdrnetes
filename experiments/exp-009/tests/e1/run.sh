@@ -466,7 +466,7 @@ sends_after() { awk -v t="$(sed -n 's/.*t_trigger=\([0-9]*\).*/\1/p' "$Ee/obs/$1
 evneg t4a t5b "S-B fails M4 at D-T5b while S-A passes" "crosswire-unmeasured-counter-not-attached-in-own-pane" "touch \"\$SIM/h/no-resume-b.2\""
 chk "  S-B M4 line FAIL" FAIL "$(gate D-T5b/counter-M4)"; chk "  S-A M4 line PASS" PASS "$(gate D-T5b/agent-M4)"; chk "  S-A event gate PASS" PASS "$(gate D-T5b/agent)"
 chk "  the aggregate does not PASS" FAIL "$(gate D-T5b)"; has "  no S-B M5 after its hard FAIL" "D-T5b/counter-M5 NOT-RUN" "$(cat "$Ee/obs/gates.txt")"
-has "  S-A's M5 is NOT-RUN too: no input after the other sandbox's gating FAIL (S2)" "D-T5b/agent-M5 NOT-RUN stop-condition:" "$(cat "$Ee/obs/gates.txt")"; chk "  ...zero harness sends after the trigger" 0 "$(sends_after D-T5b)"
+has "  S-A's M5 is NOT-RUN too: no input after the other sandbox's gating FAIL (S2)" "D-T5b/agent-M5 NOT-RUN stop-condition:gating-fail:D-T5b/counter" "$(cat "$Ee/obs/gates.txt")"; chk "  ...exactly that reason (pinned)" "NOT-RUN stop-condition:gating-fail:D-T5b/counter" "$(awk '$1 == "D-T5b/agent-M5" {print $2, $3}' "$Ee/obs/gates.txt")"; chk "  ...zero harness sends after the trigger" 0 "$(sends_after D-T5b)"
 evneg t4a t5b "S-B fails M5 at D-T5b while S-A passes" "D-T5b/counter-M5 FAIL" "touch \"\$SIM/b/drop-input\""
 chk "  S-B event and M4 PASS" "PASS PASS" "$(gate D-T5b/counter) $(gate D-T5b/counter-M4)"; chk "  S-A M5 PASS" PASS "$(gate D-T5b/agent-M5)"; chk "  the aggregate does not PASS" FAIL "$(gate D-T5b)"
 evneg t4a t5b "S-A fails M5 at D-T5b while S-B passes" "D-T5b/agent-M5 FAIL" "touch \"\$SIM/a/no-reply\""
@@ -475,7 +475,7 @@ chk "  ...zero harness sends to the counter pane after the trigger" 0 "$(awk -v 
 chk "  the aggregate does not PASS" FAIL "$(gate D-T5b)"
 evneg t4a t5b "S-A fails M4 at D-T5b while S-B passes" "crosswire-unmeasured-agent-not-attached-in-own-pane" "touch \"\$SIM/h/no-resume-a.2\""
 chk "  S-A M4 FAIL" FAIL "$(gate D-T5b/agent-M4)"; chk "  S-B event gate PASS" PASS "$(gate D-T5b/counter)"; chk "  the aggregate does not PASS" FAIL "$(gate D-T5b)"
-has "  S-B's M5 is NOT-RUN" "D-T5b/counter-M5 NOT-RUN stop-condition:" "$(cat "$Ee/obs/gates.txt")"; chk "  ...zero harness sends after the trigger" 0 "$(sends_after D-T5b)"
+chk "  S-B's M5 is NOT-RUN with exactly the gating-fail reason (pinned)" "NOT-RUN stop-condition:gating-fail:D-T5b/agent" "$(awk '$1 == "D-T5b/counter-M5" {print $2, $3}' "$Ee/obs/gates.txt")"; chk "  ...zero harness sends after the trigger" 0 "$(sends_after D-T5b)"
 evneg r1 t4a "an S-A hn-attach instance connected in an unrecorded third pane" "fail:crosswire-agent-attached-in-an-unrecorded-pane" \
   "printf 'hn-attach: event=start sandbox=$SA ppid=1 tty=p pane=pwz pid=999 ts=%s\nhn-attach: event=connect sandbox=$SA n=1 pid=999 ts=%s\n' \$(date +%s%3N) \$(date +%s%3N) >>\"\$SIM/h/hnlog\""
 chk "  ...before any action on the Herdr pod" 0 "$(grep -c 'delete pod herdr-0' "$SIM/kubectl-calls")"
@@ -532,12 +532,22 @@ has "a cross-sandbox log flag (recorded) keeps run-level PASS from being establi
 # review S5: counter progress at the 3000 ms gate and across the window end (function level; the log and the workload clock are fixtures)
 cp_case() { # cp_case <window ms> <awk row generator body> -> the class line; tg = 1900000000000
   awk "BEGIN { tg = 1900000000000; ta = tg + $1; $2 }" >"$SC/cl.log"
-  newsim; L1 stub-exec "d2_wl_skew() { echo '0 0'; }; KXW() { cat '$SC/cl.log'; }; e1_use counter; e1_counter_progress X 1900000000000 \$((1900000000000 + $1)); sed -n 's/.* class=//p' \"\$E/obs/X-counter-window.txt\""; }
+  newsim; L1 stub-exec "d2_wl_skew() { echo '0 0'; }; KXW() { cat '$SC/cl.log'; }; e1_use counter; e1_counter_progress X 1900000000000 \$((1900000000000 + $1)); cp \"\$E/obs/X-counter-window.txt\" '$SC/cl.out'; sed -n 's/.* class=//p' \"\$E/obs/X-counter-window.txt\""; }
 ROWS='for (t = tg - 2000; t <= ta + 2000; t += 100) printf "%.3f x COUNT n=%d\n", t / 1000, ++n'
 chk "S-B window exactly at the gate (conservative window = 3000 ms): gating, ok" ok "$(cp_case 3500 "$ROWS")"
 chk "S-B window 1 ms under the gate: window-limited" window-limited "$(cp_case 3499 "$ROWS")"
 chk "S-B counter that stalls at the window end (next tick is not n+1): no" no "$(cp_case 4000 'for (t = tg - 2000; t < ta; t += 100) printf "%.3f x COUNT n=%d\n", t / 1000, ++n; printf "%.3f x COUNT n=%d\n", (ta + 900) / 1000, n + 5')"
-chk "S-B counter with no tick after the window end: unmeasured (never PASS)" unmeasured "$(cp_case 4000 'for (t = tg - 2000; t < ta; t += 100) printf "%.3f x COUNT n=%d\n", t / 1000, ++n')"
+chk "S-B counter with no tick after the window end, within the bounded re-reads: unmeasured (never PASS)" unmeasured "$(cp_case 4000 'for (t = tg - 2000; t < ta; t += 100) printf "%.3f x COUNT n=%d\n", t / 1000, ++n')"
+has "  ...after re-reads bounded by 2 counter periods (recorded)" "edge_wait_ms=" "$(cat "$SC/cl.out" 2>/dev/null)"
+# review round 3: the after-window tick appears only on a later read (a healthy counter read within one tick of t_client_attach)
+cp_late() { awk "BEGIN { tg = 1900000000000; ta = tg + $1; for (t = tg - 2000; t < ta; t += 100) printf \"%.3f x COUNT n=%d\\n\", t / 1000, ++n; printf \"%.3f x COUNT n=%d\\n\", (ta + 50) / 1000, n + 1 }" >"$SC/cl.full"
+  grep -v -F "$(tail -n 1 "$SC/cl.full")" "$SC/cl.full" >"$SC/cl.part"; echo 0 >"$SC/cl.n"
+  newsim; L1 stub-exec "d2_wl_skew() { echo '0 0'; }; KXW() { local k; k=\$(cat '$SC/cl.n'); echo \$((k + 1)) >'$SC/cl.n'; if [ \"\$k\" -ge 1 ]; then cat '$SC/cl.full'; else cat '$SC/cl.part'; fi; }; e1_use counter; e1_counter_progress X 1900000000000 \$((1900000000000 + $1)); sed -n 's/.* edge_rereads=\\([0-9]*\\).* class=/rereads=\\1 class=/p' \"\$E/obs/X-counter-window.txt\"; ls \"\$E/obs/counter-unmeasured\" 2>/dev/null"; }
+o=$(cp_late 4000); chk "S-B: the first tick after t_client_attach appears on a later re-read: classified normally (ok)" "rereads=1 class=ok" "$(sed -n 1p <<<"$o")"; hasnt "  ...and no unmeasured STOP marker" "counter-unmeasured" "$o"
+# review round 3: a window holding no tick (c == 0) still needs the ticks before and after it to be adjacent
+chk "S-B: no tick in a short window, counter reset (before n=50, after n=1): no" no "$(cp_case 1500 'printf "%.3f x COUNT n=50\n%.3f x COUNT n=1\n", (tg - 500) / 1000, (ta + 500) / 1000')"
+chk "S-B: no tick in a short window, adjacent ticks around it (50, 51): window-limited" window-limited "$(cp_case 1500 'printf "%.3f x COUNT n=50\n%.3f x COUNT n=51\n", (tg - 500) / 1000, (ta + 500) / 1000')"
+chk "S-B: no tick in an adequate window (50, 51 around it): no" no "$(cp_case 4000 'printf "%.3f x COUNT n=50\n%.3f x COUNT n=51\n", (tg - 500) / 1000, (ta + 500) / 1000')"
 chk "S-B counter that ticks twice early, then stalls (review repro): not ok" no "$(cp_case 4000 'printf "%.3f x COUNT n=1\n%.3f x COUNT n=2\n%.3f x COUNT n=3\n%.3f x COUNT n=9\n", (tg - 500) / 1000, (tg + 200) / 1000, (tg + 900) / 1000, (ta + 500) / 1000')"
 # review S1: no run-level PASS after any STOP condition (repro rv/p6) and the scans/items it requires
 o=$(from t8; L1 stub-exec 'echo "base=$(e1_run_level)"; for f in secret-hit policy-changed identity-changed secret-scan-incomplete credential-refusal spend-stopped e1-binding-failed python3-failed cli-timeouts.txt; do echo x >"$E/obs/$f"; echo "$f=$(e1_run_level)"; rm -f "$E/obs/$f"; done; echo x >"$E/STOPPED"; echo "STOPPED=$(e1_run_level)"; rm -f "$E/STOPPED"; echo x >"$E/refused.log"; echo "refused=$(e1_run_level)"; : >"$E/refused.log"; echo dirty >"$E/obs/scan-S1b-counter.verdict"; echo "scan=$(e1_run_level)"; echo clean >"$E/obs/scan-S1b-counter.verdict"; sed -i "s/-> pass (agentkey=pass)/-> fail (agentkey=x)/" "$E/sbx/counter/obs/t8-items.txt"; echo "items=$(e1_run_level)"' 2>&1)
@@ -555,6 +565,9 @@ t8neg "S-B D-T8: kubectl-path X5 client timeout" "kubectl exec -> fail:cli-timeo
 t8neg "S-B D-T8: X4 (credb) exec failure" "(ii) X4 exec rc=1" "echo 1 >\"\$SIM/b/credb-rc\""
 t8neg "S-B D-T8: X4 (credb) client timeout" "(ii) X4 exec rc=124" "touch \"\$SIM/b/hang-credb\"; export D2_TMO_TEST_S=2"; unset D2_TMO_TEST_S
 t8neg "S-B D-T8: C-06a client timeout" "fail:cli-timeout" "touch \"\$SIM/b/hang-agentkey\"; export D2_TMO_TEST_S=2"; unset D2_TMO_TEST_S
+# review round 3: the OD-7 run-level wall clock (WALL_MAX, unchanged) is a STOP condition and keeps run-level PASS from being established
+o=$(from t8; L1 stub-exec 'echo "now=$(e1_run_level)"; T_START=$(( $(ems) - (WALL_MAX + 5) * 1000 )); echo "late=$(e1_run_level)"' 2>&1)
+has "run level PASS within the wall clock" "now=PASS (both sandboxes" "$o"; has "  ...FAIL once the OD-7 wall clock (WALL_MAX) is exceeded" "late=FAIL: stop-condition:wall-clock-over-21600s" "$o"
 # review S4: registered cwd recorded per pane (recorded only)
 from t8; has "registered cwd recorded per registration (distinct in the stub)" "registered_cwd: cwd[$SA]=/home/herdr/sa cwd[$SB]=/home/herdr/sb" "$(cat "$Ee/obs/D-T5b-post-crosswire.txt")"
 # NIT: a NUL byte in the approval record (dropped by $(cat)) is refused
