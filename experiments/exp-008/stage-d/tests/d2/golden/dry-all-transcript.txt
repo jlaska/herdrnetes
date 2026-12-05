@@ -320,6 +320,7 @@ for n,h in (("disallowed_host","example.com"),("anthropic_from_python","api.anth
         s=socket.create_connection((h,443),timeout=15); s.close(); print(n+"=connected")
     except Exception as e:
         print(n+"=blocked:"+type(e).__name__+":"+str(getattr(e,"errno","")))
+O logs --workspace exp008d exp008d-1128-1200 -n 1000 --since 15m
 KXW -n openshell exec wpod-dry -c main -- sh -c python3 -I -c 'import os,socket
 k=os.environ.get("ANTHROPIC_API_KEY","")
 print("probe_key_form="+("absent" if not k else "placeholder" if k.startswith("openshell:resolve:") else "REAL-KEY-SHAPE" if k.startswith("sk-"+"ant-") else "other"))
@@ -328,6 +329,17 @@ for n,h in (("disallowed_host","example.com"),("anthropic_from_python","api.anth
         s=socket.create_connection((h,443),timeout=15); s.close(); print(n+"=connected")
     except Exception as e:
         print(n+"=blocked:"+type(e).__name__+":"+str(getattr(e,"errno","")))'
+KXW -n openshell exec wpod-dry -c main -- sh -c f=/sandbox/c/launch/identity; pid=$(sed -n "s/^pid=//p" $f); case "$pid" in "" | *[!0-9]*) echo agent_pid=none; exit 0 ;; esac
+st() { sed "s/.*) //" /proc/$pid/stat 2>/dev/null | awk "{print \$20}"; }
+s1=$(st); x=$(readlink /proc/$pid/exe 2>/dev/null); case "$x" in /usr/local/bin/claude) xe=claude ;; "") xe=unreadable ;; *) xe=other ;; esac
+if e=$(tr "\0" "\n" 2>/dev/null <"/proc/$pid/environ"); then er=readable; else er=unreadable; e=; fi
+nv=$(printf "%s\n" "$e" | grep -c "=")
+n=$(printf "%s\n" "$e" | grep -c "^ANTHROPIC_API_KEY=")
+v=$(printf "%s\n" "$e" | sed -n "s/^ANTHROPIC_API_KEY=//p" | head -n 1)
+case "$v" in "") kf=absent ;; openshell:resolve:*) kf=placeholder ;; sk-""ant-*) kf=REAL-KEY-SHAPE ;; *) kf=other ;; esac
+r=$(printf "%s\n" "$e" | grep -c -E "^[A-Za-z_0-9]+=sk-""ant-")
+s2=$(st)
+echo "agent_pid=$pid"; echo "agent_exe=$xe"; echo "agent_environ=$er"; echo "agent_environ_vars=$nv"; echo "agent_key_count=$n"; echo "agent_key_form=$kf"; echo "agent_real_shape_vars=$r"; echo "agent_start_before=${s1:-none}"; echo "agent_start_after=${s2:-none}"
 KXW -n openshell exec wpod-dry -c main -- sh -c sed -n "s/^key_form=//p" /sandbox/c/launch/identity
 KXW -n openshell exec wpod-dry -c main -- sh -c s=$(sed -n "s/^sid=//p" /sandbox/c/launch/identity); f=$(ls /sandbox/c/claude/projects/*/$s.jsonl 2>/dev/null); [ "$(printf "%s\n" "$f" | grep -c .)" = 1 ] && cat -- "$f"
 O sandbox delete --workspace exp008d exp008d-1128-1200

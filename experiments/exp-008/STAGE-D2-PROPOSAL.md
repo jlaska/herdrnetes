@@ -217,6 +217,62 @@ clean, and (iii) shows 89 successful model entries through the proxy.
   - a live per-process read of the agent's `ANTHROPIC_API_KEY` form (Stage C X1) instead of the launcher's launch-time record;
   - a client-side timeout around the operator CLI.
 
+### Annotation A4-1 (issue #76, agent-generated, offline; a proposal for owner review, not an accepted amendment)
+
+The three hardening items listed above are implemented offline in `stage-d/d2/` and tested in `stage-d/tests/d2/run.sh` (section 10b).
+Nothing here was run live, and none of it changes the text of Amendment 4. Each item is labelled by status.
+
+**1. Attributable denial on the mediated path (S, from OpenShell v0.1.9 source; O, from the recorded Stage C evidence).**
+- *S.* On the transparent-TCP path the supervisor's broker answers a denied `connect()` with an errno chosen by the denial reason
+  (`crates/openshell-sandbox/src/network_broker.rs`, `tcp_denial_errno`@v0.1.9): `PolicyDenied`, `IdentityUnavailable` and `InvalidDestination`
+  all give `EACCES`; `ResourceExhausted` gives `EAGAIN`; `MediationUnavailable` gives `ECANCELED`. A Python client sees the `EACCES` cases as
+  `PermissionError` with errno 13. DNS failure (`gaierror`), a timeout, a refused or a reset connection are different classes.
+- *S.* The reason is named only in the supervisor's own OCSF decision record
+  (`crates/openshell-supervisor-network/src/proxy.rs`, the `(TcpOpenDenial::PolicyDenied, "transparent_tcp_policy_denied")` mapping and
+  `emit_staged_transparent_denial`@v0.1.9). Its shorthand is `NET:OPEN [sev] DENIED <binary>(<pid>) -> <host>:<port> [reason:transparent_tcp_policy_denied]`.
+  `openshell logs` prints each record as `[<epoch>.<ms>] [<source>] [OCSF ] [ocsf] <shorthand>` (`crates/openshell-cli/src/run.rs`, `format_log_line`).
+- *O.* Stage C 1125-2153 and 1126-1017 recorded exactly this pair for the probe: client `PermissionError:13` twice, and two `NET:OPEN DENIED
+  /usr/bin/python3.13 -> {example.com, api.anthropic.com}:443 [reason:transparent_tcp_policy_denied]` records
+  (`obs/c0-proxy-decisions.tsv`, `obs/run-proxy-decisions-summary.txt`). Those records were extracted by hand from the supervisor log.
+- *Rule implemented.* `d2_x5_verdict` on the sandbox path accepts only the exact client signature `blocked:PermissionError:13` for both
+  destinations (so DNS-only blockage, as in RUN `1204-0645`, a timeout or any other class is never evidence). The errno is necessary, not
+  sufficient: `d2_policy_verdict` additionally requires, for each destination, exactly one python3 `DENIED ... transparent_tcp_policy_denied`
+  record inside this probe's window (-60 s .. +60 s for unsynchronised clocks), and treats any other python3 record for those destinations
+  (another reason, ALLOWED, a duplicate, another port) as contradictory. A missing record, a failed or timed-out `logs` call, or an
+  unparseable stream is **unverified and STOPs**.
+- *Gap (not established).* No recorded evidence shows that `openshell logs` (the gateway's log stream) carries the supervisor's OCSF `NET:OPEN`
+  records for a sandbox. The recorded rows were taken from "the supervisor log" and the harness never collected them. If the stream does not
+  carry them, the mediated check can only report **unverified** and the RUN STOPs, which is the intended fail-closed outcome.
+  **Minimal additional evidence (needs an owner-approved, read-only live observation; not done here):** in a throwaway sandbox that has a
+  provider attached and the Stage C network policy, run the fixed X5 probe once through `openshell sandbox exec`, then run the fixed
+  `openshell logs` form, and keep (counts and the two decision lines only) whether the two `transparent_tcp_policy_denied` records appear
+  with a `[epoch.ms]` prefix. If they do not appear, the alternative source is the supervisor container log read with `kubectl logs`
+  (already an allowlisted read-only verb), which needs its own fixed form. Either way the verdict function is unchanged.
+
+**2. Live agent-process key form (C-06a).** `WXS[agentkey]` is a new fixed read-only workload script, run through the existing `KXW` guard
+(`wpod_ok` label and UID). It reads the launcher's recorded pid, checks that `/proc/<pid>/exe` is the agent binary, reads that one process's
+environ into a shell variable, and prints only enumerated values and counts (key form, count of the key variable, a count of real-shape
+variables, start time before and after). It never prints an environment line or a value. `d2_agentkey_verdict` binds the result to the
+baseline identity (`pid`, `procstart`) and STOPs on an unreadable environ, a non-agent executable, a raced or changed pid or start time, a
+duplicate, missing, unknown or contradictory line, and any form other than the expected one (`placeholder` for D2). `REAL-KEY-SHAPE` is a
+secret hit. **Owner approval needed:** a new fixed script is an allowlist change of the same kind as C-04a.
+
+**3. Client timeouts (C-22).** Every non-stream kubectl call and every openshell call now runs under `timeout --kill-after`, which signals the
+whole process group, so no child of a hung CLI survives. Bounds: kubectl 60 s (3 x its own `--request-timeout=20s`; N + 30 s when a call
+carries `--timeout=Ns`); `sandbox exec` 90 s (its own limit is 60 s); `sandbox create` 300 s; `sandbox delete` 180 s; everything else 60 s.
+A timeout fails that call and is recorded in `obs/cli-timeouts.txt`; `stop_rules` turns it into a STOP. Exit codes 124 and 137 are treated as
+a timeout, so a command that itself exits 124 or 137 would also STOP (fail closed, and reported as a possible timeout).
+
+**4. New fixed `openshell logs` form (C-04b).** Needed by item 1. Read-only, compared element by element:
+`logs --workspace <WS> <this run's sandbox> -n 1000 --since 15m`, behind the sandbox identity guard. **Owner approval needed**, like C-04a.
+
+**Inputs for EXP-009 (per-sandbox R1).** Bind every R1 observation to the run, the sandbox and its role: the agent key form is read per
+sandbox from that sandbox's own agent pid and recorded baseline identity, the probe and the log read name that sandbox, and each decision
+record is matched on the sandbox's own log stream. A **provider-less sandbox is the negative control**: its expected agent key form is
+`absent` (`d2_agentkey_verdict ... absent`), and a `placeholder` there fails. The mediated probe on it must still show the broker denial for
+both destinations, so the network half is independent of the provider. Cross-role checks (a provider-attached sandbox must not read `absent`)
+need the role passed to the verdict as the expected form; the verdict functions already take it as an argument.
+
 ## 0. Summary
 
 D2 repeats the accepted D1 continuity matrix with a real agent in place of the synthetic counter. The agent is Claude Code 2.1.323

@@ -1,12 +1,19 @@
 #!/bin/bash
 # Offline openshell stub for the D2 tests: read-only provider/profile listings from $SIM, then the unchanged D1 stub.
 #   providers / profiles   the listing the gateway would print (written by the test to simulate owner step OC-3b)
+#   logs / logs-rc         the supervisor decision records `openshell logs` returns (issue #76); the default is the two policy denials a
+#                          mediated probe produces (the shape Stage C 1126-1017 recorded, with the prefix openshell-cli format_log_line gives)
+#   hang-exec / hang-logs  the call hangs and leaves a child process behind (client timeout and process-group kill tests)
 #   x5s / x5s-rc           the OpenShell-mediated X5 probe output and exit code (`sandbox exec`, Amendment 4); the default is what
 #                          Stage C/C4 observed through sandbox exec: the injected placeholder and OpenShell's PermissionError denial
 H=$(cd "$(dirname "$0")" && pwd)
+hang() { [ -e "$SIM/hang-$1" ] || return 0; sleep 300 & echo $! >"$SIM/child-pid-$1"; wait; exit 0; }   # a hung call that also leaves a child behind (timeout tests)
 case "${3:-} ${4:-}" in
+"logs --workspace") echo "${*:3}" >>"$SIM/openshell-logs-calls"; hang logs
+  if [ -e "$SIM/logs" ]; then cat "$SIM/logs"; else t=$(date +%s); for h in example.com api.anthropic.com; do printf '[%s.123] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> %s:443 [reason:transparent_tcp_policy_denied]\n' "$t" "$h"; done; fi
+  exit "$(cat "$SIM/logs-rc" 2>/dev/null || echo 0)" ;;
 "provider list") echo "${*:3}" >>"$SIM/openshell-calls"; [ -e "$SIM/fail-provider-list" ] && exit 1; cat "$SIM/providers" 2>/dev/null; exit 0 ;;
-"sandbox exec") printf '%s\n' "${*:3}" >>"$SIM/openshell-exec-calls"
+"sandbox exec") printf '%s\n' "${*:3}" >>"$SIM/openshell-exec-calls"; hang exec
   cat "$SIM/x5s" 2>/dev/null || printf 'probe_key_form=placeholder\ndisallowed_host=blocked:PermissionError:13\nanthropic_from_python=blocked:PermissionError:13\n'
   exit "$(cat "$SIM/x5s-rc" 2>/dev/null || echo 0)" ;;
 "profile list") echo "${*:3}" >>"$SIM/openshell-calls"; cat "$SIM/profiles" 2>/dev/null || echo "ID TYPE"; exit 0 ;;

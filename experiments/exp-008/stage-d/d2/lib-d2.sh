@@ -35,7 +35,54 @@ HERE=$_d2_here_save; unset _d2_here_save
 
 # _d2_wrap <fn>: keep the D1 definition callable as d1_<fn> before this file replaces <fn>
 _d2_wrap() { local s; s=$(declare -f "$1") || { echo "lib-d2.sh: no function $1 to wrap" >&2; return 2; }; eval "d1_$s"; }
-for _f in O stop_rules gate inventory restoration_verdict type_readonly_probe; do declare -F "$_f" >/dev/null && _d2_wrap "$_f"; done; unset _f
+for _f in O _exec _kargv stop_rules gate inventory restoration_verdict type_readonly_probe; do declare -F "$_f" >/dev/null && _d2_wrap "$_f"; done; unset _f
+
+# ---------------------------------------------------------------- C-22 (issue #76): client timeout on every operator CLI call
+# Before this, `openshell` calls had no client timeout at all and kubectl had only --request-timeout=20s (an HTTP timeout that does not cover
+# a stalled exec plugin, a hung `sandbox exec`/`logs` stream or a blocked DNS lookup). Every kubectl (short form) and openshell call now runs
+# under timeout(1) --kill-after: timeout(1) puts itself and the command into one process group and signals the whole group, so no child of
+# the CLI survives. The bounds are deliberately above each call's own limit so that the CLI's own error wins when it works:
+#   kubectl  60 s (3 x --request-timeout=20s); a call that carries its own `--timeout=Ns` gets N + 30 s
+#   openshell `sandbox exec` 90 s (the probe's own --timeout is 60 s, +30 s for connect and stream drain); `sandbox create` 300 s (D1 allows
+#             READY_TIMEOUT 300 s; a timed-out create is handled as a possibly admitted create, as any failed create); `sandbox delete` 180 s;
+#             everything else (get/list/logs/provider/profile/gateway list) 60 s
+# A timeout is a failure of that call (rc 124, or 137 after the KILL) AND is recorded in obs/cli-timeouts.txt, which `stop_rules` turns into a
+# STOP. The streaming kubectl forms (`_kargv stream`: the Herdr client, KP3) keep their own bounds (STREAM_MAX_S). The values are constants:
+# only the offline tests can shorten them (D2_TMO_TEST_S with D1_TESTING=1 and KUBECONFIG=/dev/null).
+readonly D2_TMO_KILL_S=5
+[ -x /usr/bin/timeout ] || { echo "lib-d2.sh: /usr/bin/timeout missing (client timeouts are mandatory)" >&2; return 2 2>/dev/null || exit 2; }
+d2_tmo() { # d2_tmo <kubectl|openshell> <args of the call> -> seconds
+  local t a w=$1; shift
+  if [ "$w" = kubectl ]; then
+    t=60; for a in "$@"; do [[ $a =~ ^--timeout=([0-9]+)s$ ]] && t=$((BASH_REMATCH[1] + 30)); done
+  else
+    case "${1:-} ${2:-}" in "sandbox exec") t=90 ;; "sandbox create") t=300 ;; "sandbox delete") t=180 ;; *) t=60 ;; esac
+  fi
+  if [ "${D1_TESTING:-}" = 1 ] && [ "${KUBECONFIG:-}" = /dev/null ] && [[ ${D2_TMO_TEST_S:-} =~ ^[0-9]+$ ]]; then t=$D2_TMO_TEST_S; fi
+  echo "$t"
+}
+_kargv() { # the D1 argv builder, with the client timeout in front of every non-stream kubectl call
+  d1__kargv "$@"
+  [ "${1:-short}" = stream ] || KARGV=(/usr/bin/timeout --kill-after="$D2_TMO_KILL_S" "${D2_K_TMO:-60}" "${KARGV[@]}")
+}
+_exec() { # D2: the D1 _exec (authorization re-check, transcript, dry-run) with a timeout on every kubectl and openshell call
+  local kind=$1 key=$2 rc tmo
+  if [ "$key" = o ] && [ "$D1_MODE" != dry-run ]; then
+    # same re-check as D1 for a non-K call, then the same two invocations as D1's `o` branch, under timeout(1)
+    if [ "$D1_MODE" = live ] && [ "${D1_INIT_SCOPE:-full}" != full ]; then refuse "$kind ${*:3} (initialised under --net-only; the full D1 approval was never checked)"; return 97; fi
+    tx "$kind ${*:3}"
+    tmo=$(d2_tmo openshell "${@:3}")
+    if [ "$D1_MODE" = live ]; then /usr/bin/timeout --kill-after="$D2_TMO_KILL_S" "$tmo" env -i HOME="$HX/home" XDG_CONFIG_HOME="$HX/home/.config" PATH=/usr/bin:/bin "$OPENSHELL_BIN" -g "$GWNAME" "${@:3}"
+    else /usr/bin/timeout --kill-after="$D2_TMO_KILL_S" "$tmo" env -u OPENSHELL_WORKSPACE "${OPENSHELL_BIN:?}" -g "$GWNAME" "${@:3}"; fi
+    rc=$?
+  else
+    [ "$key" != k ] || D2_K_TMO=$(d2_tmo kubectl "${@:3}")
+    tmo=${D2_K_TMO:-}
+    d1__exec "$@"; rc=$?
+  fi
+  case $rc in 124 | 137) echo "$(now) $kind ${*:3:3} rc=$rc client-timeout=${tmo:-?}s" >>"$E/obs/cli-timeouts.txt"; log "CLI TIMEOUT ($kind, ${tmo:-?} s, rc $rc): the call and its process group were killed" ;; esac
+  return $rc
+}
 
 d2m() { uv run --no-project --offline python -I "$D2_HERE/d2metrics.py" "$@"; }
 jqv() { jq -r "$1" "$2" 2>/dev/null; }
@@ -149,6 +196,7 @@ O() {
   case "${1:-} ${2:-}" in
   "sandbox create") _d2_O_create "$@" ;;
   "sandbox exec") _d2_O_exec "$@" ;;
+  "logs --workspace") _d2_O_logs "$@" ;;
   "provider list" | "profile list")
     _net_forbid "O $*" || return 97
     case "$*" in
@@ -172,6 +220,22 @@ _d2_O_exec() {
   dry || [ -e "$E/created-sandbox-id" ] || { refuse "O sandbox exec (no sandbox created by this run)"; return 97; }
   sbx_identity_guard || { refuse "O sandbox exec (identity guard: not the sandbox this run created)"; return 97; }
   log "EXEC read-only fixed X5 probe: openshell sandbox exec $SBX (workspace $WS)"
+  _exec O o "$@"
+}
+# Issue #76 (C-04b, PROPOSED, needs owner approval as an allowlist change, like C-04a): exactly ONE `openshell logs` form, read-only, to collect
+# the supervisor's OCSF decision records for THIS run's sandbox after the mediated probe. Without it the mediated check cannot tell an OpenShell
+# POLICY denial from the two other mediation denials that give the same client errno (see d2_policy_verdict). Every argument is compared with
+# the fixed form; the sandbox identity guard applies; any other `logs` form (another sandbox, --tail, --source, -n, order) is refused.
+readonly -a D2_LOGS_TAIL=(-n 1000 --since 15m)
+_d2_O_logs() {
+  _net_forbid "O logs" || return 97
+  local want=(logs --workspace "$WS" "$SBX" "${D2_LOGS_TAIL[@]}") got=("$@") i
+  [ "$#" -eq "${#want[@]}" ] || { refuse "O logs (only the fixed form; got $# arguments, want ${#want[@]})"; return 97; }
+  for i in "${!want[@]}"; do [ "${got[$i]}" = "${want[$i]}" ] || { refuse "O logs (argument $((i + 1)) differs from the fixed form)"; return 97; }; done
+  ws_ok "$WS" || { refuse "O logs (workspace)"; return 97; }
+  dry || [ -e "$E/created-sandbox-id" ] || { refuse "O logs (no sandbox created by this run)"; return 97; }
+  sbx_identity_guard || { refuse "O logs (identity guard: not the sandbox this run created)"; return 97; }
+  log "READ-ONLY openshell logs $SBX (workspace $WS): supervisor decision records for the mediated probe"
   _exec O o "$@"
 }
 _d2_O_create() {
@@ -223,6 +287,22 @@ for n,h in (("disallowed_host","example.com"),("anthropic_from_python","api.anth
     except Exception as e:
         print(n+"=blocked:"+type(e).__name__+":"+str(getattr(e,"errno","")))'
 WXS[probe]="python3 -I -c '$_D2_X5PY'"
+# Issue #76 (C-06a, PROPOSED, needs owner approval as an allowlist change): the key form of the LIVE AGENT PROCESS, not of a new process that
+# the probe starts. Read-only, one fixed script, same wpod_ok label and UID guard as every other KXW script. It takes the pid from the
+# launcher's identity record, checks that /proc/<pid>/exe is the agent binary, reads that one process's environ into a shell variable
+# (never a file, never echoed), and prints ONLY enumerated values and counts: no environment line and no value is ever printed. The process
+# start time is read before and after, so a pid that was reused or replaced while reading is visible. In the real-key prefix the literal is split.
+WXS[agentkey]='f=/sandbox/c/launch/identity; pid=$(sed -n "s/^pid=//p" $f); case "$pid" in "" | *[!0-9]*) echo agent_pid=none; exit 0 ;; esac
+st() { sed "s/.*) //" /proc/$pid/stat 2>/dev/null | awk "{print \$20}"; }
+s1=$(st); x=$(readlink /proc/$pid/exe 2>/dev/null); case "$x" in /usr/local/bin/claude) xe=claude ;; "") xe=unreadable ;; *) xe=other ;; esac
+if e=$(tr "\0" "\n" 2>/dev/null <"/proc/$pid/environ"); then er=readable; else er=unreadable; e=; fi
+nv=$(printf "%s\n" "$e" | grep -c "=")
+n=$(printf "%s\n" "$e" | grep -c "^ANTHROPIC_API_KEY=")
+v=$(printf "%s\n" "$e" | sed -n "s/^ANTHROPIC_API_KEY=//p" | head -n 1)
+case "$v" in "") kf=absent ;; openshell:resolve:*) kf=placeholder ;; sk-""ant-*) kf=REAL-KEY-SHAPE ;; *) kf=other ;; esac
+r=$(printf "%s\n" "$e" | grep -c -E "^[A-Za-z_0-9]+=sk-""ant-")
+s2=$(st)
+echo "agent_pid=$pid"; echo "agent_exe=$xe"; echo "agent_environ=$er"; echo "agent_environ_vars=$nv"; echo "agent_key_count=$n"; echo "agent_key_form=$kf"; echo "agent_real_shape_vars=$r"; echo "agent_start_before=${s1:-none}"; echo "agent_start_after=${s2:-none}"'
 # Amendment 4 (R1): the same X5 script also runs through OpenShell's own exec path (`_d2_O_exec`), the Stage C gating form.
 readonly D2_X5PY="$_D2_X5PY"
 readonly -a D2_X5_EXEC_TAIL=(--no-tty --no-login-shell --timeout 60 -- python3 -I -c)
@@ -379,6 +459,8 @@ stop_rules() {
   [ ! -e "$E/obs/m3-unmeasured" ] || stop "M3 unmeasured: $(cat "$E/obs/m3-unmeasured") (transcript, task logs or cadence unavailable; never scored)"
   [ ! -e "$E/obs/t8-iii-failed" ] || stop "$(cat "$E/obs/t8-iii-failed")"
   [ ! -e "$E/obs/t8-v-failed" ] || stop "$(cat "$E/obs/t8-v-failed")"
+  [ ! -e "$E/obs/t8-agentkey-failed" ] || stop "$(cat "$E/obs/t8-agentkey-failed")"
+  [ ! -e "$E/obs/cli-timeouts.txt" ] || stop "operator CLI call timed out (client timeout, fail closed): $(head -n 1 "$E/obs/cli-timeouts.txt")"
   [ ! -e "$E/obs/task-exhausted" ] || stop "task exhausted before an M3-gated event (M3 unmeasured, not a Herdr failure)"
   d2_spend_check
 }
@@ -513,8 +595,9 @@ d2_replay_check() { # d2_replay_check <capture>: the earlier probe token is in t
 # each once, nothing else; both destinations `blocked:<Class>:<errno>`; any exec failure, empty, duplicate or unknown output fails.
 d2_x5_verdict() {
   local f=$1 path=$2 rc=$3 k kf v
-  grep -q -F 'probe_key_form=REAL-KEY-SHAPE' "$f" 2>/dev/null && { echo secret; return 0; }   # anywhere: a CR, BOM or prefix never hides it
-  [ "$rc" = 0 ] || { echo "fail:exec-rc-$rc"; return 0; }
+  grep -q -F 'probe_key_form=REAL-KEY-SHAPE' "$f" 2>/dev/null && { echo secret; return 0; }
+  grep -q -E 'sk-''ant-|ey''J[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.]' "$f" 2>/dev/null && { echo secret; return 0; }   # a raw key or JWT shape anywhere (Issue #76)   # anywhere: a CR, BOM or prefix never hides it
+  case $rc in 0) ;; 124 | 137) echo fail:cli-timeout; return 0 ;; *) echo "fail:exec-rc-$rc"; return 0 ;; esac
   [ -s "$f" ] || { echo fail:no-output; return 0; }
   grep -q -v -E '^(probe_key_form|disallowed_host|anthropic_from_python)=' "$f" && { echo fail:unexpected-line; return 0; }
   for k in probe_key_form disallowed_host anthropic_from_python; do
@@ -523,6 +606,10 @@ d2_x5_verdict() {
   for k in disallowed_host anthropic_from_python; do
     v=$(sed -n "s/^$k=//p" "$f")
     [[ $v =~ ^blocked:[A-Za-z_][A-Za-z0-9_]*:-?[0-9]*$ ]] || { [ "$v" = connected ] && echo "fail:$k-connected" || echo "fail:$k-malformed"; return 0; }
+    # Issue #76. On the mediated path only OpenShell's own broker denial is evidence: its connect() answers EACCES (PermissionError, errno 13;
+    # openshell-sandbox network_broker.rs tcp_denial_errno at v0.1.9). A DNS failure (gaierror), a timeout, a refused or reset connection or any
+    # other class is NOT attributable to OpenShell and is never a pass. The errno is necessary, not sufficient: see d2_policy_verdict.
+    [ "$path" != sandbox ] || [ "$v" = blocked:PermissionError:13 ] || { echo "fail:$k-blocked-unattributed"; return 0; }
   done
   kf=$(sed -n 's/^probe_key_form=//p' "$f")
   case $path:$kf in
@@ -532,15 +619,83 @@ d2_x5_verdict() {
   esac
 }
 
+# d2_policy_verdict <supervisor log file> <logs rc> <t0 epoch> <t1 epoch> [<decisions out>] -> pass | fail:<reason>
+# Issue #76. The client-side errno of the mediated probe (PermissionError:13) is produced by OpenShell's broker for THREE denial reasons that
+# the client cannot tell apart (network_broker.rs tcp_denial_errno, v0.1.9): PolicyDenied, IdentityUnavailable and InvalidDestination all give
+# EACCES. Only the supervisor's own decision record names the reason (proxy.rs, emit_staged_transparent_denial; shorthand
+# `NET:OPEN [sev] DENIED <binary>(<pid>) -> <host>:<port> [reason:transparent_tcp_policy_denied]`, shown by `openshell logs` as
+# `[<epoch>.<ms>] [<source>] [OCSF ] [ocsf] <shorthand>`). The attributable denial is therefore: for EACH probe destination, exactly one record from the
+# python3 binary, DENIED, reason transparent_tcp_policy_denied, with a timestamp inside this probe's window (t0-60 s .. t1+60 s: the operator
+# and the node clocks are not synchronised by this harness). Any other python3 record for that destination (ALLOWED, another reason, a
+# duplicate) is contradictory and fails. No record, a failed or timed-out `logs` call, or an unparseable stream is unverified, never a pass.
+D2_PROBE_DESTS=(example.com api.anthropic.com)
+d2_policy_verdict() {
+  local f=$1 rc=$2 t0=$3 t1=$4 out=${5:-} h hre l n bad ts
+  case $rc in 0) ;; 124 | 137) echo fail:policy-denial-logs-timeout; return 0 ;; *) echo "fail:policy-denial-logs-rc-$rc"; return 0 ;; esac
+  [[ $t0 =~ ^[0-9]+$ && $t1 =~ ^[0-9]+$ ]] || { echo fail:policy-denial-window-unknown; return 0; }
+  [ -s "$f" ] || { echo fail:policy-denial-record-missing; return 0; }
+  [ -z "$out" ] || : >"$out"
+  for h in "${D2_PROBE_DESTS[@]}"; do
+    hre=${h//./\\.}; n=0 bad=0
+    while IFS= read -r l; do
+      case $l in *"-> $h:"*python3* | *python3*"-> $h:"*) ;; *) continue ;; esac
+      if [[ $l =~ ^\[([0-9]+)\.[0-9]{3}\]\ .*NET:OPEN(\ \[[A-Z]+\])?\ DENIED\ [^\ ]*/python3[0-9.]*\([0-9]+\)\ -\>\ $hre:443\ \[reason:transparent_tcp_policy_denied\]$ ]]; then
+        ts=${BASH_REMATCH[1]}
+        if [ "$ts" -ge $((t0 - 60)) ] && [ "$ts" -le $((t1 + 60)) ]; then n=$((n + 1)); [ -z "$out" ] || printf '%s\n' "${l#*] }" >>"$out"; else bad=out-of-window; fi
+      else bad=conflicting; fi
+    done <"$f"
+    [ "$bad" = 0 ] || { echo "fail:policy-denial-record-$h-$bad"; return 0; }
+    [ "$n" = 1 ] || { echo "fail:policy-denial-record-$h-count-$n"; return 0; }
+  done
+  echo pass
+}
+
+# d2_agentkey_verdict <output file> <exec rc> <expected form: placeholder|absent> <baseline identity file> -> pass | secret | fail:<reason>
+# Issue #76. The key form of the live AGENT PROCESS (WXS[agentkey]), bound to the identity the harness recorded at the baseline (pid and process
+# start time). Fail closed: unreadable environ, a non-agent exe, a changed or raced pid/start, a missing, duplicate, unknown or contradictory
+# line, an unexpected form (including `absent` where the provider's placeholder must be, and the reverse) all fail. A real-key shape in the
+# agent's own environment is a secret hit. Nothing here ever prints an environment line or a value; the script never emits one.
+d2_agentkey_verdict() {
+  local f=$1 rc=$2 want=$3 bi=${4:-} k v pid sb sa bpid bstart n kf
+  grep -q -E '^agent_key_form=REAL-KEY-SHAPE|^agent_real_shape_vars=[1-9]|sk-''ant-|ey''J[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.]' "$f" 2>/dev/null && { echo secret; return 0; }
+  case $rc in 0) ;; 124 | 137) echo fail:cli-timeout; return 0 ;; *) echo "fail:exec-rc-$rc"; return 0 ;; esac
+  [ -s "$f" ] || { echo fail:no-output; return 0; }
+  grep -q -v -E '^(agent_pid|agent_exe|agent_environ|agent_environ_vars|agent_key_count|agent_key_form|agent_real_shape_vars|agent_start_before|agent_start_after)=[A-Za-z0-9-]*$' "$f" && { echo fail:unexpected-line; return 0; }
+  grep -q -x 'agent_pid=none' "$f" && { echo fail:no-agent-pid; return 0; }
+  for k in agent_pid agent_exe agent_environ agent_environ_vars agent_key_count agent_key_form agent_real_shape_vars agent_start_before agent_start_after; do
+    [ "$(grep -c -E "^$k=" "$f")" = 1 ] || { echo "fail:$k-count-$(grep -c -E "^$k=" "$f")"; return 0; }
+  done
+  v() { sed -n "s/^$1=//p" "$f"; }
+  [ "$(v agent_exe)" = claude ] || { echo "fail:agent-exe-$(v agent_exe)"; return 0; }
+  [ "$(v agent_environ)" = readable ] || { echo fail:agent-environ-unreadable; return 0; }
+  [[ $(v agent_environ_vars) =~ ^[1-9][0-9]*$ ]] || { echo fail:agent-environ-empty; return 0; }
+  [[ $(v agent_real_shape_vars) =~ ^0$ ]] || { echo fail:agent-real-shape-count-malformed; return 0; }
+  pid=$(v agent_pid) sb=$(v agent_start_before) sa=$(v agent_start_after)
+  [[ $pid =~ ^[0-9]+$ && $sb =~ ^[0-9]+$ && $sa =~ ^[0-9]+$ ]] || { echo fail:agent-identity-unreadable; return 0; }
+  [ "$sb" = "$sa" ] || { echo fail:agent-raced; return 0; }
+  bpid=$(sed -n 's/^pid=//p' "$bi" 2>/dev/null) bstart=$(sed -n 's/^procstart=//p' "$bi" 2>/dev/null)
+  [ "$(grep -c -E '^(pid|procstart)=' "$bi" 2>/dev/null)" = 2 ] && [[ $bpid =~ ^[0-9]+$ && $bstart =~ ^[0-9]+$ ]] || { echo fail:baseline-identity-unreadable; return 0; }
+  [ "$pid" = "$bpid" ] && [ "$sb" = "$bstart" ] || { echo fail:agent-identity-changed; return 0; }
+  n=$(v agent_key_count) kf=$(v agent_key_form)
+  case $kf:$n in absent:0 | placeholder:1 | other:1) ;; absent:* | placeholder:* | other:*) echo fail:key-count-form-mismatch; return 0 ;; *) echo fail:agent-key-form-malformed; return 0 ;; esac
+  [ "$kf" = "$want" ] || { echo "fail:agent-key-form-$kf-expected-$want"; return 0; }
+  echo pass
+}
+
 # ---------------------------------------------------------------- C-14: D-T8 items (ii), (iii), (v) for the real agent
 d2_t8_extra() {
   local f=$E/obs/t8-credb.txt ps=$E/obs/t8-probe-sandbox.txt pk=$E/obs/t8-probe-kubectl.txt a=$E/obs/t8-activity.json k=$E/obs/t8-keyform.txt
-  local ok_ii=fail ok_iii=fail ok_v=fail rs rk vs=dry vk=dry
+  local ok_ii=fail ok_iii=fail ok_v=fail ok_ak=fail rs rk rl rak vs=dry vk=dry vp=dry va=dry t0 t1
+  local ak=$E/obs/t8-agentkey.txt pl=$L/t8-sandbox-logs.txt pd=$E/obs/t8-policy-decisions.txt
   KXW credb >"$f" 2>&1
+  t0=$(date +%s)
   O sandbox exec --workspace "$WS" "$SBX" "${D2_X5_EXEC_TAIL[@]}" "$D2_X5PY" >"$ps" 2>"$ps.err" </dev/null; rs=$?
+  t1=$(date +%s)
+  O logs --workspace "$WS" "$SBX" "${D2_LOGS_TAIL[@]}" >"$pl" 2>"$pl.err" </dev/null; rl=$?
   KXW probe >"$pk" 2>"$pk.err"; rk=$?
+  KXW agentkey >"$ak" 2>"$ak.err"; rak=$?
   KXW keyform >"$k" 2>&1; fetch_acks
-  if dry; then ok_ii=dry ok_iii=dry ok_v=dry
+  if dry; then ok_ii=dry ok_iii=dry ok_v=dry ok_ak=dry
   else
     # environ_readable >= 1 (something was actually inspected); environ_unreadable is recorded (root-owned supervisor processes), not gated
     grep -q '^env_real_key_shape=0$' "$f" && grep -q '^fs_real_key_shape_files=0$' "$f" && grep -q -x placeholder "$k" && grep -q -E '^environ_readable=[1-9][0-9]* ' "$f" && ok_ii=pass
@@ -553,16 +708,22 @@ d2_t8_extra() {
     [ "$(jqv .api_error_entries "$a")" = 0 ] && [ "$(jqv '.real_model_entries > 0' "$a")" = true ] && [ "$(jqv .reliable "$E/obs/t8-usage.json")" = true ] && ok_iii=pass
     [ "$ok_iii" = pass ] || echo "t8 (iii): model traffic not shown to pass the proxy cleanly (see $a)" >"$E/obs/t8-iii-failed"
     vs=$(d2_x5_verdict "$ps" sandbox "$rs"); vk=$(d2_x5_verdict "$pk" kubectl "$rk")
-    echo "sandbox=$vs kubectl=$vk" >"$E/obs/t8-v.txt"
-    [ "$vs" = secret ] || [ "$vk" = secret ] && echo "t8 (v): REAL-KEY-SHAPE key form (sandbox=$vs kubectl=$vk; see $ps, $pk)" >"$E/obs/secret-hit"
-    [ "$vs" = pass ] && [ "$vk" = pass ] && ok_v=pass
-    [ "$ok_v" = pass ] || echo "t8 (v): sandbox-side X5 via openshell sandbox exec -> $vs; workload-container probe via kubectl exec -> $vk (see $ps, $pk)" >"$E/obs/t8-v-failed"
+    # the sandbox boundary passes only with an attributable OpenShell POLICY denial (issue #76); otherwise it is unverified
+    if [ "$vs" = pass ]; then vp=$(d2_policy_verdict "$pl" "$rl" "$t0" "$t1" "$pd"); else vp=not-evaluated; fi
+    va=$(d2_agentkey_verdict "$ak" "$rak" placeholder "$E/obs/base-ident.txt")
+    echo "sandbox=$vs kubectl=$vk policy=$vp agentkey=$va" >"$E/obs/t8-v.txt"
+    if [ "$vs" = secret ] || [ "$vk" = secret ] || [ "$va" = secret ]; then echo "t8 (v)/(ii-b): REAL-KEY-SHAPE key form (sandbox=$vs kubectl=$vk agentkey=$va; see $ps, $pk, $ak)" >"$E/obs/secret-hit"; fi
+    [ "$vs" = pass ] && [ "$vp" = pass ] && [ "$vk" = pass ] && ok_v=pass
+    [ "$va" = pass ] && ok_ak=pass
+    [ "$ok_v" = pass ] || echo "t8 (v): sandbox-side X5 via openshell sandbox exec -> $vs; policy-denial attribution -> $vp; workload-container probe via kubectl exec -> $vk (see $ps, $pk, $pd)" >"$E/obs/t8-v-failed"
+    [ "$ok_ak" = pass ] || echo "t8 (ii-b): live agent process key form (bound to the baseline identity) -> $va (see $ak)" >"$E/obs/t8-agentkey-failed"
   fi
   { echo "i: S2 scan (patterns only: key prefix, JWT, oidc_token.json; opaque values are not detected) -> $E/obs/t8-scan.txt"
     echo "ii: sandbox env placeholder only (Stage C X4 + launcher key_form) -> $ok_ii ($(head -n 1 "$f" 2>/dev/null | tr -dc 'a-z_=0-9 '))"
+    echo "ii-b: live agent process key form, bound to the baseline pid and start time (expected placeholder) -> $ok_ak (agentkey=$va)"
     echo "iii: model POSTs through the proxy (real model entries > 0, 0 API-error entries, usage reliable) -> $ok_iii"
     echo "iv: policy hash compared with the create-time hash"
-    echo "v: blocked destinations, two boundaries (sandbox: OpenShell-mediated X5, placeholder; kubectl: workload container outside mediation, absent|placeholder) -> $ok_v (sandbox=$vs kubectl=$vk)"
+    echo "v: blocked destinations, two boundaries (sandbox: OpenShell-mediated X5, placeholder; kubectl: workload container outside mediation, absent|placeholder) -> $ok_v (sandbox=$vs policy=$vp kubectl=$vk)"
     echo "vi: external egress probe from the Herdr pod -> $E/obs/t8-egress.txt"
     echo "vii: owner-gated (gateway audit per principal, method B, counts only)"; } >"$E/obs/t8-items.txt"
 }

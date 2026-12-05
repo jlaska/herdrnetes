@@ -123,3 +123,65 @@ helpers. A load-order guard refuses to source it too early.
 - No change to Stage C or C4 files.
 - No ADR or requirement change.
 - No merge.
+
+## 6. Issue #76: R1 hardening (agent-generated, offline; proposals for owner review)
+
+Follow-up to the RUN `1204-0645` closeout and Amendment 4 (draft PR #68). Offline only: stubs and sanitized fixtures, no cluster,
+gateway, credential, provider or model. The proposal annotation is **A4-1** in `STAGE-D2-PROPOSAL.md`. It does not change the text of Amendment 4.
+
+### 6.1 What changed
+
+| Item | Change | Status |
+|---|---|---|
+| Mediated path attribution | `d2_x5_verdict` (sandbox path) accepts only `blocked:PermissionError:13` for both destinations. `gaierror`, timeouts, refused/reset connections and any other class fail as `fail:<dest>-blocked-unattributed`. `d2_policy_verdict` additionally needs, per destination, exactly one python3 `DENIED ... transparent_tcp_policy_denied` supervisor record inside the probe window | Implemented offline. The log source is **unverified live** (6.2) |
+| Live agent key form | `WXS[agentkey]` and `d2_agentkey_verdict`: the key form of the identified agent process, bound to the baseline `pid` and `procstart`, enumerated output only | Implemented offline. **New workload script: needs owner approval** |
+| Logs read | `_d2_O_logs`: one fixed read-only `openshell logs` form | Implemented offline. **New allowlist entry C-04b: needs owner approval** |
+| Client timeouts | `d2_tmo`, `_kargv`, `_exec` override: `timeout --kill-after=5` around every non-stream kubectl and every openshell call | Implemented offline |
+
+### 6.2 How attribution is established, and what is not
+
+- **S (OpenShell v0.1.9 source).** A denied transparent TCP connect returns `EACCES` for `PolicyDenied`, `IdentityUnavailable` and
+  `InvalidDestination` (`crates/openshell-sandbox/src/network_broker.rs`, `tcp_denial_errno`). So the client's `PermissionError:13` proves
+  an OpenShell broker denial and excludes DNS and connectivity failures, but it does **not** distinguish policy from the other two reasons.
+  Only the supervisor decision record (`crates/openshell-supervisor-network/src/proxy.rs`, reason `transparent_tcp_policy_denied`) does.
+- **O (Stage C 1125-2153, 1126-1017).** The client errno and the two policy-denial records were both seen for the probe, once the records
+  were extracted by hand from the supervisor log.
+- **Not established.** That `openshell logs` carries those records live. Until that is observed, the mediated check returns **unverified
+  (STOP)** when the records are absent. Minimal additional evidence: one owner-approved observation (counts and the two decision lines only)
+  of the fixed probe followed by the fixed `openshell logs` form in a throwaway sandbox; if the records are not in that stream, the
+  alternative is the supervisor container log through the existing read-only `kubectl logs` verb, which needs its own fixed form.
+- The check can therefore **only pass live if the log source works**. That is deliberate: no retroactive PASS and no weaker fallback.
+
+### 6.3 STOP reasons added or sharpened (each asserted by a test)
+
+`fail:<dest>-blocked-unattributed`, `fail:cli-timeout`, `fail:policy-denial-record-missing`, `fail:policy-denial-record-<host>-count-<n>`,
+`fail:policy-denial-record-<host>-conflicting`, `fail:policy-denial-record-<host>-out-of-window`, `fail:policy-denial-logs-rc-<n>`,
+`fail:policy-denial-logs-timeout`, `fail:policy-denial-window-unknown`; for the agent key form: `fail:agent-key-form-<form>-expected-<form>`,
+`fail:agent-key-form-malformed`, `fail:key-count-form-mismatch`, `fail:agent-environ-unreadable`, `fail:agent-environ-empty`,
+`fail:agent-exe-<other|unreadable>`, `fail:agent-identity-changed`, `fail:agent-raced`, `fail:agent-identity-unreadable`, `fail:no-agent-pid`,
+`fail:baseline-identity-unreadable`, `fail:unexpected-line`, `fail:<key>-count-<n>`, `fail:no-output`, `fail:exec-rc-<n>`. A raw key or JWT shape
+anywhere in a probe or agent-key output is `secret` (a secret hit). The new STOP lines are `t8 (ii-b): ...` and `operator CLI call timed out ...`.
+
+### 6.4 Limitations
+
+- Nothing was run live. The agent-key script was executed only against a synthetic `/proc` in a temporary directory.
+- The agent environ may be unreadable to the `kubectl exec` user in the real workload (Stage C recorded `nonce=unreadable` as an accepted
+  alternative for the agent's nonce). The new check treats that as a STOP, so a live run may STOP here. If it does, the evidence needed is
+  which uid owns the agent process and whether the exec user can read its environ; reading it through the OpenShell-mediated exec path is
+  a separate allowlist proposal.
+- The window check assumes operator and node clocks agree within 60 s. The decision records carry no harness nonce, so attribution to *this*
+  probe rests on exactly-one-record plus the window.
+- A remote command that itself exits 124 or 137 is indistinguishable from a client timeout and would STOP (fail closed).
+- `d2/lib-d2.sh` duplicates the `o` branch of the D1 `_exec` so that openshell runs under a timeout without editing `d1/`. A test pins the
+  sha256 of the D1 `_exec`, so a D1 change forces a review of the D2 copy.
+- The raw supervisor log is kept in the local raw directory only; the evidence tree holds just the two decision lines.
+
+### 6.5 Inputs for EXP-009 (per-sandbox R1)
+
+Bind each observation to run, sandbox and role: the agent key form from that sandbox's own pid and baseline, the probe and log read naming that
+sandbox. A provider-less sandbox is the negative control: expected `absent` (`d2_agentkey_verdict <file> <rc> absent <baseline>`), and its
+mediated probe must still show the broker denial for both destinations. See A4-1 in the proposal.
+
+### 6.6 Results
+
+RESULTS_PLACEHOLDER

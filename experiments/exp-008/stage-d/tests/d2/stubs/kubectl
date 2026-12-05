@@ -2,6 +2,7 @@
 # Offline kubectl stub for the D2 tests: the D2 agent-workload scripts and transcript-backed delivery, then the unchanged D1 stub
 # (tests/d1/stubs/kubectl) for everything else. State lives under $SIM. No cluster, no network.
 #   rollout-sleep   seconds the rollout takes (sets the Herdr-absent window the M3 rule sees)
+#   agentkey / agentkey-rc   the live agent process key-form script output and exit code (issue #76); default: placeholder, pid 100 start 4242
 #   credb / x5 / keyform   override the D-T8 (ii)/(v) workload outputs; x5-rc the kubectl-path probe exit code
 #   The default x5 is what a real kubectl exec observes (outside OpenShell mediation: no injected key, pod DNS denies):
 #   Stage C 1125-2153/1126-1017, C4 1127-2105 and D2 RUN 1204-0645 all recorded exactly these three lines (Amendment 4).
@@ -10,6 +11,8 @@ a="$*"
 agent() { python3 -I "$H/agentsim.py" "$SIM" "$@"; }
 rec() { echo "$a" >>"$SIM/kubectl-calls"; }
 case $a in
+*" exec "*"-- sh -c "*agent_key_form*) rec; [ -e "$SIM/hang-agentkey" ] && { sleep 300 & echo $! >"$SIM/child-pid-agentkey"; wait; exit 0; }
+  cat "$SIM/agentkey" 2>/dev/null || printf 'agent_pid=100\nagent_exe=claude\nagent_environ=readable\nagent_environ_vars=14\nagent_key_count=1\nagent_key_form=placeholder\nagent_real_shape_vars=0\nagent_start_before=4242\nagent_start_after=4242\n'; exit "$(cat "$SIM/agentkey-rc" 2>/dev/null || echo 0)" ;;
 *" exec "*"-- sh -c "*"stty -F"*"/sandbox/c/launch/identity"*) rec; echo "30 100"; exit 0 ;;
 *" exec "*"-- sh -c "*transcript_count*) rec; agent ident; exit $? ;;
 *" exec "*"-- sh -c python3 -I -c "*) rec; cat "$SIM/x5" 2>/dev/null || printf 'probe_key_form=absent\ndisallowed_host=blocked:gaierror:-3\nanthropic_from_python=blocked:gaierror:-3\n'; exit "$(cat "$SIM/x5-rc" 2>/dev/null || echo 0)" ;;

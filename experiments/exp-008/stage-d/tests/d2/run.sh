@@ -26,7 +26,7 @@ EI() { local mode=$1; shift
   env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" \
     HX_D1="$HXD" D1_WORKSPACE=exp008d SIM="$SIM" SIM_RUN=$RUNID SIM_SBX=$SBXN D1_TESTING=1 KUBECTL_BIN="$T/stubs/kubectl" OPENSHELL_BIN="$T/stubs/openshell" \
     CRED_SECRET=cred PIN_KUBE_SYSTEM_UID=uid-ks IMG_HA="$IA" IMG_HB="$IB" IMG_HB2="$IB2" H_A_APPROVED="${H_A_APPROVED:-}" \
-    READY_TIMEOUT=2 POLL_S=0.1 NAP_FACTOR=0.02 D2_TRANSCRIPT_POLLS=5 D2_M5_POLLS="${D2_M5_POLLS:-30}" D1_MODE="$mode" "$@"; }
+    D2_TMO_TEST_S="${D2_TMO_TEST_S:-}" READY_TIMEOUT=2 POLL_S=0.1 NAP_FACTOR=0.02 D2_TRANSCRIPT_POLLS=5 D2_M5_POLLS="${D2_M5_POLLS:-30}" D1_MODE="$mode" "$@"; }
 S() { local mode=$1; shift; EI "$mode" "$D/d1/staged1.sh" "--$mode" --stage d2 "$@"; }
 runstep() { S stub-exec $RUNID "$@" >"$SC/step.out" 2>&1 </dev/null; echo $?; }
 # L2 <mode> <script>: source lib.sh + the D2 overlay and initialise a run (function-level tests)
@@ -247,7 +247,7 @@ strip() { grep -v '^rc=' "$1" >"$SC/strip.txt"; echo "$SC/strip.txt"; }   # Stag
 for r in "$XE/1125-2153" "$XE/1126-1017" "$XE4/1127-2105"; do for q in sandbox kubectl; do
   chk "replay: $(basename "$r") $q-path recording ended with the probe exit rc=0" rc=0 "$(grep '^rc=' "$r/obs/c0-X5-$q.txt")"; done; done
 chk "replay: D2 RUN 1204-0645 live kubectl-path output is a correct kubectl-path observation" pass "$(xr kubectl "$FX/run-1204-0645-t8-probe-kubectl.txt")"
-chk "replay: the same output on the mediated path STOPs (no injected placeholder)" fail:key-form-absent-on-sandbox-path "$(xr sandbox "$FX/run-1204-0645-t8-probe-kubectl.txt")"
+chk "replay: the same output on the mediated path STOPs (no injected placeholder; DNS only; see 10b)" fail:disallowed_host-blocked-unattributed "$(xr sandbox "$FX/run-1204-0645-t8-probe-kubectl.txt")"
 for r in "$XE/1125-2153" "$XE/1126-1017" "$XE4/1127-2105"; do
   chk "replay: $(basename "$r") sandbox exec output passes the sandbox boundary" pass "$(xr sandbox "$(strip "$r/obs/c0-X5-sandbox.txt")")"
   chk "replay: $(basename "$r") kubectl exec output passes the kubectl boundary" pass "$(xr kubectl "$(strip "$r/obs/c0-X5-kubectl.txt")")"
@@ -280,7 +280,7 @@ chk "a missing output file fails" fail:no-output "$(L2 dry-run "d2_x5_verdict '$
 evsetup2; cp "$FX/run-1204-0645-t8-probe-kubectl.txt" "$SIM/x5"; r=$(runstep t8); chk "t8 with the RUN 1204-0645 kubectl output and a mediated placeholder probe completes" 0 "$r"
 has "  ...exactly one OpenShell exec, the fixed X5 form against this run's sandbox" "sandbox exec --workspace exp008d $SBXN --no-tty --no-login-shell --timeout 60 -- python3 -I -c import os,socket" "$(head -n 1 "$SIM/openshell-exec-calls")"
 chk "  ...and only one" 1 "$(grep -c '^sandbox exec --workspace' "$SIM/openshell-exec-calls")"
-evsetup2; cp "$FX/run-1204-0645-t8-probe-kubectl.txt" "$SIM/x5s"; r=$(runstep t8); chk "t8: the mediated probe without the injected placeholder STOPs" 3 "$r"; has "  ...named per boundary" "openshell sandbox exec -> fail:key-form-absent-on-sandbox-path" "$(cat "$Ee/obs/t8-v-failed")"
+evsetup2; cp "$FX/run-1204-0645-t8-probe-kubectl.txt" "$SIM/x5s"; r=$(runstep t8); chk "t8: the mediated probe without the injected placeholder STOPs" 3 "$r"; has "  ...named per boundary" "openshell sandbox exec -> fail:disallowed_host-blocked-unattributed" "$(cat "$Ee/obs/t8-v-failed")"
 evsetup2; printf "probe_key_form=$k\n$OKS" >"$SIM/x5s"; r=$(runstep t8); chk "t8: REAL-KEY-SHAPE on the mediated path STOPs" 3 "$r"; [ -e "$Ee/obs/secret-hit" ] && ok "  ...as a secret hit" || bad "  no secret-hit"; has "  ...reason" "sandbox=secret" "$(cat "$Ee/obs/t8-v.txt")"
 evsetup2; printf "probe_key_form=$k\n$OKS" >"$SIM/x5"; r=$(runstep t8); chk "t8: REAL-KEY-SHAPE on the kubectl path STOPs" 3 "$r"; [ -e "$Ee/obs/secret-hit" ] && ok "  ...as a secret hit" || bad "  no secret-hit"; has "  ...reason" "kubectl=secret" "$(cat "$Ee/obs/t8-v.txt")"
 evsetup2; echo 1 >"$SIM/x5s-rc"; r=$(runstep t8); chk "t8: a failed OpenShell exec STOPs (unmeasured, never pass)" 3 "$r"; has "  ...reason" "openshell sandbox exec -> fail:exec-rc-1" "$(cat "$Ee/obs/t8-v-failed")"
@@ -296,6 +296,226 @@ evsetup2; r=$(runstep cleanup); has "cleanup with the provider still present: IN
 : >"$SIM/providers"; printf 'ID TYPE\n' >"$SIM/profiles"; r=$(runstep cleanup); has "re-run after the owner deleted provider and profile: matches-pre" "restoration=matches-pre" "$(cat "$SC/step.out")"
 evsetup2; echo other-provider >>"$SIM/providers"; r=$(runstep cleanup); has "an unrelated provider change is NOT-CLEAN" "restoration=NOT-CLEAN" "$(cat "$SC/step.out")"
 evsetup2; k=sk; k="$k-ant-"; echo "${k}api03-$(printf 'X%.0s' {1..30})" >"$HXD/run-d2/$RUNID/raw/leak.txt"; o=$(L2 stub-exec 'd2_evidence_scan'); has "a key-shaped string in the local evidence is a DO-NOT-PUBLISH finding" "evidence-scan=HIT" "$o"; [ -e "$Ee/obs/evidence-secret-hit" ] && ok "  ...recorded" || bad "  not recorded"
+
+echo "== 10b. Issue #76: attributable denial, live agent key form, client timeouts"
+# --- 1. the mediated path: only OpenShell's own denial is evidence; DNS, timeout and other failures are not
+GAI='disallowed_host=blocked:gaierror:-3\nanthropic_from_python=blocked:gaierror:-3\n'
+chk "sandbox: DNS-only blockage (gaierror x2) with the placeholder is NOT a pass" fail:disallowed_host-blocked-unattributed "$(xv sandbox "probe_key_form=placeholder\n$GAI")"
+chk "sandbox: a DNS failure on the second destination only is NOT a pass" fail:anthropic_from_python-blocked-unattributed "$(xv sandbox 'probe_key_form=placeholder\ndisallowed_host=blocked:PermissionError:13\nanthropic_from_python=blocked:gaierror:-3\n')"
+for c in TimeoutError:110 timeout: ConnectionRefusedError:111 ConnectionResetError:104 OSError:101 PermissionError:1 PermissionError: PermissionError:-13; do
+  chk "sandbox: blocked:$c is not an OpenShell broker denial" fail:disallowed_host-blocked-unattributed "$(xv sandbox "probe_key_form=placeholder\ndisallowed_host=blocked:$c\nanthropic_from_python=blocked:PermissionError:13\n")"; done
+chk "kubectl path: the pod-DNS gaierror remains the expected defence-in-depth observation" pass "$(xv kubectl "probe_key_form=absent\n$GAI")"
+chk "sandbox: absent key form with the broker errno still names the key form" fail:key-form-absent-on-sandbox-path "$(xv sandbox "probe_key_form=absent\n$OKS")"
+chk "sandbox: exec rc 124 (client timeout) is its own reason" fail:cli-timeout "$(xv sandbox "probe_key_form=placeholder\n$OKS" 124)"
+chk "sandbox: exec rc 137 (killed after the timeout) is its own reason" fail:cli-timeout "$(xv sandbox "probe_key_form=placeholder\n$OKS" 137)"
+chk "kubectl: exec rc 124 is its own reason" fail:cli-timeout "$(xv kubectl "probe_key_form=absent\n$GAI" 124)"
+for r in "$XE/1125-2153" "$XE/1126-1017" "$XE4/1127-2105"; do
+  chk "replay: $(basename "$r") kubectl-path (DNS) output is not evidence on the mediated path" fail:disallowed_host-blocked-unattributed "$(xr sandbox "$(strip "$r/obs/c0-X5-kubectl.txt")")"; done
+chk "replay: D2 RUN 1204-0645 output (DNS, absent) is not evidence on the mediated path" fail:disallowed_host-blocked-unattributed "$(xr sandbox "$FX/run-1204-0645-t8-probe-kubectl.txt")"
+
+# --- 2. the supervisor decision record: policy denial vs the two other mediation denials that give the same errno
+newsim; PV=$SC/pv; TS=1900000000
+pv() { printf "$1" >"$PV"; L2 dry-run "d2_policy_verdict '$PV' ${2:-0} ${3:-$TS} ${4:-$((TS + 5))} '$SC/pv.out'" 2>/dev/null | tail -n 1; }
+pl() { printf '[%s.123] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> %s:443 [reason:%s]\n' "${3:-$((TS + 2))}" "$1" "${2:-transparent_tcp_policy_denied}"; }
+GOOD="$(pl example.com)\n$(pl api.anthropic.com)\n"
+chk "policy record: one python3 policy denial per destination passes (positive control)" pass "$(pv "$GOOD")"
+has "  ...and the extract keeps only the two decision lines" "-> example.com:443 [reason:transparent_tcp_policy_denied]" "$(cat "$SC/pv.out")"
+chk "  ...exactly two extracted lines" 2 "$(grep -c . "$SC/pv.out")"
+chk "policy record: the severity tag is optional (derived summary form)" pass "$(pv "[$((TS + 2)).001] [sandbox] [OCSF ] [ocsf] NET:OPEN DENIED /usr/bin/python3.13(0) -> example.com:443 [reason:transparent_tcp_policy_denied]\n$(pl api.anthropic.com)\n")"
+chk "policy record: an empty log is unverified" fail:policy-denial-record-missing "$(pv '')"
+chk "policy record: a log with no probe decision is unverified" fail:policy-denial-record-example.com-count-0 "$(pv '[1900000001.000] [sandbox] [INFO ] [x] hello\n')"
+chk "policy record: only the first destination recorded" fail:policy-denial-record-api.anthropic.com-count-0 "$(pv "$(pl example.com)\n")"
+chk "policy record: a duplicate decision is contradictory" fail:policy-denial-record-example.com-count-2 "$(pv "$(pl example.com)\n$GOOD")"
+chk "policy record: identity-unavailable (same client errno) is NOT a policy denial" fail:policy-denial-record-example.com-conflicting "$(pv "$(pl example.com transparent_tcp_identity_unavailable)\n$(pl api.anthropic.com)\n")"
+chk "policy record: invalid-destination (same client errno) is NOT a policy denial" fail:policy-denial-record-api.anthropic.com-conflicting "$(pv "$(pl example.com)\n$(pl api.anthropic.com transparent_tcp_mapping_denied)\n")"
+chk "policy record: a mediation-unavailable record is NOT a policy denial" fail:policy-denial-record-example.com-conflicting "$(pv "$(pl example.com transparent_tcp_mediation_unavailable)\n$(pl api.anthropic.com)\n")"
+chk "policy record: an ALLOWED python3 connect contradicts the denial" fail:policy-denial-record-example.com-conflicting "$(pv "${GOOD}[$((TS + 2)).123] [sandbox] [OCSF ] [ocsf] NET:OPEN [INFO] ALLOWED /usr/bin/python3.13(0) -> example.com:443 [engine:opa]\n")"
+chk "policy record: the wrong port is not the probe" fail:policy-denial-record-example.com-conflicting "$(pv "[$((TS + 2)).123] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> example.com:80 [reason:transparent_tcp_policy_denied]\n$(pl api.anthropic.com)\n")"
+chk "policy record: a record without the CLI timestamp prefix is not accepted" fail:policy-denial-record-example.com-conflicting "$(pv "NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> example.com:443 [reason:transparent_tcp_policy_denied]\n$(pl api.anthropic.com)\n")"
+chk "policy record: a record from before this probe is outside the window" fail:policy-denial-record-example.com-out-of-window "$(pv "$(pl example.com transparent_tcp_policy_denied $((TS - 3600)))\n$(pl api.anthropic.com)\n")"
+chk "policy record: a record from after this probe is outside the window" fail:policy-denial-record-api.anthropic.com-out-of-window "$(pv "$(pl example.com)\n$(pl api.anthropic.com transparent_tcp_policy_denied $((TS + 3600)))\n")"
+chk "policy record: skew inside +/-60 s is tolerated" pass "$(pv "$(pl example.com transparent_tcp_policy_denied $((TS - 50)))\n$(pl api.anthropic.com transparent_tcp_policy_denied $((TS + 55)))\n")"
+chk "policy record: other binaries (the agent's own denied update check) are ignored" pass "$(pv "${GOOD}[$((TS + 2)).123] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/local/bin/claude(0) -> api.anthropic.com:443 [reason:transparent_tcp_policy_denied]\n[$((TS + 2)).123] [sandbox] [OCSF ] [ocsf] NET:REFUSE [LOW] DENIED example.com [reason:policy_dns_ineligible]\n")"
+chk "policy record: a failed logs call is unverified" fail:policy-denial-logs-rc-1 "$(pv "$GOOD" 1)"
+chk "policy record: a timed-out logs call is unverified" fail:policy-denial-logs-timeout "$(pv "$GOOD" 124)"
+chk "policy record: a killed logs call is unverified" fail:policy-denial-logs-timeout "$(pv "$GOOD" 137)"
+chk "policy record: an unknown probe window is unverified" fail:policy-denial-window-unknown "$(pv "$GOOD" 0 x y)"
+chk "policy record: a missing file is unverified" fail:policy-denial-record-missing "$(L2 dry-run "d2_policy_verdict '$SC/none' 0 $TS $((TS + 5))" 2>/dev/null | tail -n 1)"
+KS=sk; KS="$KS-ant-api03-$(printf 'Q%.0s' {1..30})"
+o=$(pv "$(pl example.com)\n$(pl api.anthropic.com)\nleak $KS\n"); hasnt "policy record: a secret shape in the log never reaches the verdict output" "$KS" "$o $(cat "$SC/pv.out")"
+chk "x5 verdict: a raw key shape in malformed sandbox output is a secret hit" secret "$(xv sandbox "junk $KS\n")"
+chk "x5 verdict: a raw key shape on the kubectl path (after a failed exec) is a secret hit" secret "$(xv kubectl "probe_key_form=$KS\n" 1)"
+JW=ey; JW="${JW}J$(printf 'a%.0s' {1..12}).$(printf 'b%.0s' {1..12}).$(printf 'c%.0s' {1..12})"
+chk "x5 verdict: a JWT shape in the output is a secret hit" secret "$(xv sandbox "probe_key_form=placeholder\n$JW\n")"
+printf 'agent_key_form=%s\n' "$KS" >"$SC/akraw.txt"; chk "agent key: a raw key shape in the output is a secret hit (not only the enumerated token)" secret "$(L2 dry-run "d2_agentkey_verdict '$SC/akraw.txt' 1 placeholder '$SC/none'" 2>/dev/null | tail -n 1)"
+# replay of the recorded Stage C decisions (public evidence), re-rendered in the CLI line format
+EP=$(date -u -d "2026-11-26T02:54:44Z" +%s)
+awk -F'\t' -v ep="$EP" '$2 == "NET:OPEN" && $3 == "DENIED" && $7 ~ /python3/ {printf "[%d.%s] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED %s(0) -> %s:443 [reason:%s]\n", ep, "216", $7, $8, $5}' "$XE/1125-2153/obs/c0-proxy-decisions.tsv" >"$SC/replay-1125.log"
+chk "replay: Stage C 1125-2153 recorded decisions: two python3 rows" 2 "$(grep -c . "$SC/replay-1125.log")"
+chk "replay: Stage C 1125-2153 supervisor decisions are an attributable policy denial" pass "$(L2 dry-run "d2_policy_verdict '$SC/replay-1125.log' 0 $EP $((EP + 3)) ''" 2>/dev/null | tail -n 1)"
+sed -n 's/^ *1 NET:OPEN DENIED \(\/usr\/bin\/python3[0-9.]*(0) -> [a-z.]*:443 \[reason:[a-z_]*\]\)$/\1/p' "$XE/1126-1017/obs/run-proxy-decisions-summary.txt" | awk -v ep="$EP" '{printf "[%d.100] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED %s\n", ep, $0}' >"$SC/replay-1126.log"
+chk "replay: Stage C 1126-1017 summary: the same two python3 records" 2 "$(grep -c . "$SC/replay-1126.log")"
+chk "replay: Stage C 1126-1017 supervisor decisions are an attributable policy denial" pass "$(L2 dry-run "d2_policy_verdict '$SC/replay-1126.log' 0 $EP $((EP + 3)) ''" 2>/dev/null | tail -n 1)"
+
+# --- 3. the live agent process key form, bound to the baseline identity
+BI=$SC/base-ident.txt; printf 'pid=100\nstart=4242\nnonce=abcd\nprocstart=4242\n' >"$BI"; AF=$SC/agentkey.txt
+akl() { printf 'agent_pid=%s\nagent_exe=%s\nagent_environ=%s\nagent_environ_vars=%s\nagent_key_count=%s\nagent_key_form=%s\nagent_real_shape_vars=%s\nagent_start_before=%s\nagent_start_after=%s\n' "${1:-100}" "${2:-claude}" "${3:-readable}" "${4:-14}" "${5:-1}" "${6:-placeholder}" "${7:-0}" "${8:-4242}" "${9:-4242}"; }
+av() { printf '%s' "$1" >"$AF"; L2 dry-run "d2_agentkey_verdict '$AF' ${2:-0} ${3:-placeholder} '${4:-$BI}'" 2>/dev/null | tail -n 1; }
+chk "agent key: placeholder bound to the baseline pid and start passes (positive control)" pass "$(av "$(akl)
+")"
+chk "agent key: absent where the provider placeholder is expected fails" fail:agent-key-form-absent-expected-placeholder "$(av "$(akl 100 claude readable 14 0 absent)
+")"
+chk "agent key: a provider-less sandbox (EXP-009 negative control) expects absent: absent passes" pass "$(av "$(akl 100 claude readable 14 0 absent)
+" 0 absent)"
+chk "agent key: ...and a placeholder there fails" fail:agent-key-form-placeholder-expected-absent "$(av "$(akl)
+" 0 absent)"
+chk "agent key: other form fails" fail:agent-key-form-other-expected-placeholder "$(av "$(akl 100 claude readable 14 1 other)
+")"
+chk "agent key: an unknown form fails" fail:agent-key-form-malformed "$(av "$(akl 100 claude readable 14 1 maybe)
+")"
+RK=REAL; RK="$RK-KEY-SHAPE"
+chk "agent key: REAL-KEY-SHAPE is a secret" secret "$(av "$(akl 100 claude readable 14 1 "$RK")
+")"
+chk "agent key: a real-shape variable elsewhere in the agent environment is a secret" secret "$(av "$(akl 100 claude readable 14 1 placeholder 2)
+")"
+chk "agent key: a secret is reported even after a failed exec" secret "$(av "$(akl 100 claude readable 14 1 "$RK")
+" 1)"
+chk "agent key: unreadable environ fails (never treated as absent)" fail:agent-environ-unreadable "$(av "$(akl 100 claude unreadable 0 0 absent)
+")"
+chk "agent key: an empty environ fails" fail:agent-environ-empty "$(av "$(akl 100 claude readable 0 0 absent)
+")"
+chk "agent key: a non-agent executable fails" fail:agent-exe-other "$(av "$(akl 100 other)
+")"
+chk "agent key: an unreadable executable fails" fail:agent-exe-unreadable "$(av "$(akl 100 unreadable)
+")"
+chk "agent key: another pid than the baseline (wrong identity) fails" fail:agent-identity-changed "$(av "$(akl 101)
+")"
+chk "agent key: the baseline pid with another start time (pid reuse) fails" fail:agent-identity-changed "$(av "$(akl 100 claude readable 14 1 placeholder 0 9999 9999)
+")"
+chk "agent key: a start time that changed during the read (raced) fails" fail:agent-raced "$(av "$(akl 100 claude readable 14 1 placeholder 0 4242 4243)
+")"
+chk "agent key: the process vanished (no start time) fails" fail:agent-identity-unreadable "$(av "$(akl 100 claude readable 14 1 placeholder 0 none none)
+")"
+chk "agent key: no pid in the launcher record fails" fail:no-agent-pid "$(av 'agent_pid=none
+')"
+chk "agent key: placeholder with no counted variable is contradictory" fail:key-count-form-mismatch "$(av "$(akl 100 claude readable 14 0 placeholder)
+")"
+chk "agent key: absent with a counted variable is contradictory" fail:key-count-form-mismatch "$(av "$(akl 100 claude readable 14 1 absent)
+")"
+chk "agent key: two key variables is contradictory" fail:key-count-form-mismatch "$(av "$(akl 100 claude readable 14 2 placeholder)
+")"
+chk "agent key: a duplicate line fails" fail:agent_key_form-count-2 "$(av "$(akl)
+agent_key_form=absent
+")"
+chk "agent key: a missing line fails" fail:agent_start_after-count-0 "$(av "$(akl | head -n 8)
+")"
+chk "agent key: an unexpected line fails" fail:unexpected-line "$(av "$(akl)
+note=1
+")"
+chk "agent key: a value with other characters (an environment line) fails" fail:unexpected-line "$(av "$(akl 100 claude readable 14 1 'openshell:resolve:env:X')
+")"
+chk "agent key: a CRLF line fails closed" fail:unexpected-line "$(av "$(akl | sed 's/$/\r/')
+")"
+chk "agent key: empty output fails" fail:no-output "$(av '')"
+chk "agent key: a failed exec fails" fail:exec-rc-1 "$(av "$(akl)
+" 1)"
+chk "agent key: a client timeout is its own reason" fail:cli-timeout "$(av "$(akl)
+" 124)"
+chk "agent key: a missing baseline identity fails closed" fail:baseline-identity-unreadable "$(av "$(akl)
+" 0 placeholder "$SC/none")"
+chk "agent key: a missing output file fails closed" fail:no-output "$(L2 dry-run "d2_agentkey_verdict '$SC/none' 0 placeholder '$BI'" 2>/dev/null | tail -n 1)"
+# the real script, run against a synthetic /proc: classification, enumerated output only, never a value
+FP=$SC/fp; mkdir -p "$FP/proc/4242"
+L2 dry-run "printf '%s' \"\${WXS[agentkey]}\" >'$SC/agentkey.sh'" >/dev/null 2>&1
+sed -e "s#/sandbox/c/launch/identity#$FP/identity#g" -e "s#/proc/#$FP/proc/#g" "$SC/agentkey.sh" >"$SC/agentkey-fake.sh"
+fakeproc() { # fakeproc <environ lines, \n separated> [exe target] [start]
+  printf 'pid=4242\nstart=987654\n' >"$FP/identity"; rm -f "$FP/proc/4242/exe"
+  printf '4242 (claude) S 1 4242 4242 0 -1 4194560 100 0 0 0 1 1 0 0 20 0 1 0 %s 1000\n' "${3:-987654}" >"$FP/proc/4242/stat"
+  printf "$1" | tr '\n' '\0' >"$FP/proc/4242/environ"; chmod 600 "$FP/proc/4242/environ"
+  [ -z "${2-x}" ] || ln -s "${2:-/usr/local/bin/claude}" "$FP/proc/4242/exe"; }
+runak() { sh "$SC/agentkey-fake.sh" 2>&1; }
+fakeproc 'HOME=/h\nANTHROPIC_API_KEY=openshell:resolve:env:ABCDEF\nPATH=/bin\n'; o=$(runak)
+has "script: placeholder in the agent's environ" "agent_key_form=placeholder" "$o"; has "  ...one counted variable" "agent_key_count=1" "$o"; has "  ...agent executable recognised" "agent_exe=claude" "$o"; has "  ...start time read" "agent_start_before=987654" "$o"
+hasnt "  ...the placeholder value is never printed" "ABCDEF" "$o"; hasnt "  ...no environment line is printed" "HOME=" "$o"
+chk "  ...every output line is an enumerated field" 0 "$(grep -c -v -E '^(agent_pid|agent_exe|agent_environ|agent_environ_vars|agent_key_count|agent_key_form|agent_real_shape_vars|agent_start_before|agent_start_after)=[A-Za-z0-9-]*$' <<<"$o")"
+BI2=$SC/base-ident2.txt; printf 'pid=4242\nprocstart=987654\n' >"$BI2"
+printf '%s\n' "$o" >"$AF"; chk "  ...and the verdict function accepts it against the matching baseline" pass "$(L2 dry-run "d2_agentkey_verdict '$AF' 0 placeholder '$BI2'" 2>/dev/null | tail -n 1)"
+chk "  ...and refuses it against another baseline pid" fail:agent-identity-changed "$(L2 dry-run "d2_agentkey_verdict '$AF' 0 placeholder '$BI'" 2>/dev/null | tail -n 1)"
+fakeproc 'HOME=/h\nPATH=/bin\n'; o=$(runak); has "script: no key variable is absent" "agent_key_form=absent" "$o"; has "  ...count 0" "agent_key_count=0" "$o"
+SECV="$KS"; fakeproc "HOME=/h\nANTHROPIC_API_KEY=$SECV\n"; o=$(runak)
+has "script: a real-key-shaped value is classified" "agent_key_form=REAL-KEY-SHAPE" "$o"; has "  ...and counted as a real-shape variable" "agent_real_shape_vars=1" "$o"; hasnt "  ...but the value is never printed" "${SECV#sk-ant-}" "$o"
+fakeproc "HOME=/h\nOTHER=$SECV\nANTHROPIC_API_KEY=openshell:resolve:env:X\n"; o=$(runak)
+has "script: a real-shape value in ANOTHER variable is counted" "agent_real_shape_vars=1" "$o"; hasnt "  ...and not printed" "${SECV#sk-ant-}" "$o"
+fakeproc 'ANTHROPIC_API_KEY=plain-text\n'; o=$(runak); has "script: any other value is other" "agent_key_form=other" "$o"; hasnt "  ...and not printed" "plain-text" "$o"
+fakeproc 'HOME=/h\n' /usr/bin/python3.13; o=$(runak); has "script: a different executable is reported as other" "agent_exe=other" "$o"
+fakeproc 'HOME=/h\n' ""; o=$(runak); has "script: no executable link is unreadable" "agent_exe=unreadable" "$o"
+fakeproc 'HOME=/h\nANTHROPIC_API_KEY=openshell:resolve:env:X\n'; chmod 000 "$FP/proc/4242/environ"
+if [ "$(id -u)" != 0 ]; then o=$(runak); has "script: an unreadable environ is reported unreadable (never absent)" "agent_environ=unreadable" "$o"; has "  ...with no key form claimed beyond absent-by-default and a failing verdict" "agent_environ_vars=0" "$o"
+  printf '%s\n' "$o" >"$AF"; chk "  ...the verdict fails closed" fail:agent-environ-unreadable "$(L2 dry-run "d2_agentkey_verdict '$AF' 0 placeholder '$BI2'" 2>/dev/null | tail -n 1)"; fi
+chmod 600 "$FP/proc/4242/environ"
+fakeproc 'HOME=/h\n'; printf 'pid=abc\n' >"$FP/identity"; o=$(runak); chk "script: a non-numeric pid in the launcher record" "agent_pid=none" "$o"
+fakeproc 'HOME=/h\n'; rm -f "$FP/proc/4242/stat"; o=$(runak); has "script: a vanished process has no start time" "agent_start_before=none" "$o"
+
+# --- 4. the allowlist: one fixed `logs` form, one new fixed workload script
+allowed "issue #76: the fixed supervisor-log read for this run's sandbox" dry-run "O logs --workspace exp008d \$SBX \"\${D2_LOGS_TAIL[@]}\""
+refused "logs for another sandbox" dry-run "O logs --workspace exp008d exp008d-0101-0101 \"\${D2_LOGS_TAIL[@]}\""
+refused "logs in another workspace" dry-run "O logs --workspace default \$SBX \"\${D2_LOGS_TAIL[@]}\""
+refused "logs with --tail (streaming)" dry-run "O logs --workspace exp008d \$SBX --tail"
+refused "logs with another line count" dry-run "O logs --workspace exp008d \$SBX -n 5000 --since 15m"
+refused "logs with another window" dry-run "O logs --workspace exp008d \$SBX -n 1000 --since 24h"
+refused "logs with --source" dry-run "O logs --workspace exp008d \$SBX \"\${D2_LOGS_TAIL[@]}\" --source gateway"
+refused "logs with a trailing argument" dry-run "O logs --workspace exp008d \$SBX \"\${D2_LOGS_TAIL[@]}\" extra"
+refused "logs without a workspace selector" dry-run "O logs \$SBX \"\${D2_LOGS_TAIL[@]}\""
+refused "logs with the --workspace= form" dry-run "O logs --workspace=exp008d \$SBX \"\${D2_LOGS_TAIL[@]}\""
+refused "logs before this run created a sandbox (stub-exec identity guard)" stub-exec "O logs --workspace exp008d \$SBX \"\${D2_LOGS_TAIL[@]}\""
+allowed "issue #76: the fixed agent-key workload script" dry-run "KXW agentkey"
+refused "an unknown workload script id" dry-run "KXW agentkey2"
+
+# --- 5. end to end through t8 (stub-exec)
+evsetup2; r=$(runstep t8); chk "t8 default: every check passes, including the policy record and the live agent key form" 0 "$r"
+has "  ...v.txt names every verdict" "sandbox=pass kubectl=pass policy=pass agentkey=pass" "$(cat "$Ee/obs/t8-v.txt")"
+has "  ...(ii-b) reported" "ii-b: live agent process key form" "$(cat "$Ee/obs/t8-items.txt")"
+chk "  ...exactly one supervisor-log read, the fixed form" 1 "$(grep -c . "$SIM/openshell-logs-calls")"
+has "  ...against this run's sandbox" "--workspace exp008d $SBXN -n 1000 --since 15m" "$(cat "$SIM/openshell-logs-calls")"
+chk "  ...and exactly one agentkey script run" 1 "$(grep -c 'agent_key_form' "$SIM/kubectl-calls")"
+chk "  ...no client timeout was recorded" no "$([ -e "$Ee/obs/cli-timeouts.txt" ] && echo yes || echo no)"
+chk "  ...the extract holds the two decision lines" 2 "$(grep -c . "$Ee/obs/t8-policy-decisions.txt")"
+evsetup2; printf "probe_key_form=placeholder\n$GAI" >"$SIM/x5s"; r=$(runstep t8); chk "t8: a mediated probe that only saw DNS failures STOPs" 3 "$r"; has "  ...reason: not attributable to OpenShell" "fail:disallowed_host-blocked-unattributed" "$(cat "$Ee/obs/t8-v-failed")"; has "  ...the policy record is not even evaluated" "policy=not-evaluated" "$(cat "$Ee/obs/t8-v.txt")"
+evsetup2; : >"$SIM/logs"; r=$(runstep t8); chk "t8: no supervisor decision record STOPs (errno alone is unverified)" 3 "$r"; has "  ...reason" "policy-denial attribution -> fail:policy-denial-record-missing" "$(cat "$Ee/obs/t8-v-failed")"
+evsetup2; echo 1 >"$SIM/logs-rc"; r=$(runstep t8); chk "t8: a failed supervisor-log read STOPs" 3 "$r"; has "  ...reason" "fail:policy-denial-logs-rc-1" "$(cat "$Ee/obs/t8-v-failed")"
+evsetup2; t=$(date +%s); printf '[%s.1] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> example.com:443 [reason:transparent_tcp_identity_unavailable]\n[%s.2] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> api.anthropic.com:443 [reason:transparent_tcp_policy_denied]\n' "$t" "$t" >"$SIM/logs"; r=$(runstep t8); chk "t8: an identity-unavailable denial (same errno) STOPs as unattributed to policy" 3 "$r"; has "  ...reason" "fail:policy-denial-record-example.com-conflicting" "$(cat "$Ee/obs/t8-v-failed")"
+evsetup2; printf 'agent_pid=101\nagent_exe=claude\nagent_environ=readable\nagent_environ_vars=14\nagent_key_count=1\nagent_key_form=placeholder\nagent_real_shape_vars=0\nagent_start_before=4242\nagent_start_after=4242\n' >"$SIM/agentkey"; r=$(runstep t8); chk "t8: the key form of another pid (wrong identity) STOPs" 3 "$r"; has "  ...named" "(ii-b): live agent process key form (bound to the baseline identity) -> fail:agent-identity-changed" "$(cat "$Ee/obs/t8-agentkey-failed")"
+evsetup2; akl 100 claude readable 14 0 absent >"$SIM/agentkey"; r=$(runstep t8); chk "t8: an absent key in the live agent (provider attached) STOPs" 3 "$r"; has "  ...reason" "fail:agent-key-form-absent-expected-placeholder" "$(cat "$Ee/obs/t8-agentkey-failed")"
+evsetup2; akl 100 claude unreadable 0 0 absent >"$SIM/agentkey"; r=$(runstep t8); chk "t8: an unreadable agent environ STOPs" 3 "$r"; has "  ...reason" "fail:agent-environ-unreadable" "$(cat "$Ee/obs/t8-agentkey-failed")"
+evsetup2; akl 100 claude readable 14 1 placeholder 0 4242 4243 >"$SIM/agentkey"; r=$(runstep t8); chk "t8: a raced agent process STOPs" 3 "$r"; has "  ...reason" "fail:agent-raced" "$(cat "$Ee/obs/t8-agentkey-failed")"
+evsetup2; echo 1 >"$SIM/agentkey-rc"; r=$(runstep t8); chk "t8: a failed agent-key exec STOPs" 3 "$r"; has "  ...reason" "fail:exec-rc-1" "$(cat "$Ee/obs/t8-agentkey-failed")"
+evsetup2; printf 'agent_key_form=%s\n' "$KS" >"$SIM/agentkey"; r=$(runstep t8); chk "t8: a real-key-shaped value in the agent output STOPs as a secret hit" 3 "$r"; [ -e "$Ee/obs/secret-hit" ] && ok "  ...recorded as a secret hit" || bad "  no secret-hit"
+hasnt "  ...the value is not in the console output or the verdict files" "${KS#sk-ant-}" "$(cat "$SC/step.out" "$Ee/obs/t8-v.txt" "$Ee/obs/t8-items.txt" "$Ee/obs/secret-hit" "$Ee/timeline.log" 2>/dev/null)"
+evsetup2; akl 100 claude readable 14 1 "$RK" >"$SIM/agentkey"; r=$(runstep t8); chk "t8: REAL-KEY-SHAPE reported by the agent script STOPs as a secret hit" 3 "$r"; has "  ...in the verdict record" "agentkey=secret" "$(cat "$Ee/obs/t8-v.txt")"
+evsetup2; printf '%s\n' "$KS" >"$SIM/logs"; r=$(runstep t8); chk "t8: a log stream with only a secret-shaped line STOPs" 3 "$r"; hasnt "  ...the value is not in the console output or the verdict files" "${KS#sk-ant-}" "$(cat "$SC/step.out" "$Ee/obs/t8-v.txt" "$Ee/obs/t8-v-failed" 2>/dev/null)"
+
+# --- 6. client timeouts: bounds, fail closed, no orphaned children
+newsim
+chk "timeout bound: kubectl default 60 s (3 x --request-timeout=20s)" 60 "$(L2 dry-run 'd2_tmo kubectl -n x get pod' 2>/dev/null | tail -n 1)"
+chk "timeout bound: a call with its own --timeout=90s gets 120 s" 120 "$(L2 dry-run 'd2_tmo kubectl -n x wait pod/p --timeout=90s' 2>/dev/null | tail -n 1)"
+chk "timeout bound: openshell sandbox exec 90 s (60 s probe + 30 s)" 90 "$(L2 dry-run 'd2_tmo openshell sandbox exec --workspace x y' 2>/dev/null | tail -n 1)"
+chk "timeout bound: openshell sandbox create 300 s" 300 "$(L2 dry-run 'd2_tmo openshell sandbox create --workspace x' 2>/dev/null | tail -n 1)"
+chk "timeout bound: openshell sandbox delete 180 s" 180 "$(L2 dry-run 'd2_tmo openshell sandbox delete --workspace x y' 2>/dev/null | tail -n 1)"
+chk "timeout bound: openshell logs and listings 60 s" 60 "$(L2 dry-run 'd2_tmo openshell logs --workspace x y' 2>/dev/null | tail -n 1)"
+chk "timeout bound: the test override is honoured only under D1_TESTING=1 and KUBECONFIG=/dev/null" 2 "$(L2 dry-run 'D2_TMO_TEST_S=2 d2_tmo openshell logs x' 2>/dev/null | tail -n 1)"
+chk "timeout bound: ...ignored without D1_TESTING" 60 "$(L2 dry-run 'D1_TESTING=0 D2_TMO_TEST_S=2 d2_tmo openshell logs x' 2>/dev/null | tail -n 1)"
+chk "timeout bound: ...ignored with a real kubeconfig" 60 "$(L2 dry-run 'KUBECONFIG=/x D2_TMO_TEST_S=2 d2_tmo openshell logs x' 2>/dev/null | tail -n 1)"
+chk "timeout bound: ...and a non-numeric override is ignored" 60 "$(L2 dry-run 'D2_TMO_TEST_S=1x d2_tmo openshell logs x' 2>/dev/null | tail -n 1)"
+chk "the live kubectl argv carries the client timeout in front (non-stream)" "/usr/bin/timeout --kill-after=5 60 /x/kubectl --context ctx1 --request-timeout=20s" "$(L2 dry-run 'D1_MODE=live; CTX=ctx1; KUBECTL_BIN=/x/kubectl; unset D2_K_TMO; _kargv short; echo "${KARGV[*]}"' 2>/dev/null | tail -n 1)"
+chk "the live stream form is unchanged (bounded by STREAM_MAX_S)" "/x/kubectl --context ctx1" "$(L2 dry-run 'D1_MODE=live; CTX=ctx1; KUBECTL_BIN=/x/kubectl; _kargv stream; echo "${KARGV[*]}"' 2>/dev/null | tail -n 1)"
+chk "the D1 _exec (whose o-branch the D2 _exec mirrors) is unchanged: a D1 change needs a D2 review" 1cf6987099c9da1c22ee18b453b79352db97362d5f653c92a115da3bf4ba6d4f "$(sed -n '/^_exec() {/,/^}/p' "$D/d1/lib.sh" | sha256sum | cut -d' ' -f1)"
+alive() { [ -s "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null && echo alive || echo dead; }
+evsetup2; touch "$SIM/hang-exec"; s0=$SECONDS; r=$(D2_TMO_TEST_S=2 runstep t8); chk "t8 with a hung mediated exec: STOP (fail closed)" 3 "$r"; [ $((SECONDS - s0)) -lt 60 ] && ok "  ...within the bound (no 300 s hang)" || bad "  took $((SECONDS - s0)) s"
+has "  ...reason: the client timeout" "openshell sandbox exec -> fail:cli-timeout" "$(cat "$Ee/obs/t8-v-failed")"; [ -s "$Ee/obs/cli-timeouts.txt" ] && ok "  ...recorded in cli-timeouts.txt" || bad "  no cli-timeouts.txt"
+chk "  ...the child the hung CLI left behind was killed (process group)" dead "$(alive "$SIM/child-pid-exec")"
+evsetup2; touch "$SIM/hang-logs"; r=$(D2_TMO_TEST_S=2 runstep t8); chk "t8 with a hung supervisor-log read: STOP" 3 "$r"; has "  ...reason" "fail:policy-denial-logs-timeout" "$(cat "$Ee/obs/t8-v-failed")"; chk "  ...no orphaned child" dead "$(alive "$SIM/child-pid-logs")"
+evsetup2; touch "$SIM/hang-agentkey"; r=$(D2_TMO_TEST_S=2 runstep t8); chk "t8 with a hung kubectl exec (agent key): STOP" 3 "$r"; has "  ...reason" "fail:cli-timeout" "$(cat "$Ee/obs/t8-agentkey-failed")"; chk "  ...no orphaned child" dead "$(alive "$SIM/child-pid-agentkey")"
+newsim; o=$(L2 dry-run 'mkdir -p "$E/obs"; echo "2026-01-01T00:00:00.000Z O sandbox get rc=124 client-timeout=60s" >"$E/obs/cli-timeouts.txt"; d2_spend_check() { :; }; stop_rules; echo CONTINUES' 2>&1); has "stop_rules: any recorded client timeout STOPs the run" "operator CLI call timed out (client timeout, fail closed)" "$o"; hasnt "  ...and never continues" CONTINUES "$o"
 
 echo "== 11. review fixes (Sonnet implementation review)"
 s2setup; owner_ready; r=$(runstep scan0); chk "scan0 with the run's provider already present STOPs (OC-3b out of order)" 3 "$r"; has "  ...reason" "already exists before the S0 baseline" "$(cat "$SC/step.out")"
