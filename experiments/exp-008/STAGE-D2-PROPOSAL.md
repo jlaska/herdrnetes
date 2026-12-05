@@ -237,7 +237,7 @@ Nothing here was run live, and none of it changes the text of Amendment 4. Each 
 - *Rule implemented.* `d2_x5_verdict` on the sandbox path accepts only the exact client signature `blocked:PermissionError:13` for both
   destinations (so DNS-only blockage, as in RUN `1204-0645`, a timeout or any other class is never evidence). The errno is necessary, not
   sufficient: `d2_policy_verdict` additionally requires, for each destination, exactly one python3 `DENIED ... transparent_tcp_policy_denied`
-  record inside the probe's node-clock bracket (+/-2 s), and treats any other python3 record for those destinations
+  record inside the probe's node-clock bracket (t0 - 2 s .. t1 + 2 s, with t0/t1 strictly validated by `d2_clock_verdict` and `d2_window_verdict`), and treats any other python3 record for those destinations
   (another reason, ALLOWED, a duplicate, another port) as contradictory. A missing record, a failed or timed-out `logs` call, or an
   unparseable stream is **unverified and STOPs**.
 - *S (verified against the pinned source).* The supervisor pushes its OCSF events to the gateway: `crates/openshell-supervisor-process/src/log_push.rs`
@@ -252,7 +252,7 @@ Nothing here was run live, and none of it changes the text of Amendment 4. Each 
 - *Residual false-pass direction (documented, not closed).* The shorthand pid is always `(0)` and carries no command line. A record is bound to the probe only
   by binary, host, port, reason and a narrow window. The window is now the **node-clock bracket** around the mediated exec (`WXS[clock]` read
   immediately before and after, tolerance 2 s for the 1 s counter truncation, the ms record timestamp and exec latency), not an operator-clock
-  +/-60 s. A foreign python3 connect to the same host:port inside those few seconds, together with a dropped probe record, would still pass.
+  +/-60 s (an earlier design; not implemented). The two clock reads are strictly validated before use (R1 correction: one 13-digit line, plausible range, not reversed, bracket not longer than the operator-observed elapsed time + 1 s). A foreign python3 connect to the same host:port inside those few seconds, together with a dropped probe record, would still pass.
   **Proposal for owner review, not implemented (it would change the approved probe):** a per-probe discriminator such as a unique destination port or
   marker host, so the record can be matched to this probe exactly.
 

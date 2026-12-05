@@ -17,6 +17,13 @@ The only owner-reported facts are provider and profile deletion (report §5.2) a
 | 6 | D-T8 (vii) counts audit | Confirms every mutating operation belongs to the operator principal; second principal mapped to the Herdr service account is inference | Owner compares the §5.3 counts (55 lines, 53 attributed, 2 excluded `sandbox_jwt`) against the gateway log and maps principals privately | "counts match" or the differing counts; mapping confirmed yes/no. No principal identifiers | OPEN (agent tally only) |
 | 7 | Optional: log out the isolated operator CLI (`$HX/home`) | Removes the cached session token from the isolated home | `openshell` status in that home shows logged out (or the cache directory removed) | "logged out" with date | OPEN (optional) |
 
+## Final restoration accounting
+
+- For **future runs**, the final accounting is produced by re-running the `cleanup` step after the owner confirms provider and profile deletion, within that run's
+  authorization. Once nothing is left it is read-only apart from local records: it captures `inv/final-<k>/` and writes `obs/restoration-final-<k>.txt`. The original
+  `obs/restoration.txt` and `inv/post` are sealed and never rewritten, so the original verdict is not reclassified.
+- For **RUN 1204-0645** the equivalent was the manual §5.2 resource-absence verification. It is **not** re-run and does not change `restoration=NOT-CLEAN`.
+
 ## What this checklist does not cover
 
 - **Offline remediation of the D-T8 (v) harness defect** is #68 (Amendment 4) with further R1 hardening in #76 (implemented offline in #68, fa5a90e and later; independently reviewed; not live-verified). It is

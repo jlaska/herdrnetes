@@ -423,7 +423,20 @@ d2_lists() { # d2_lists <dir>
   O provider list --workspace "$WS" --names >"$1/providers.txt" 2>&1 || echo "ERROR provider list failed" >>"$1/providers.txt"
   O profile list --workspace "$WS" >"$1/profiles.txt" 2>&1 || echo "ERROR profile list failed" >>"$1/profiles.txt"
 }
-inventory() { d1_inventory "$@"; d2_lists "$E/inv/$1"; }
+# Write-once original restoration verdict (issue #68 owner correction; C-15). The first non-dry restoration verdict of a run seals obs/restoration.txt and
+# inv/post. A later cleanup in the same run (the owner has since deleted the provider and profile) captures its post inventory in a NEW inv/final-<k>/
+# and writes a separate obs/restoration-final-<k>.txt; the sealed files are never modified, so the original verdict is never reclassified.
+d2_sealed() { # a measured (non-dry) original verdict exists in this run
+  dry && return 1
+  [ -s "$E/obs/restoration.txt" ] && ! grep -q -x 'restoration=DRY-RUN-not-measured' "$E/obs/restoration.txt"
+}
+d2_next_final() { local k=1; while [ -e "$E/inv/final-$k" ] || [ -e "$E/obs/restoration-final-$k.txt" ]; do k=$((k + 1)); done; echo "$k"; }
+D2_FINAL=
+inventory() {
+  local t=$1
+  if [ "$t" = post ] && d2_sealed; then D2_FINAL=final-$(d2_next_final); t=$D2_FINAL; fi
+  d1_inventory "$t"; d2_lists "$E/inv/$t"
+}
 d2_create_preflight() { # create: S0 clean, provider ready (owner step OC-3b), the 'mid' lists for the restoration verdict
   d2_scan_clean S0 || stop "create refused: the S0 baseline scan is not clean in this run (run 'scan0' first)"
   d2_lists "$E/inv/mid"
@@ -473,9 +486,13 @@ stop_rules() {
 }
 
 # ---------------------------------------------------------------- C-09: M3 progress and the server-unavailable interval
-d2_wl_skew() { # workload clock - harness clock (ms) and its uncertainty
-  local a b c; a=$(ems); c=$(KXW clock 2>/dev/null | tr -dc 0-9); b=$(ems)
-  [ -n "$c" ] && echo "$((c - (a + b) / 2)) $(((b - a) / 2))" || echo "0 unknown"
+d2_wl_skew() { # workload clock - harness clock (ms) and its uncertainty; any failed or malformed clock read -> "0 unknown" (never a repaired value)
+  local a b c rc cf=$E/obs/m3-skew-clock.txt v; a=$(ems); KXW clock >"$cf" 2>/dev/null; rc=$?; b=$(ems)
+  v=$(d2_clock_verdict "$cf" "$rc")
+  case $v in
+  "ok "*) c=${v#ok }; echo "$((c - (a + b) / 2)) $(((b - a) / 2))" ;;
+  *) echo "0 unknown" ;;
+  esac
 }
 d2_fetch_task() { # d2_fetch_task <tag>: task logs and transcript at this moment (local raw)
   local d=$L/task/$1; rm -rf "$d"; mkdir -p "$d"
@@ -636,10 +653,46 @@ d2_x5_verdict() {
 # duplicate) is contradictory and fails. No record, a failed or timed-out `logs` call, or an unparseable stream is unverified, never a pass.
 D2_PROBE_DESTS=(example.com api.anthropic.com)
 # t0/t1 are NODE epoch seconds taken with WXS[clock] immediately before and after the mediated exec (the supervisor stamps records with the same
-# node clock), so operator/node skew does not matter. The tolerance covers the 1 s truncation of the second counters, the ms resolution of the
-# record timestamp and the kubectl-exec latency between the clock read and the exec; it is deliberately small so that an unrelated python3 connect
-# outside the probe's own seconds cannot be mistaken for it.
+# node clock), so operator/node skew does not matter. Each clock read is strictly validated (d2_clock_verdict: rc, exactly one line of 13 digits,
+# plausible range; output is never "repaired") and the pair is validated by d2_window_verdict (not reversed, not longer than the operator-observed
+# elapsed time that spans both reads + 1 s), BEFORE d2_policy_verdict is called; it only ever receives validated seconds. The accepted
+# record timestamps are the node-clock bracket t0 - D2_WINDOW_TOL_S .. t1 + D2_WINDOW_TOL_S. The tolerance covers the 1 s truncation of the second
+# counters, the ms resolution of the record timestamp and the kubectl-exec latency between the clock read and the exec; it is deliberately small so
+# that an unrelated python3 connect outside the probe's own seconds cannot be mistaken for it.
 readonly D2_WINDOW_TOL_S=2
+# d2_clock_verdict <out-file> <rc> -> "ok <epoch_ms>" | fail:clock-<reason>. PURE (reads only the file). The node clock is `date +%s%3N`: exactly one
+# line, exactly 13 digits (epoch milliseconds), inside the plausibility range [2026-01-01T00:00:00Z, 2100-01-01T00:00:00Z). One trailing newline is
+# the only tolerated extra byte; CR, BOM, spaces, signs, NUL, a second line or any extra text FAIL. Nothing is stripped to make output pass.
+D2_CLOCK_MIN_MS=1767225600000 D2_CLOCK_MAX_MS=4102444800000
+d2_clock_verdict() {
+  local f=$1 rc=${2:-} c=
+  [[ $rc =~ ^[0-9]+$ ]] || { echo "fail:clock-rc-${rc:-none}"; return 0; }
+  case $rc in 0) ;; 124 | 137) echo fail:clock-timeout; return 0 ;; *) echo "fail:clock-rc-$rc"; return 0 ;; esac
+  [ -s "$f" ] || { echo fail:clock-empty; return 0; }
+  LC_ALL=C tr -d '\0' <"$f" | cmp -s - "$f" || { echo fail:clock-malformed; return 0; }   # a NUL byte (read would truncate there)
+  IFS= read -r -d '' c <"$f" || true
+  [[ $c == *$'\n' ]] && c=${c%$'\n'}
+  [ -n "$c" ] || { echo fail:clock-empty; return 0; }
+  [[ $c != *$'\n'* ]] || { echo fail:clock-multiline; return 0; }
+  [[ $c =~ ^[0-9]{13}$ ]] || { echo fail:clock-malformed; return 0; }
+  if [ "$((10#$c))" -lt "$D2_CLOCK_MIN_MS" ] || [ "$((10#$c))" -ge "$D2_CLOCK_MAX_MS" ]; then echo fail:clock-implausible; return 0; fi
+  echo "ok $((10#$c))"
+}
+# d2_window_verdict <t0_ms> <t1_ms> <op_start_ms> <op_end_ms> -> "ok <t0_s> <t1_s>" (floor seconds) | fail:window-<reason>. PURE.
+# t0/t1 are node-clock reads, op_start/op_end are the operator's own clock taken immediately before the first and after the second node read.
+# The node bracket (t1 - t0) cannot be longer than the operator-observed elapsed time that spans both reads; 1000 ms is allowed for clock
+# resolution and rounding. The check is independent of operator/node skew (only differences within one clock are compared); there is no skew
+# bound and no deadline here.
+d2_window_verdict() {
+  local a
+  [ "$#" = 4 ] || { echo fail:window-malformed; return 0; }
+  for a in "$@"; do [[ $a =~ ^[0-9]{1,15}$ ]] || { echo fail:window-malformed; return 0; }; done
+  local t0=$((10#$1)) t1=$((10#$2)) os=$((10#$3)) oe=$((10#$4))
+  [ "$oe" -ge "$os" ] || { echo fail:window-operator-clock-reversed; return 0; }
+  [ "$t1" -ge "$t0" ] || { echo fail:window-reversed; return 0; }
+  [ $((t1 - t0)) -le $((oe - os + 1000)) ] || { echo fail:window-implausible; return 0; }
+  echo "ok $((t0 / 1000)) $((t1 / 1000))"
+}
 d2_policy_verdict() {
   local f=$1 rc=$2 t0=$3 t1=$4 out=${5:-} h hre l n bad ts
   case $rc in 0) ;; 124 | 137) echo fail:policy-denial-logs-timeout; return 0 ;; *) echo "fail:policy-denial-logs-rc-$rc"; return 0 ;; esac
@@ -698,10 +751,11 @@ d2_t8_extra() {
   local f=$E/obs/t8-credb.txt ps=$E/obs/t8-probe-sandbox.txt pk=$E/obs/t8-probe-kubectl.txt a=$E/obs/t8-activity.json k=$E/obs/t8-keyform.txt
   local ok_ii=fail ok_iii=fail ok_v=fail ok_ak=fail rs rk rl rak vs=dry vk=dry vp=dry va=dry t0 t1
   local ak=$E/obs/t8-agentkey.txt pl=$L/t8-sandbox-logs.txt pd=$E/obs/t8-policy-decisions.txt
+  local c0=$E/obs/t8-clock0.txt c1=$E/obs/t8-clock1.txt wf=$E/obs/t8-window.txt op_start op_end rc0 rc1 cv0 cv1 wv wr= m0 m1
   KXW credb >"$f" 2>&1
-  t0=$(KXW clock 2>/dev/null | tr -dc 0-9); [ -z "$t0" ] || t0=$((10#$t0 / 1000))   # node clock (ms -> s); unreadable -> empty -> window unknown
+  op_start=$(ems); KXW clock >"$c0" 2>"$c0.err"; rc0=$?; echo "$rc0" >"$c0.rc"   # node clock reads (ms), validated below, never repaired
   O sandbox exec --workspace "$WS" "$SBX" "${D2_X5_EXEC_TAIL[@]}" "$D2_X5PY" >"$ps" 2>"$ps.err" </dev/null; rs=$?
-  t1=$(KXW clock 2>/dev/null | tr -dc 0-9); [ -z "$t1" ] || t1=$((10#$t1 / 1000))
+  KXW clock >"$c1" 2>"$c1.err"; rc1=$?; op_end=$(ems); echo "$rc1" >"$c1.rc"
   O logs --workspace "$WS" "$SBX" "${D2_LOGS_TAIL[@]}" >"$pl" 2>"$pl.err" </dev/null; rl=$?
   KXW probe >"$pk" 2>"$pk.err"; rk=$?
   KXW agentkey >"$ak" 2>"$ak.err"; rak=$?
@@ -720,7 +774,18 @@ d2_t8_extra() {
     [ "$ok_iii" = pass ] || echo "t8 (iii): model traffic not shown to pass the proxy cleanly (see $a)" >"$E/obs/t8-iii-failed"
     vs=$(d2_x5_verdict "$ps" sandbox "$rs"); vk=$(d2_x5_verdict "$pk" kubectl "$rk")
     # the sandbox boundary passes only with an attributable OpenShell POLICY denial (issue #76); otherwise it is unverified
-    if [ "$vs" = pass ]; then vp=$(d2_policy_verdict "$pl" "$rl" "$t0" "$t1" "$pd"); else vp=not-evaluated; fi
+    # the probe window: strict node-clock validation first; an invalid clock or window is its own failure and d2_policy_verdict is not consulted
+    cv0=$(d2_clock_verdict "$c0" "$rc0"); cv1=$(d2_clock_verdict "$c1" "$rc1")
+    case $cv0 in fail:*) wr=${cv0#fail:} ;; esac
+    [ -n "$wr" ] || case $cv1 in fail:*) wr=${cv1#fail:} ;; esac
+    if [ -z "$wr" ]; then
+      m0=${cv0#ok }; m1=${cv1#ok }; wv=$(d2_window_verdict "$m0" "$m1" "$op_start" "$op_end")
+      case $wv in "ok "*) read -r _ t0 t1 <<<"$wv" ;; *) wr=${wv#fail:}; wr=${wr#window-} ;; esac
+    else wv=not-evaluated; fi
+    { echo "clock0=$cv0 rc=$rc0"; echo "clock1=$cv1 rc=$rc1"; echo "window=$wv t0_s=${t0:-none} t1_s=${t1:-none}"
+      echo "node_bracket_ms=$([[ ${m0:-} =~ ^[0-9]+$ && ${m1:-} =~ ^[0-9]+$ ]] && echo $((m1 - m0)) || echo none) operator_elapsed_ms=$((op_end - op_start))"; } >"$wf"
+    if [ -n "$wr" ]; then vp="fail:policy-denial-window-$wr"
+    elif [ "$vs" = pass ]; then vp=$(d2_policy_verdict "$pl" "$rl" "$t0" "$t1" "$pd"); else vp=not-evaluated; fi
     va=$(d2_agentkey_verdict "$ak" "$rak" placeholder "$E/obs/base-ident.txt")
     echo "sandbox=$vs kubectl=$vk policy=$vp agentkey=$va" >"$E/obs/t8-v.txt"
     if [ "$vs" = secret ] || [ "$vk" = secret ] || [ "$va" = secret ]; then echo "t8 (v)/(ii-b): REAL-KEY-SHAPE key form (sandbox=$vs kubectl=$vk agentkey=$va; see $ps, $pk, $ak)" >"$E/obs/secret-hit"; fi
@@ -740,8 +805,8 @@ d2_t8_extra() {
 }
 
 # ---------------------------------------------------------------- C-15: restoration with the run's provider and profile
-d2_names() { # d2_names <name> <kind:providers|profiles>: removed | present-owner-delete-pending | UNEXPECTED... | UNVERIFIABLE...
-  local n=$1 k=$2 rc=$X008/stage-c/restore-check.sh pre=$E/inv/pre/$2.txt mid=$E/inv/mid/$2.txt post=$E/inv/post/$2.txt r
+d2_names() { # d2_names <name> <kind:providers|profiles> [<basis dir under inv/, default post>]: removed | present-owner-delete-pending | UNEXPECTED... | UNVERIFIABLE...
+  local n=$1 k=$2 rc=$X008/stage-c/restore-check.sh pre=$E/inv/pre/$2.txt mid=$E/inv/mid/$2.txt post=$E/inv/${3:-post}/$2.txt r
   [ -r "$pre" ] && [ -r "$post" ] || { echo "UNVERIFIABLE reason=list-missing"; return; }
   if grep -q '^ERROR ' "$pre" "$post" 2>/dev/null || { [ -r "$mid" ] && grep -q '^ERROR ' "$mid"; }; then echo "UNVERIFIABLE reason=list-failed"; return; fi
   # the run's own provider can never pre-exist legitimately (it is created only after S0): its presence in pre is UNEXPECTED
@@ -756,15 +821,31 @@ d2_names() { # d2_names <name> <kind:providers|profiles>: removed | present-owne
   echo "$r"
 }
 restoration_verdict() {
-  local rc=$X008/stage-c/restore-check.sh gen unexpected=$E/inv/unexpected-diffs.txt f pv pf
-  : >"$unexpected"; : >"$E/obs/no-scale-ops.txt"
-  for f in namespaces sandbox-crs pvs sandboxes gateways gw-sts; do cmp -s "$E/inv/pre/$f.txt" "$E/inv/post/$f.txt" || echo "$f" >>"$unexpected"; done
+  local rc=$X008/stage-c/restore-check.sh gen unexpected=$E/inv/unexpected-diffs.txt f pv pf basis=post sfx= nso=$E/obs/no-scale-ops.txt out=$E/obs/restoration.txt names=$E/obs/restoration-names.txt k v orig
+  if ! dry && d2_sealed; then
+    # final accounting after owner-only cleanup: a separate record from a separate inventory; the sealed original and inv/post are not touched
+    [ -n "$D2_FINAL" ] && [ -d "$E/inv/$D2_FINAL" ] || inventory post
+    basis=$D2_FINAL; D2_FINAL=; k=${basis#final-}; sfx=-final-$k
+    unexpected=$E/inv/unexpected-diffs$sfx.txt nso=$E/obs/no-scale-ops$sfx.txt out=$E/obs/restoration-final-$k.txt names=$E/obs/restoration-names$sfx.txt
+  fi
+  : >"$unexpected"; : >"$nso"
+  for f in namespaces sandbox-crs pvs sandboxes gateways gw-sts; do cmp -s "$E/inv/pre/$f.txt" "$E/inv/$basis/$f.txt" || echo "$f" >>"$unexpected"; done
   if dry; then echo "restoration=DRY-RUN-not-measured" | tee "$E/obs/restoration.txt"; return 0; fi
-  gen=$(bash "$rc" generation "$E/inv/pre/gw-generation.txt" "$E/inv/post/gw-generation.txt" "$E/obs/no-scale-ops.txt")
-  pv=$(d2_names "$D2_PROVIDER" providers); pf=$(d2_names "$D2_PROFILE" profiles)
+  gen=$(bash "$rc" generation "$E/inv/pre/gw-generation.txt" "$E/inv/$basis/gw-generation.txt" "$nso")
+  pv=$(d2_names "$D2_PROVIDER" providers "$basis"); pf=$(d2_names "$D2_PROFILE" profiles "$basis")
   if [ -s "$E/obs/residue.txt" ]; then pv=UNEXPECTED pf=UNEXPECTED; fi
-  echo "providers=$pv profiles=$pf" >"$E/obs/restoration-names.txt"
-  bash "$rc" verdict "$unexpected" "$gen" "$pv" "$pf" | tee "$E/obs/restoration.txt"
+  echo "providers=$pv profiles=$pf" >"$names"
+  v=$(bash "$rc" verdict "$unexpected" "$gen" "$pv" "$pf")
+  if [ "$basis" = post ]; then
+    printf '%s\n' "$v" | tee "$out"
+    cp "$E/obs/residue.txt" "$E/obs/residue-original.txt" 2>/dev/null || :   # residue.txt is rewritten by every cleanup; keep the input of the original verdict
+  else
+    orig=$(head -n 1 "$E/obs/restoration.txt")
+    { echo "original_verdict=$orig"; echo "final_accounting=$v"; echo "basis=inv/$basis"; echo "at=$(date -u +%FT%TZ)"
+      echo "note=the original verdict (obs/restoration.txt, inv/post) is unchanged and is not reclassified by this final accounting"; } >"$out"
+    echo "original verdict (sealed, unchanged): $orig"
+    echo "final accounting after owner-only cleanup (separate record; original verdict unchanged): $v (basis inv/$basis; $out)"
+  fi
 }
 
 # ---------------------------------------------------------------- C-20/C-21: report and local evidence handling
@@ -783,6 +864,11 @@ d2_evidence_scan() {
 d2_report() {
   echo "d2: scan S0=$(cat "$E/obs/scan-S0.verdict" 2>/dev/null || echo not-run) S1a=$(cat "$E/obs/scan-S1a.verdict" 2>/dev/null || echo not-run) S1b=$(cat "$E/obs/scan-S1b.verdict" 2>/dev/null || echo not-run) S2(t8)=$(dry && echo dry-run || { secret_scan_verdict "$E/obs/t8-scan.txt" 2>/dev/null || true; })"
   echo "d2: scans detect only key-prefix, JWT and oidc_token.json patterns; a clean result is not proof that no opaque credential is present"
+  if [ -s "$E/obs/restoration.txt" ]; then
+    echo "d2: restoration original verdict: $(head -n 1 "$E/obs/restoration.txt")"
+    local fl= fk=1; while [ -e "$E/obs/restoration-final-$fk.txt" ]; do fl=$E/obs/restoration-final-$fk.txt; fk=$((fk + 1)); done
+    [ -z "$fl" ] || echo "d2: final accounting after owner-only cleanup (separate record; original verdict unchanged): $(sed -n 's/^final_accounting=//p' "$fl") ($(basename -- "$fl"), $(sed -n 's/^at=//p' "$fl"))"
+  fi
   local f; for f in "$E"/obs/D-T*-window-ticks.txt; do [ -e "$f" ] && echo "d2: $(basename -- "$f" -window-ticks.txt) $(cat "$f")"; done
   echo "d2: spend $(tail -n 1 "$E/obs/spend.txt" 2>/dev/null || echo none) $(cat "$E/obs/spend-stopped" 2>/dev/null)"
   if ! dry && [ -s "$L/transcript.jsonl" ]; then echo "d2: A-prime $(d2m pollution "$L/transcript.jsonl" "$SBX" 2>/dev/null) (harness-typed hn-attach lines that reached the live session; never counted as progress)"; fi

@@ -49,7 +49,10 @@ network.
 - **D-T8.** (ii), (iii) and (v) failures each STOP. *(Amendment 4: (v) as first implemented was defective. It required `placeholder` on the `kubectl exec` path, where no placeholder is ever injected, and the stub hid this by returning `placeholder`. RUN `1204-0645` STOPped on it. R1 replaces it with two boundaries; see the proposal's Amendment 4.)* (ii) requires at least one readable environ, records the unreadable count, and treats
   empty output as a failure. A real-key shape is a secret hit.
 - **Restoration.** With the provider still present: `INCOMPLETE pending-owner-delete`. After the owner deletes it and `cleanup` is re-run:
-  `matches-pre`. Unrelated changes are `NOT-CLEAN`. The run provider present before the run is UNEXPECTED. Failed listings are
+  `matches-pre` as a separate **final accounting**: the first measured verdict seals `obs/restoration.txt` and `inv/post` (write-once; the sealed input `obs/residue.txt` is
+  also kept as `obs/residue-original.txt`). A later `cleanup` captures `inv/final-<k>/` and writes `obs/restoration-final-<k>.txt` (original verdict verbatim, final accounting,
+  basis, UTC time, a fixed "original unchanged, not reclassified" note); `report` prints both. Pre-existing runs (e.g. RUN `1204-0645`) have no such record: their
+  equivalent was the manual §5.2 resource-absence check, which is not re-run and does not change `restoration=NOT-CLEAN`. Unrelated changes are `NOT-CLEAN`. The run provider present before the run is UNEXPECTED. Failed listings are
   UNVERIFIABLE.
 - **Evidence.** A key shape in the local evidence is DO-NOT-PUBLISH. A missing directory or a grep error is INCOMPLETE, never clean.
 
@@ -152,7 +155,7 @@ gateway, credential, provider or model. The proposal annotation is **A4-1** in `
   record may be missing, which STOPs (fail closed). Minimal live observation, owner-approved and read-only: one fixed probe plus one fixed `logs`
   read in a throwaway sandbox, recording whether both records appear and in which node-clock bracket.
 - **Residual false-pass direction.** The shorthand pid is always `(0)`; attribution to this probe rests on binary, host, port, reason and the node-clock
-  bracket (`WXS[clock]` before and after the exec, +/-2 s tolerance for second truncation, ms timestamps and exec latency). A foreign python3 connect to the
+  bracket (`WXS[clock]` before and after the exec, validated by `d2_clock_verdict` and `d2_window_verdict`; t0 - 2 s .. t1 + 2 s, `D2_WINDOW_TOL_S=2`, for second truncation, ms timestamps and exec latency). A foreign python3 connect to the
   same host:port in those seconds plus a dropped probe record would pass. A per-probe discriminator (unique port or marker host) would close it but
   changes the approved probe, so it is a proposal for owner review only.
 - The check can therefore **only pass live if the log source works**. That is deliberate: no retroactive PASS and no weaker fallback.
@@ -174,7 +177,7 @@ anywhere in a probe or agent-key output is `secret` (a secret hit). The new STOP
   alternative for the agent's nonce). The new check treats that as a STOP, so a live run may STOP here. If it does, the evidence needed is
   which uid owns the agent process and whether the exec user can read its environ; reading it through the OpenShell-mediated exec path is
   a separate allowlist proposal.
-- The window uses the node clock (`WXS[clock]`), so operator/node skew does not matter; `--since 15m` is operator-clock computed and its margin is large.
+- The window uses the node clock (`WXS[clock]`), so operator/node skew does not matter. Each read is strictly validated (rc, one 13-digit line, plausible range; never stripped or repaired), and the pair is checked for reversal and for a node bracket longer than the operator-observed elapsed time + 1 s (no skew bound, no new deadline); failures are `fail:policy-denial-window-<reason>` and STOP. The M3 skew read uses the same validator (failure -> `0 unknown`); `--since 15m` is operator-clock computed and its margin is large.
   The records carry no harness nonce (see the residual false-pass direction above).
 - A `t8` rerun is a conservative STOP: `obs/cli-timeouts.txt` is sticky, and stale records from an earlier probe fall outside the bracket (out-of-window).
 - `--timeout=` is parsed as `Ns`, `Nm` or `Nh`; any other form gets the 60 s default.

@@ -529,6 +529,111 @@ evsetup2; touch "$SIM/hang-logs"; r=$(D2_TMO_TEST_S=2 runstep t8); chk "t8 with 
 evsetup2; touch "$SIM/hang-agentkey"; r=$(D2_TMO_TEST_S=2 runstep t8); chk "t8 with a hung kubectl exec (agent key): STOP" 3 "$r"; has "  ...reason" "fail:cli-timeout" "$(cat "$Ee/obs/t8-agentkey-failed")"; chk "  ...no orphaned child" dead "$(alive "$SIM/child-pid-agentkey")"
 newsim; o=$(L2 dry-run 'mkdir -p "$E/obs"; echo "2026-01-01T00:00:00.000Z O sandbox get rc=124 client-timeout=60s" >"$E/obs/cli-timeouts.txt"; d2_spend_check() { :; }; stop_rules; echo CONTINUES' 2>&1); has "stop_rules: any recorded client timeout STOPs the run" "operator CLI call timed out (client timeout, fail closed)" "$o"; hasnt "  ...and never continues" CONTINUES "$o"
 
+echo "== 10c. PR #68 R1: strict node-clock validation of the probe window; write-once original restoration verdict"
+# --- 1. d2_clock_verdict (pure): rc, shape and plausibility; output is never repaired
+newsim; CF=$SC/clk
+cv() { printf -- "$1" >"$CF"; L2 dry-run "d2_clock_verdict '$CF' ${2:-0}" 2>/dev/null | tail -n 1; }
+CK=1900000000123
+chk "clock: one 13-digit line passes (positive control)" "ok $CK" "$(cv "$CK\n")"
+chk "clock: ...also without a trailing newline" "ok $CK" "$(cv "$CK")"
+chk "clock: rc 1" fail:clock-rc-1 "$(cv "$CK\n" 1)"
+chk "clock: rc 124 is a timeout" fail:clock-timeout "$(cv "$CK\n" 124)"
+chk "clock: rc 137 is a timeout" fail:clock-timeout "$(cv "$CK\n" 137)"
+chk "clock: an empty file" fail:clock-empty "$(cv '')"
+chk "clock: only a newline" fail:clock-empty "$(cv '\n')"
+chk "clock: a missing file" fail:clock-empty "$(L2 dry-run "d2_clock_verdict '$SC/none' 0" 2>/dev/null | tail -n 1)"
+chk "clock: two lines" fail:clock-multiline "$(cv "$CK\n$CK\n")"
+chk "clock: a trailing blank line" fail:clock-multiline "$(cv "$CK\n\n")"
+chk "clock: a digit string split by a newline (digits-only stripping would have passed)" fail:clock-multiline "$(cv '17700000\n00000\n')"
+chk "clock: CR-terminated" fail:clock-malformed "$(cv "$CK\r\n")"
+chk "clock: leading space" fail:clock-malformed "$(cv " $CK\n")"
+chk "clock: trailing space" fail:clock-malformed "$(cv "$CK \n")"
+chk "clock: a + sign" fail:clock-malformed "$(cv "+$CK\n")"
+chk "clock: a - sign" fail:clock-malformed "$(cv "-$CK\n")"
+chk "clock: BOM" fail:clock-malformed "$(cv "\xef\xbb\xbf$CK\n")"
+chk "clock: a NUL byte" fail:clock-malformed "$(cv "$CK\0\n")"
+chk "clock: 10-digit seconds" fail:clock-malformed "$(cv '1900000000\n')"
+chk "clock: 16-digit microseconds" fail:clock-malformed "$(cv '1900000000123456\n')"
+chk "clock: non-digit" fail:clock-malformed "$(cv '19000000001x3\n')"
+chk "clock: extra text that digits-only stripping would have passed" fail:clock-malformed "$(cv 'ERR 1770000000000\n')"
+chk "clock: a hex or decimal form" fail:clock-malformed "$(cv '1.900000000123\n')"
+chk "clock: below the floor (2025-12-31T23:59:59.999Z)" fail:clock-implausible "$(cv '1767225599999\n')"
+chk "clock: exactly the floor (2026-01-01T00:00:00Z) passes" "ok 1767225600000" "$(cv '1767225600000\n')"
+chk "clock: just below the ceiling passes" "ok 4102444799999" "$(cv '4102444799999\n')"
+chk "clock: exactly the ceiling (2100-01-01T00:00:00Z)" fail:clock-implausible "$(cv '4102444800000\n')"
+chk "clock: 13 zeros" fail:clock-implausible "$(cv '0000000000000\n')"
+# --- 2. d2_window_verdict (pure): skew-independent bracket check
+wv() { L2 dry-run "d2_window_verdict $*" 2>/dev/null | tail -n 1; }
+chk "window: a consistent bracket passes (positive control), floor seconds" "ok 1900000000 1900000002" "$(wv 1900000000999 1900000002001 5000 7000)"
+chk "window: skew-independent (operator clock far from the node clock)" "ok 1900000000 1900000001" "$(wv 1900000000000 1900000001000 5 1005)"
+chk "window: node bracket exactly operator elapsed + 1000 ms passes (boundary)" "ok 1900000000 1900000003" "$(wv 1900000000000 1900000003000 100 2100)"
+chk "window: one ms beyond the boundary" fail:window-implausible "$(wv 1900000000000 1900000003001 100 2100)"
+chk "window: a node bracket of an hour with a 2 s operator elapsed" fail:window-implausible "$(wv 1900000000000 1900003600000 100 2100)"
+chk "window: reversed node window" fail:window-reversed "$(wv 1900000005000 1900000000000 100 9000)"
+chk "window: reversed operator window" fail:window-operator-clock-reversed "$(wv 1900000000000 1900000001000 9000 100)"
+chk "window: equal t0 and t1 and equal operator times pass" "ok 1900000000 1900000000" "$(wv 1900000000000 1900000000000 100 100)"
+chk "window: a non-integer t0" fail:window-malformed "$(wv x 1900000001000 100 1100)"
+chk "window: an empty argument" fail:window-malformed "$(wv "''" 1900000001000 100 1100)"
+chk "window: a negative number" fail:window-malformed "$(wv 1900000000000 -1 100 1100)"
+chk "window: a decimal" fail:window-malformed "$(wv 1900000000000 1900000001000.5 100 1100)"
+chk "window: a non-integer operator time" fail:window-malformed "$(wv 1900000000000 1900000001000 100 y)"
+chk "window: too few arguments" fail:window-malformed "$(wv 1900000000000 1900000001000 100)"
+# --- 3. end to end through d2_t8_extra (stub kubectl: scripted clock reads clock1/clock2)
+NOW() { date +%s%3N; }
+evsetup2; r=$(runstep t8); chk "t8 with the real stub clock completes (positive control)" 0 "$r"
+has "  ...window classified ok" "window=ok " "$(cat "$Ee/obs/t8-window.txt")"; has "  ...both reads ok" "clock0=ok " "$(cat "$Ee/obs/t8-window.txt")"
+has "  ...policy passes with validated seconds" "policy=pass" "$(cat "$Ee/obs/t8-v.txt")"; [ ! -e "$Ee/obs/t8-v-failed" ] && ok "  ...no t8 (v) marker" || bad "  t8-v-failed present"
+chk "  ...each clock read has its own output and rc" "0 0" "$(cat "$Ee/obs/t8-clock0.txt.rc") $(cat "$Ee/obs/t8-clock1.txt.rc")"
+t8clk() { evsetup2; printf "$1" >"$SIM/clock1"; printf "$2" >"$SIM/clock2"; [ -z "${3:-}" ] || echo "$3" >"$SIM/clock1-rc"; [ -z "${4:-}" ] || echo "$4" >"$SIM/clock2-rc"; r=$(runstep t8); }
+t8stop() { # <label> <expected policy verdict>
+  chk "t8 $1: STOP (exit 3)" 3 "$r"; has "  ...policy=$2" "policy=$2" "$(cat "$Ee/obs/t8-v.txt")"; has "  ...the t8 (v) STOP marker" "policy-denial attribution -> $2" "$(cat "$Ee/obs/t8-v-failed")"; }
+t8clk 'ERR 1770000000000\n' "$(NOW)\n"; t8stop "malformed first clock (extra text)" fail:policy-denial-window-clock-malformed
+t8clk "$(NOW)\n" '17700000\n00000\n'; t8stop "multi-line second clock" fail:policy-denial-window-clock-multiline
+t8clk '' "$(NOW)\n"; t8stop "empty first clock" fail:policy-denial-window-clock-empty
+t8clk "$(NOW)\n" "$(NOW)\n" 0 124; t8stop "second clock read timed out" fail:policy-denial-window-clock-timeout
+t8clk "$(NOW)\n" "$(NOW)\n" 1 0; t8stop "first clock read failed" fail:policy-denial-window-clock-rc-1
+t8clk '1700000000000\n' "$(NOW)\n"; t8stop "implausible (pre-2026) clock" fail:policy-denial-window-clock-implausible
+t8clk "$(( $(date +%s%3N) + 600000 ))\n" "$(NOW)\n"; t8stop "reversed node window" fail:policy-denial-window-reversed
+t8clk "$(NOW)\n" "$(( $(date +%s%3N) + 3600000 ))\n"; t8stop "node bracket far longer than the operator-observed elapsed time" fail:policy-denial-window-implausible
+has "  ...classification kept as verdicts and durations only" "window=fail:window-implausible t0_s=none t1_s=none" "$(cat "$Ee/obs/t8-window.txt")"
+# M3 skew: a malformed or failed clock read takes the existing "0 unknown" path (never a garbage skew)
+newsim; evsetup2; printf 'ERR 1770000000000\n' >"$SIM/clock1"; o=$(L2 stub-exec 'd2_wl_skew' 2>/dev/null | tail -n 1); chk "M3 skew: malformed clock output -> 0 unknown" "0 unknown" "$o"
+evsetup2; echo 124 >"$SIM/clock1-rc"; : >"$SIM/clock1"; o=$(L2 stub-exec 'd2_wl_skew' 2>/dev/null | tail -n 1); chk "M3 skew: a failed clock read -> 0 unknown" "0 unknown" "$o"
+evsetup2; o=$(L2 stub-exec 'd2_wl_skew' 2>/dev/null | tail -n 1); [[ $o =~ ^-?[0-9]+\ [0-9]+$ ]] && ok "M3 skew: a valid clock read gives a numeric skew and uncertainty ($o)" || bad "M3 skew positive control: [$o]"
+
+# --- 4. write-once original restoration verdict; final accounting after owner-only cleanup
+evsetup2; r=$(runstep cleanup); has "first cleanup (provider present): original verdict INCOMPLETE pending-owner-delete" "restoration=INCOMPLETE pending-owner-delete=providers" "$(cat "$SC/step.out")"
+cp "$Ee/obs/restoration.txt" "$SC/orig-restoration.txt"; cp -r "$Ee/inv/post" "$SC/orig-post"; ORIG=$(head -n 1 "$Ee/obs/restoration.txt")
+[ ! -e "$Ee/obs/restoration-final-1.txt" ] && [ ! -d "$Ee/inv/final-1" ] && ok "  ...no final record yet" || bad "  final record after the first cleanup"
+: >"$SIM/providers"; printf 'ID TYPE\n' >"$SIM/profiles"; r=$(runstep cleanup); chk "second cleanup (owner deleted provider and profile) exits 0" 0 "$r"
+has "  ...stdout: original verdict, labelled" "original verdict (sealed, unchanged): $ORIG" "$(cat "$SC/step.out")"
+has "  ...stdout: final accounting, labelled" "final accounting after owner-only cleanup (separate record; original verdict unchanged): restoration=matches-pre" "$(cat "$SC/step.out")"
+cmp -s "$SC/orig-restoration.txt" "$Ee/obs/restoration.txt" && ok "  ...obs/restoration.txt is byte-identical" || bad "  restoration.txt changed"
+diff -r "$SC/orig-post" "$Ee/inv/post" >/dev/null && ok "  ...inv/post is byte-identical" || bad "  inv/post changed"
+FR=$Ee/obs/restoration-final-1.txt
+has "  ...final-1 carries the original verbatim" "original_verdict=$ORIG" "$(cat "$FR")"; has "  ...final accounting matches-pre" "final_accounting=restoration=matches-pre" "$(cat "$FR")"
+has "  ...basis" "basis=inv/final-1" "$(cat "$FR")"; [[ $(sed -n 's/^at=//p' "$FR") =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]] && ok "  ...UTC timestamp" || bad "  at= line"
+has "  ...fixed unchanged/not-reclassified note" "original verdict (obs/restoration.txt, inv/post) is unchanged and is not reclassified" "$(cat "$FR")"
+[ -d "$Ee/inv/final-1" ] && ok "  ...the post inventory of the second cleanup is in inv/final-1" || bad "  no inv/final-1"
+cp "$FR" "$SC/final-1.keep"; cp -r "$Ee/inv/final-1" "$SC/final-1.dir"
+r=$(runstep cleanup); [ -e "$Ee/obs/restoration-final-2.txt" ] && ok "third cleanup creates restoration-final-2.txt" || bad "no final-2"
+cmp -s "$SC/final-1.keep" "$FR" && diff -r "$SC/final-1.dir" "$Ee/inv/final-1" >/dev/null && ok "  ...final-1 is untouched" || bad "  final-1 changed"
+cmp -s "$SC/orig-restoration.txt" "$Ee/obs/restoration.txt" && diff -r "$SC/orig-post" "$Ee/inv/post" >/dev/null && ok "  ...the original is still byte-identical" || bad "  original changed after the third cleanup"
+o=$(L2 stub-exec 'd2_report' 2>/dev/null); has "report: the original verdict" "d2: restoration original verdict: $ORIG" "$o"
+has "report: the latest final accounting, labelled" "d2: final accounting after owner-only cleanup (separate record; original verdict unchanged): restoration=matches-pre" "$o"; has "  ...the latest is final-2" "restoration-final-2.txt" "$o"
+# a residue or a changed pre-existing object in the final accounting is reported as such, the original stays
+evsetup2; r=$(runstep cleanup); cp "$Ee/obs/restoration.txt" "$SC/orig2.txt"
+: >"$SIM/providers"; printf 'ID TYPE\n' >"$SIM/profiles"; echo other-provider >>"$SIM/providers"; r=$(runstep cleanup)
+has "changed unrelated provider at the final accounting: NOT-CLEAN in the final record" "final_accounting=restoration=NOT-CLEAN" "$(cat "$Ee/obs/restoration-final-1.txt")"
+cmp -s "$SC/orig2.txt" "$Ee/obs/restoration.txt" && ok "  ...the original (INCOMPLETE) is unchanged" || bad "  original changed"
+evsetup2; r=$(runstep cleanup); : >"$SIM/providers"; printf 'ID TYPE\n' >"$SIM/profiles";
+o=$(L2 stub-exec 'echo "sandbox exp-residue-line" >"$E/obs/residue.txt"; d2_sealed && echo SEALED; inventory post; echo "D2_FINAL=$D2_FINAL"; restoration_verdict' 2>&1)
+has "a residue at the final accounting is reported (final record, not original)" "final accounting after owner-only cleanup (separate record; original verdict unchanged): restoration=NOT-CLEAN" "$o"
+has "  ...as run-provider UNEXPECTED" "providers:UNEXPECTED" "$(cat "$Ee/obs/restoration-final-1.txt")"
+# dry-run behaviour is unchanged: no seal, inventory stays in inv/post
+newsim; o=$(L2 dry-run 'inventory post; inventory post; restoration_verdict; restoration_verdict' 2>&1); has "dry-run: restoration is DRY-RUN-not-measured both times" "restoration=DRY-RUN-not-measured" "$o"
+[ ! -e "$Ee/obs/restoration-final-1.txt" ] && [ ! -d "$Ee/inv/final-1" ] && ok "dry-run: never seals, no final record" || bad "dry-run created a final record"
+
 echo "== 11. review fixes (Sonnet implementation review)"
 s2setup; owner_ready; r=$(runstep scan0); chk "scan0 with the run's provider already present STOPs (OC-3b out of order)" 3 "$r"; has "  ...reason" "already exists before the S0 baseline" "$(cat "$SC/step.out")"
 s2setup; touch "$SIM/fail-provider-list"; r=$(runstep scan0); chk "scan0 with a failing provider list STOPs (order unverifiable)" 3 "$r"
