@@ -29,7 +29,7 @@ n=0
 sbxjson() { printf '{"id":"sid-%s","name":"%s","workspace":"exp008d","labels":{"exp008.run":"%s","exp008.stage":"e1","exp009.role":"%s"},"phase":"Ready","exit_code":null,"main_process_started_at_ms":%s}\n' "$1" "$2" "$RUNID" "$3" "$4"; }
 newsim() {
   n=$((n + 1)); SIM=$(mktemp -d "$SC/sim.XXXXXX"); HXD=$(mktemp -d "$SC/hx.XXXXXX"); mkdir -p "$SIM/a" "$SIM/b" "$SIM/h" "$HXD/d1-gateway"; cp "$GWFX/in/metadata.json" "$GWFX/in/ca.crt" "$GWFX/in/server.crt" "$HXD/d1-gateway/"
-  echo uid-ks >"$SIM/h/ks-uid"; echo "https://openshell.gateway-ns.svc.cluster.local:8080" >"$SIM/h/endpoint"; printf "$SCAN_CLEAN" >"$SIM/h/scan"
+  echo uid-ks >"$SIM/h/ks-uid"; echo namespace/kube-system >"$SIM/h/ns-list"; echo "https://openshell.gateway-ns.svc.cluster.local:8080" >"$SIM/h/endpoint"; printf "$SCAN_CLEAN" >"$SIM/h/scan"
   printf "$READY" >"$SIM/h/pane-pwa"; printf "$READY" >"$SIM/h/pane-pwb"; echo 4 >"$SIM/h/rollout-sleep"
   echo absent >"$SIM/a/phase"; echo absent >"$SIM/b/phase"
   sbxjson a "$SA" agent 1000 >"$SIM/a/sbx-json"; sbxjson b "$SB" counter 2000 >"$SIM/b/sbx-json"
@@ -399,7 +399,7 @@ O1=$(cat "$Ee/obs/restoration.txt"); P1=$(cat "$Ee/inv/post/sandboxes.txt")
 r=$(runstep report); RO=$(cat "$SC/step.out")
 has "verdicts: continuity PASS (both sandboxes, every event)" "e1_verdict_continuity=PASS" "$RO"; has "verdicts: security PASS" "e1_verdict_security=PASS" "$RO"
 has "verdicts: restoration PENDING-OWNER before the owner's provider/profile cleanup" "e1_verdict_restoration=PENDING-OWNER" "$RO"
-has "verdicts: overall is never an unqualified PASS while M6 and owner items are outstanding" "e1_verdict_overall=PASS-PENDING-OWNER (outstanding: final-accounting owner-cleanup-confirmation credential-confirmation spend-confirmation)" "$RO"
+has "verdicts: overall is never an unqualified PASS while M6 and owner items are outstanding" "e1_verdict_overall=PASS-PENDING-OWNER (outstanding: final-accounting owner-cleanup-confirmation credential-confirmation gateway-audit-counts spend-confirmation)" "$RO"
 hasnt "  ...and no line claims an unqualified PASS" "e1_verdict_overall=PASS (" "$RO"
 nd=$(grep -c 'sandbox delete' "$SIM/openshell-calls-all"); nk=$(grep -c ' delete ' "$SIM/kubectl-calls")
 : >"$SIM/a/providers"; printf 'ID TYPE\n' >"$SIM/a/profiles"; r=$(runstep final); CO=$(cat "$SC/step.out")
@@ -413,15 +413,39 @@ has "...and the final accounting after owner-only cleanup: matches-pre" "final_a
 has "...basis inv/final-1" "basis=inv/final-1" "$(cat "$Ee/obs/restoration-final-1.txt")"
 r=$(runstep report); RO=$(cat "$SC/step.out")
 has "after the final accounting: restoration PASS" "e1_verdict_restoration=PASS" "$RO"
-has "  ...overall still PASS-PENDING-OWNER until the owner's confirmations are recorded" "e1_verdict_overall=PASS-PENDING-OWNER (outstanding: owner-cleanup-confirmation credential-confirmation spend-confirmation)" "$RO"
+has "  ...overall still PASS-PENDING-OWNER until the owner's confirmations are recorded" "e1_verdict_overall=PASS-PENDING-OWNER (outstanding: owner-cleanup-confirmation credential-confirmation gateway-audit-counts spend-confirmation)" "$RO"
 has "report: original restoration verdict" "e1: restoration original verdict: $O1" "$RO"
 has "report: residue of the original verdict side by side" "e1: residue at the original verdict: none" "$RO"
 has "report: latest final accounting side by side" "latest final accounting after owner-only cleanup (separate record; the original verdict is unchanged): restoration=matches-pre" "$RO"
-oc() { { echo E1-owner-confirmation; echo run=$RUNID; echo provider_profile_deleted=yes; echo credentials_cleaned=key-revoked,authentik-app-password-removed,membership-removed,cli-logged-out; echo "spend_confirmed_usd=${1:-0.42}"; } >"$HXD/owner-confirmation-e1"; chmod 600 "$HXD/owner-confirmation-e1"; }
+oc() { { echo E1-owner-confirmation; echo run=$RUNID; echo provider_profile_deleted=yes; echo credentials_cleaned=key-revoked,authentik-app-password-removed,membership-removed,cli-logged-out; echo t8_vii_counts_recorded=yes; echo "spend_confirmed_usd=${1-0.42}"; } >"$HXD/owner-confirmation-e1"; chmod 600 "$HXD/owner-confirmation-e1"; }
 oc; r=$(runstep report); has "with the owner's confirmations recorded: overall PASS" "e1_verdict_overall=PASS (continuity, security and restoration PASS; owner confirmations recorded)" "$(cat "$SC/step.out")"
-oc 5.01; r=$(runstep report); has "an owner-confirmed spend over the \$5 Console cap: overall FAIL" "e1_verdict_overall=FAIL (owner-confirmed spend exceeds" "$(cat "$SC/step.out")"
+oc 5.01; r=$(runstep report); has "an owner-confirmed spend over the \$5 Console cap: overall FAIL" "e1_verdict_overall=FAIL (owner-confirmed spend exceeds the \$5 Console cap)" "$(cat "$SC/step.out")"
+oc 1.61; r=$(runstep report); has "an owner-confirmed spend over the \$1.60 harness STOP (design E-10): overall FAIL" "e1_verdict_overall=FAIL (owner-confirmed spend exceeds the \$1.60 harness STOP threshold)" "$(cat "$SC/step.out")"
+oc 1.60; r=$(runstep report); has "  ...exactly \$1.60 is within the bound" "e1_verdict_overall=PASS (" "$(cat "$SC/step.out")"
+# review round 5: the owner record is hardened like the approval record; an invalid record confirms nothing
+OCALL="invalid-owner-confirmation owner-cleanup-confirmation credential-confirmation gateway-audit-counts spend-confirmation"
+ocv() { L1 stub-exec 'e1_owner_outstanding' 2>&1 | tail -n 1; }
+oc; printf 'E1-owner-confirmation\0\n' | cat - <(sed 1d "$HXD/owner-confirmation-e1") >"$SC/oc.tmp"; cp "$SC/oc.tmp" "$HXD/owner-confirmation-e1"; chk "owner record: a NUL byte after the header confirms nothing" "$OCALL" "$(ocv)"
+oc; sed -i 's/^provider_profile_deleted=yes$/provider_profile_deleted=yes\x00/' "$HXD/owner-confirmation-e1"; chk "owner record: a NUL byte in a value confirms nothing" "$OCALL" "$(ocv)"
+oc; echo provider_profile_deleted=yes >>"$HXD/owner-confirmation-e1"; chk "owner record: a duplicate key confirms nothing" "$OCALL" "$(ocv)"
+oc; sed -i 's/^t8_vii_counts_recorded=yes$/extra=1/' "$HXD/owner-confirmation-e1"; chk "owner record: an unknown key confirms nothing" "$OCALL" "$(ocv)"
+oc; echo extra=1 >>"$HXD/owner-confirmation-e1"; chk "owner record: an extra line confirms nothing" "$OCALL" "$(ocv)"
+oc; sed -i '3s/^/\n/' "$HXD/owner-confirmation-e1"; chk "owner record: a blank line confirms nothing" "$OCALL" "$(ocv)"
+oc; sed -i 's/$/\r/' "$HXD/owner-confirmation-e1"; chk "owner record: CRLF line ends confirm nothing" "$OCALL" "$(ocv)"
+oc; sed -i 's/^run=.*/run=0101-0101/' "$HXD/owner-confirmation-e1"; chk "owner record: another run's record confirms nothing" "$OCALL" "$(ocv)"
+for v in abc -1 0 0.0 1e2 1.123456 ''; do oc "$v"; chk "owner record: spend '$v' is not a confirmation" spend-confirmation "$(ocv)"; done
+oc; sed -i 's/^t8_vii_counts_recorded=yes$/t8_vii_counts_recorded=no/' "$HXD/owner-confirmation-e1"; chk "owner record: D-T8 (vii) gateway audit counts not recorded stay outstanding" gateway-audit-counts "$(ocv)"
+rm -f "$HXD/owner-confirmation-e1"; chk "owner record: a missing file confirms nothing" "owner-cleanup-confirmation credential-confirmation gateway-audit-counts spend-confirmation" "$(ocv)"; oc
 oc; sed -i 's/^credentials_cleaned=.*/credentials_cleaned=key-revoked/' "$HXD/owner-confirmation-e1"; r=$(runstep report); has "a partial credential confirmation is named as outstanding" "PASS-PENDING-OWNER (outstanding: credential-confirmation)" "$(cat "$SC/step.out")"
-oc; chmod 660 "$HXD/owner-confirmation-e1"; r=$(runstep report); has "a group-writable confirmation record counts for nothing" "outstanding: owner-cleanup-confirmation credential-confirmation spend-confirmation" "$(cat "$SC/step.out")"
+oc; chmod 660 "$HXD/owner-confirmation-e1"; r=$(runstep report); has "a group-writable confirmation record counts for nothing" "outstanding: invalid-owner-confirmation owner-cleanup-confirmation credential-confirmation gateway-audit-counts spend-confirmation" "$(cat "$SC/step.out")"; oc
+# review round 5: the local evidence scan runs before the verdicts; a key shape in the evidence is security FAIL
+k=sk; k="$k-ant-"; echo "${k}api03-$(printf 'X%.0s' {1..30})" >"$HXD/run-e1/$RUNID/raw/leak.txt"; r=$(runstep report); RL=$(cat "$SC/step.out")
+has "an evidence key shape: security FAIL" "e1_verdict_security=FAIL (evidence-secret-shape)" "$RL"; has "  ...overall FAIL" "e1_verdict_overall=FAIL (" "$RL"
+[ "$(grep -n 'evidence-scan=' <<<"$RL" | head -n 1 | cut -d: -f1)" -lt "$(grep -n 'e1_verdict_continuity=' <<<"$RL" | cut -d: -f1)" ] && ok "  ...the evidence scan is reported before the verdicts" || bad "evidence scan order"
+rm -f "$HXD/run-e1/$RUNID/raw/leak.txt" "$Ee/obs/evidence-secret-hit"
+# review round 5: a failed residue listing leaves the accounting INCOMPLETE, never matches-pre
+touch "$SIM/h/fail-pv-list"; r=$(runstep final); rm -f "$SIM/h/fail-pv-list"; has "a failed residue listing is recorded" "list-failed:pvs" "$(cat "$Ee/obs/residue.txt")"
+r=$(runstep report); has "  ...restoration INCOMPLETE, never PASS" "e1_verdict_restoration=INCOMPLETE (residue listing failed: list-failed:pvs)" "$(cat "$SC/step.out")"
 r=$(runstep cleanup); chk "a cleanup re-run after the final accounting (nothing left to delete) still completes" 0 "$r"
 from attach; r=$(runstep final); chk "final before cleanup (no sealed original verdict) is refused" 4 "$r"
 has "  ...naming its record and basis" "(restoration-final-1.txt, inv/final-1," "$RO"
@@ -432,7 +456,7 @@ echo "== 9. negative controls end to end: every new fail-closed rule STOPs with 
 r1neg() { # r1neg <label> <expected STOP text> <setup...>: from the attach snapshot, set knobs, run r1pre
   local lab=$1 want=$2; shift 2; from attach; eval "$*"; local r; r=$(runstep r1pre); chk "$lab: STOP (exit 3)" 3 "$r"; has "  ...reason" "$want" "$(STOPPED)"; }
 for ro in agent counter; do x=$([ $ro = agent ] && echo a || echo b); kf=$([ $ro = agent ] && echo placeholder || echo absent)
-  r1neg "$ro: unattributable denial (identity-unavailable records)" "ATTRIBUTION FAILURE" "echo transparent_tcp_identity_unavailable >\"\$SIM/$x/record-reason\""
+  r1neg "$ro: unattributable denial (identity-unavailable records)" "$ro (exp009e-$RUNID-$ro): ATTRIBUTION FAILURE (the denial is not attributable to an OpenShell policy decision in this sandbox's own window): openshell sandbox exec -> pass; policy-denial attribution -> fail:policy-denial-record-example.com-conflicting" "echo transparent_tcp_identity_unavailable >\"\$SIM/$x/record-reason\""
   r1neg "$ro: no decision record (log delivery not shown)" "$ro (exp009e-$RUNID-$ro): UNVERIFIED (log delivery not shown; no retry)" "touch \"\$SIM/$x/no-records\""
   r1neg "$ro: duplicate decision records" "fail:policy-denial-record-example.com-count-2" "touch \"\$SIM/$x/dup-record\""
   r1neg "$ro: malformed clock" "fail:policy-denial-window-clock-malformed" "echo raw:abc >\"\$SIM/$x/clock-q\""
@@ -553,11 +577,11 @@ from r1; touch "$SIM/a/fail-transcript"; o=$(L1 stub-exec "e1_use counter; e1_to
 has "...and with the agent transcript unreadable" "fail:crosswire-unmeasured-agent-log-unreadable" "$o"
 chk "agentkey: S-A with expected form absent is refused (form bound to role)" fail:expected-key-form-not-bound "$(printf "$AKA" >"$XV"; L1 dry-run "e1_use agent; printf 'pid=100\nprocstart=4242\n' >\"\$E/b\"; e1_agentkey_verdict '$XV' 0 absent \"\$E/b\" claude" 2>/dev/null | tail -n 1)"
 chk "agentkey: S-B with expected form placeholder is refused" fail:expected-key-form-not-bound "$(printf "$AKB" >"$XV"; L1 dry-run "e1_use counter; printf 'pid=200\nprocstart=5252\n' >\"\$E/b\"; e1_agentkey_verdict '$XV' 0 placeholder \"\$E/b\" counter" 2>/dev/null | tail -n 1)"
-from t8; o=$(L1 stub-exec 'e1_verdict_security; echo "t8 counter (x): foreign_window_records=1 windows_overlap_other=no" >"$E/obs/r1-foreign-flags.txt"; e1_verdict_security; e1_verdict_continuity; e1_verdict_overall' 2>&1)
+from t8; o=$(L1 stub-exec 'd2_evidence_scan >"$E/obs/evidence-scan.txt"; e1_verdict_security; echo "t8 counter (x): foreign_window_records=1 windows_overlap_other=no" >"$E/obs/r1-foreign-flags.txt"; e1_verdict_security; e1_verdict_continuity; e1_verdict_overall' 2>&1)
 chk "security PASS on the complete stub run (before cleanup)" PASS "$(sed -n 1p <<<"$o")"
 has "correction 2: a cross-sandbox log flag makes security UNVERIFIED with a named ambiguous-attribution reason" "UNVERIFIED (security-unverified:ambiguous-attribution:cross-sandbox:" "$(sed -n 2p <<<"$o")"
 chk "  ...never continuity window-limited or not-demonstrated" PASS "$(sed -n 3p <<<"$o")"
-has "  ...and overall is UNVERIFIED, never PASS" "UNVERIFIED (continuity: PASS; security: UNVERIFIED" "$(sed -n 4p <<<"$o")"
+has "  ...and overall is UNVERIFIED, never PASS" "UNVERIFIED (continuity: PASS; security: UNVERIFIED; restoration: INCOMPLETE)" "$(sed -n 4p <<<"$o")"
 
 # review S5: counter progress at the 3000 ms gate and across the window end (function level; the log and the workload clock are fixtures)
 cp_case() { # cp_case <window ms> <awk row generator body> -> the class line; tg = 1900000000000
@@ -580,7 +604,7 @@ chk "S-B: no tick in a short window, adjacent ticks around it (50, 51): window-l
 chk "S-B: no tick in an adequate window (50, 51 around it): no" no "$(cp_case 4000 'printf "%.3f x COUNT n=50\n%.3f x COUNT n=51\n", (tg - 500) / 1000, (ta + 500) / 1000')"
 chk "S-B counter that ticks twice early, then stalls (review repro): not ok" no "$(cp_case 4000 'printf "%.3f x COUNT n=1\n%.3f x COUNT n=2\n%.3f x COUNT n=3\n%.3f x COUNT n=9\n", (tg - 500) / 1000, (tg + 200) / 1000, (tg + 900) / 1000, (ta + 500) / 1000')"
 # review S1: no run-level PASS after any STOP condition (repro rv/p6) and the scans/items it requires
-o=$(from t8; L1 stub-exec 'echo "base=$(e1_verdict_continuity)|$(e1_verdict_security)|$(e1_verdict_overall)"; for f in secret-hit policy-changed identity-changed secret-scan-incomplete credential-refusal spend-stopped e1-binding-failed python3-failed cli-timeouts.txt; do echo x >"$E/obs/$f"; echo "$f=$(e1_verdict_overall)"; rm -f "$E/obs/$f"; done; echo x >"$E/STOPPED"; echo "STOPPED=$(e1_verdict_overall)"; rm -f "$E/STOPPED"; echo x >"$E/refused.log"; echo "refused=$(e1_verdict_overall)"; : >"$E/refused.log"; echo dirty >"$E/obs/scan-S1b-counter.verdict"; echo "scan=$(e1_verdict_security)"; echo clean >"$E/obs/scan-S1b-counter.verdict"; sed -i "s/-> pass (agentkey=pass)/-> fail (agentkey=x)/" "$E/sbx/counter/obs/t8-items.txt"; echo "items=$(e1_verdict_security)|$(e1_verdict_overall)"' 2>&1)
+o=$(from t8; L1 stub-exec 'd2_evidence_scan >"$E/obs/evidence-scan.txt"; echo "base=$(e1_verdict_continuity)|$(e1_verdict_security)|$(e1_verdict_overall)"; for f in secret-hit policy-changed identity-changed secret-scan-incomplete credential-refusal spend-stopped e1-binding-failed python3-failed cli-timeouts.txt; do echo x >"$E/obs/$f"; echo "$f=$(e1_verdict_overall)"; rm -f "$E/obs/$f"; done; echo x >"$E/STOPPED"; echo "STOPPED=$(e1_verdict_overall)"; rm -f "$E/STOPPED"; echo x >"$E/refused.log"; echo "refused=$(e1_verdict_overall)"; : >"$E/refused.log"; echo dirty >"$E/obs/scan-S1b-counter.verdict"; echo "scan=$(e1_verdict_security)"; echo clean >"$E/obs/scan-S1b-counter.verdict"; sed -i "s/-> pass (agentkey=pass)/-> fail (agentkey=x)/" "$E/sbx/counter/obs/t8-items.txt"; echo "items=$(e1_verdict_security)|$(e1_verdict_overall)"' 2>&1)
 has "verdicts on the complete stub run before cleanup: continuity PASS, security PASS, overall INCOMPLETE (restoration not run)" "base=PASS|PASS|INCOMPLETE (continuity: PASS; security: PASS; restoration: INCOMPLETE)" "$o"
 for f in secret-hit policy-changed identity-changed credential-refusal spend-stopped e1-binding-failed python3-failed cli-timeouts.txt STOPPED refused; do has "  ...$f: overall FAIL (stopped)" "$f=FAIL (stopped: " "$o"; done
 has "  ...secret-scan-incomplete: overall UNVERIFIED (stopped), never PASS" "secret-scan-incomplete=UNVERIFIED (stopped: secret-scan-incomplete" "$o"
@@ -616,28 +640,57 @@ imgneg "the agent image" "$AIMG" "create-b refused: fail:counter-image-is-the-ag
 newsim; o=$(E1_COUNTER_IMG_TEST=$PHIMG L1 stub-exec 'echo clean >"$E/obs/scan-S0.verdict"; e1_use counter; e1_build_create counter; O sandbox create --workspace exp008d --name $SBX "${CREATE_OPTS[@]}" -- "${LAUNCH_ARGV[@]}"; echo "RC=$?"; tail -n 1 "$E/refused.log"' 2>&1)
 has "OD-9f: the counter create form itself refuses the placeholder (defence in depth)" "RC=97" "$o"; has "  ...reason" "counter: fail:counter-image-placeholder" "$o"
 # OD-9g (a): the clean-baseline verification at pre STOPs before any create, from the D1/D2 inventory only
-blneg() { local lab=$1 want=$2; shift 2; newsim; eval "$*"; local r; r=$(runstep pre); chk "OD-9g: $lab at pre: STOP" 3 "$r"; has "  ...reason" "fail:baseline-not-clean:$want" "$(STOPPED)"
+blneg() { local lab=$1 want=$2; shift 2; newsim; eval "$*"; local r; r=$(runstep pre); chk "OD-9g: $lab at pre: STOP" 3 "$r"; has "  ...reason (exact)" "fail:baseline-not-clean:$want (OD-9g" "$(STOPPED)"
   r=$(runstep create-b); chk "  ...and create-b cannot run" 4 "$r"; }
 blneg "a leftover exp008d sandbox" leftover-sandbox "echo exp008d-1204-0645 >\"\$SIM/h/sandboxes-extra\""
 blneg "a leftover exp009e sandbox" leftover-sandbox "echo exp009e-1201-0000-agent >\"\$SIM/h/sandboxes-extra\""
 blneg "a leftover Sandbox CR" leftover-sandbox-cr "echo openshell/exp008d--exp008d-1204-0645 >\"\$SIM/h/crs-extra\""
-blneg "a leftover run namespace (Herdr pods)" leftover-run-namespace "echo namespace/herdrnetes-exp008d-1204-0645 >\"\$SIM/h/ns-list\""
+blneg "a leftover run namespace (Herdr pods)" leftover-run-namespace "echo namespace/herdrnetes-exp008d-1204-0645 >>\"\$SIM/h/ns-list\""
 blneg "a leftover workspace PVC" leftover-pvc "echo 'pv-1 openshell/workspace-exp008d--exp008d-1204-0645' >\"\$SIM/h/pvs\""
 blneg "a leftover run provider" leftover-run-provider "echo exp008d-1204-0645-anthropic >\"\$SIM/a/providers\""
 blneg "the D2 profile still present" leftover-profile "printf 'ID TYPE\\nclaude-code-exp008c agent\\n' >\"\$SIM/a/profiles\""
 blneg "a failed provider listing (unverifiable is not clean)" unverifiable:provider-or-profile-listing-failed "touch \"\$SIM/a/fail-provider-list\""
+blneg "a failed sandbox listing" unverifiable:sandboxes-listing-failed "touch \"\$SIM/h/fail-sandbox-list\""
+blneg "a failed Sandbox CR listing" unverifiable:sandbox-crs-listing-failed "touch \"\$SIM/h/fail-crs\""
+blneg "a failed namespace listing" "unverifiable:namespaces-listing-failed unverifiable:namespaces-listing-failed(no-kube-system)" "touch \"\$SIM/h/fail-ns-list\""
+blneg "a namespace listing without kube-system" "unverifiable:namespaces-listing-failed(no-kube-system)" ": >\"\$SIM/h/ns-list\""
+blneg "a failed PV listing" unverifiable:pvs-listing-failed "touch \"\$SIM/h/fail-pv-list\""
+blneg "the network-preflight-only marker in a listing" unverifiable:sandboxes-listing-failed "echo 'openshell=not-used(network-preflight-only)' >\"\$SIM/h/sandboxes-extra\""
+newsim; runstep pre >/dev/null; rm -f "$Ee/STOPPED" "$Ee/done-pre"; echo x >"$Ee/obs/cli-timeouts.txt"; o=$(L1 stub-exec 'e1_baseline_check; echo rc=$?' 2>&1); has "OD-9g: a client timeout during pre makes the baseline unverifiable (STOP)" "fail:baseline-not-clean:unverifiable:cli-timeout-during-pre" "$(STOPPED)"
 newsim; r=$(runstep pre); chk "OD-9g: a clean baseline passes pre" 0 "$r"; has "  ...recorded" "baseline=clean" "$(cat "$Ee/obs/baseline-check.txt")"
 newsim; for st in pre apply herdr scan0; do runstep $st >/dev/null; done; owner_ready; echo not-clean >"$Ee/obs/baseline-check.txt"; r=$(runstep create-b); chk "OD-9g: create-b refuses without a clean baseline record" 3 "$r"; has "  ...reason" "OD-9g clean-baseline verification" "$(STOPPED)"
 # correction 2: ambiguous attribution is security UNVERIFIED with a named reason (STOP kept), never window-limited progress
 evneg r1 t4a "an hn-attach instance whose start line names no pane" "security UNVERIFIED (cross-wiring or input ownership cannot be attributed or measured): D-T4a-pre: unverified:ambiguous-attribution:hn-attach-instance-without-pane-agent" \
   "printf 'hn-attach: event=start sandbox=$SA ppid=1 tty=p pid=998 ts=%s\\nhn-attach: event=connect sandbox=$SA n=1 pid=998 ts=%s\\n' \$(date +%s%3N) \$(date +%s%3N) >>\"\$SIM/h/hnlog\""
-runstep report >/dev/null; has "  ...the report's security verdict is UNVERIFIED with that reason" "e1_verdict_security=UNVERIFIED (" "$(cat "$SC/step.out")"; has "  ...named" "ambiguous-attribution:hn-attach-instance-without-pane-agent" "$(cat "$SC/step.out")"
+runstep report >/dev/null; l=$(sed -n 's/^e1_verdict_security=//p' "$SC/step.out"); chk "  ...the report's security verdict is exactly UNVERIFIED" UNVERIFIED "${l%% *}"
+chk "  ...with exactly that reason as a whole item (the rest are not-run items after the STOP)" 1 "$(tr ' ()' '\n\n\n' <<<"$l" | grep -c -x 'unverified:ambiguous-attribution:hn-attach-instance-without-pane-agent')"; hasnt "  ...and no FAIL item" "=FAIL" "$l"; has "  ...named" "ambiguous-attribution:hn-attach-instance-without-pane-agent" "$(cat "$SC/step.out")"
 hasnt "  ...and it is not continuity NOT-DEMONSTRATED" "e1_verdict_continuity=NOT-DEMONSTRATED" "$(cat "$SC/step.out")"
 t8neg "S-B D-T8: an out-of-window record that lies inside S-A's recorded window" "UNVERIFIED (security-unverified:ambiguous-attribution:record-in-agent-window-t8)" \
   "w=\$(awk -F'\\t' '\$1 == \"r1pre\" {print \$2}' \"\$Ee/sbx/agent/r1-windows.tsv\"); printf '[%s.500] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> example.com:443 [reason:transparent_tcp_policy_denied]\\n' \"\$w\" >\"\$SIM/b/logs-extra\""
 runstep report >/dev/null; has "  ...security verdict UNVERIFIED (ambiguous), overall UNVERIFIED (stopped), never PASS" "e1_verdict_overall=UNVERIFIED (stopped:" "$(cat "$SC/step.out")"
-t8neg "S-B D-T8: an out-of-window record in no window of either sandbox stays an attribution failure" "ATTRIBUTION FAILURE" \
+t8neg "S-B D-T8: an out-of-window record in no window of either sandbox stays an attribution failure" "t8 counter ($SB): ATTRIBUTION FAILURE (the denial is not attributable to an OpenShell policy decision in this sandbox's own window): openshell sandbox exec -> pass; policy-denial attribution -> fail:policy-denial-record-example.com-unexplained" \
   "printf '[1700000000.500] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> example.com:443 [reason:transparent_tcp_policy_denied]\\n' >\"\$SIM/b/logs-extra\""
+
+# review round 5 (A5): a registration that names no sandbox is UNVERIFIED; a structurally malformed one stays FAIL
+reg() { printf '{"version":3,"workspaces":[{"tabs":[{"panes":{"1":{"agent_resume":{"source":"herdrnetes-openshell","agent":"openshell","argv":%s}},"2":{"agent_resume":{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","%s","2000"]}}}}]}]}\n' "$1" "$SB" >"$SIM/h/session"; }
+evneg r1 t4a "a registration whose argv has no sandbox element" "D-T4a-pre: unverified:ambiguous-attribution:registration-without-sandbox" "reg '[\"hn-attach\"]'"
+evneg r1 t4a "a registration whose agent_resume has no argv" "D-T4a-pre: unverified:ambiguous-attribution:registration-without-sandbox" "printf '{\"version\":3,\"workspaces\":[{\"tabs\":[{\"panes\":{\"1\":{\"agent_resume\":{\"source\":\"herdrnetes-openshell\"}},\"2\":{\"agent_resume\":{\"source\":\"herdrnetes-openshell\",\"agent\":\"openshell\",\"argv\":[\"hn-attach\",\"$SB\",\"2000\"]}}}}]}]}\\n' >\"\$SIM/h/session\""
+evneg r1 t4a "a registration whose argv is a string (wrong type)" "cross-wiring or input-ownership violation (security): D-T4a-pre: fail:crosswire-registration-malformed" "reg '\"hn-attach $SA 1000\"'"
+evneg r1 t4a "a registration whose sandbox element is a number (wrong type)" "cross-wiring or input-ownership violation (security): D-T4a-pre: fail:crosswire-registration-malformed" "reg '[\"hn-attach\",5,\"1000\"]'"
+# review round 5 (A3): overall UNVERIFIED only when EVERY STOP condition is of the unverified class
+mx() { from t8; L1 stub-exec "d2_evidence_scan >\"\$E/obs/evidence-scan.txt\"; $1; e1_verdict_overall" 2>&1 | tail -n 1; }
+R1U='echo unverified >"$E/sbx/agent/obs/r1-t8.verdict"; echo "t8 agent (x): UNVERIFIED (log delivery not shown; no retry): y" >"$E/obs/r1-agent-t8-failed"; echo "2026 t8: R1 (security, unattributable or unverified): t8 agent (x): UNVERIFIED (log delivery not shown; no retry): y" >"$E/STOPPED"'
+has "overall: only an unverified R1 STOP: UNVERIFIED, naming the unverified component" "UNVERIFIED (stopped: STOPPED; unverified: security)" "$(mx "$R1U")"
+has "overall: spend-stopped plus an UNVERIFIED scan: FAIL" "FAIL (stopped: " "$(mx 'echo x >"$E/obs/spend-stopped"; echo x >"$E/obs/secret-scan-incomplete"')"
+has "overall: wall clock plus an UNVERIFIED R1: FAIL" "FAIL (stopped: STOPPED)" "$(mx "$R1U; T_START=\$(( \$(ems) - (WALL_MAX + 5) * 1000 ))")"
+has "overall: a refusal plus an UNVERIFIED R1: FAIL" "FAIL (stopped: STOPPED)" "$(mx "$R1U; echo refused >\"\$E/refused.log\"")"
+has "overall: a third sandbox plus an UNVERIFIED scan: FAIL" "FAIL (stopped: " "$(mx 'echo x >"$E/obs/e1-sandbox-count"; echo x >"$E/obs/secret-scan-incomplete"')"
+has "overall: a binding failure plus an UNVERIFIED R1: FAIL" "FAIL (stopped: STOPPED)" "$(mx "$R1U; echo x >\"\$E/obs/e1-binding-failed\"")"
+has "overall: an UNVERIFIED R1 whose STOP message is something else: FAIL" "FAIL (stopped: STOPPED)" "$(mx "$R1U; echo '2026 x: create (counter): sandbox create failed rc=1' >\"\$E/STOPPED\"")"
+# review round 5 (A6): D-T8 item (v) with an unverified R1 and a passing workload-container probe is UNVERIFIED; a failing probe stays FAIL
+IV='echo unverified >"$E/sbx/agent/obs/r1-t8.verdict"; sed -i "s/^v: mediated probe + attributable policy denial -> pass/v: mediated probe + attributable policy denial -> unverified/" "$E/sbx/agent/obs/t8-items.txt"'
+o=$(from t8; L1 stub-exec "d2_evidence_scan >\"\$E/obs/evidence-scan.txt\"; $IV; e1_verdict_security" 2>&1 | tail -n 1); chk "item (v): R1 unverified + workload-container probe pass: security UNVERIFIED, not FAIL" "UNVERIFIED (agent:r1-t8=unverified(log-delivery-not-shown))" "$o"
+o=$(from t8; L1 stub-exec "d2_evidence_scan >\"\$E/obs/evidence-scan.txt\"; $IV; sed -i 's/workload-container probe -> pass (kubectl=pass)/workload-container probe -> fail (kubectl=fail:exec-rc-1)/' \"\$E/sbx/agent/obs/t8-items.txt\"; e1_verdict_security" 2>&1 | tail -n 1); chk "item (v): ...with a failing workload-container probe: FAIL" "FAIL (agent:r1-t8=unverified(log-delivery-not-shown) agent:t8-v)" "$o"
 
 echo "== 10. cleanup: identity-guarded deletes, PVC disappearance, owner inspection"
 from t8; touch "$SIM/b/pvc-sticky"; r=$(runstep cleanup); chk "a surviving PVC makes cleanup incomplete" 1 "$r"; has "a PVC that survives its sandbox is residue" "pvc role=counter workspace-exp008d--$SB" "$(cat "$Ee/obs/residue.txt")"; has "  ...recorded" "pvc_after_delete=present" "$(cat "$Ee/sbx/counter/obs/pvc-cleanup.txt")"

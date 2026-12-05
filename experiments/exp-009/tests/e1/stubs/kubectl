@@ -13,6 +13,7 @@
 #   $SIM/h/session               the Herdr session.json (default: one registration per attached sandbox, baselines 1000 / 2000)
 #   $SIM/h/rollout-sleep         seconds the StatefulSet rollout takes (the Herdr-absent window)
 #   $SIM/<r>/pvc-sticky          the sandbox's default PVC survives its deletion
+#   $SIM/h/fail-crs|fail-ns-list|fail-pv-list   the Sandbox CR, namespace or PV listing fails with a kubectl error (stderr) and rc 1
 #   $SIM/h/mirror-<pane>         a counter ACK rendered in <pane> is also rendered in the pane named in this file
 #   $SIM/b/hang-x5|hang-credb|hang-agentkey, credb-rc   S-B workload-path X5, X4 and C-06a calls hang (client timeout) or fail
 H=$(cd "$(dirname "$0")" && pwd); TD=$(cd "$H/../../../../exp-008/stage-d/tests" && pwd)
@@ -57,7 +58,7 @@ case $a in
 *"-n openshell get pods -l openshell.ai/boundary-pair=sid-"[ab]*) r=${a#*boundary-pair=sid-}; r=${r:0:1}; cat "$SIM/$r/wpods" 2>/dev/null || echo "wpod-$r wuid-$r main"; exit 0 ;;
 *"-n openshell get pvc"*) for r in a b; do [ "$(cat "$SIM/$r/phase" 2>/dev/null)" = absent ] && [ ! -e "$SIM/$r/pvc-sticky" ] && continue; [ -e "$SIM/$r/phase" ] || continue
     echo "workspace-exp008d--$(nm "$r")|Sandbox|exp008d--$(nm "$r")|longhorn"; done; cat "$SIM/h/pvcs-extra" 2>/dev/null; exit 0 ;;
-*"get sandboxes"*) [ -e "$SIM/h/fail-crs" ] && exit 1; for r in a b; do [ -e "$SIM/$r/phase" ] && [ "$(cat "$SIM/$r/phase")" != absent ] && echo "openshell/exp008d--$(nm "$r")"; done; cat "$SIM/h/crs-extra" 2>/dev/null; exit 0 ;;
+*"get sandboxes"*) [ -e "$SIM/h/fail-crs" ] && { echo "Error from server (ServiceUnavailable): the server is currently unable to handle the request (injected)" >&2; exit 1; }; for r in a b; do [ -e "$SIM/$r/phase" ] && [ "$(cat "$SIM/$r/phase")" != absent ] && echo "openshell/exp008d--$(nm "$r")"; done; cat "$SIM/h/crs-extra" 2>/dev/null; exit 0 ;;
 *"-n openshell get pod wpod-"[ab]" "*)
   r=${a#*get pod wpod-}; r=${r:0:1}
   case $a in
@@ -113,6 +114,8 @@ case $a in
       printf '{"version":3,"workspaces":[{"tabs":[{"panes":{%s}}]}]}\n' "$(i=0; for r in a b; do [ -e "$SIM/h/pane-of-$r" ] || continue; i=$((i + 1))
         printf '"%s":{"cwd":"/home/herdr/s%s","agent_resume":{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","%s","%s"]}}\n' "$i" "$r" "$(nm "$r")" "$(ms_of "$r")"; done | paste -sd, -)"; fi; exit 0 ;;
   esac ;;
+*"get namespaces"*) [ -e "$SIM/h/fail-ns-list" ] && { echo "Unable to connect to the server: dial tcp: i/o timeout (injected)" >&2; exit 1; }; SIM=$SIM/h SIM_SBX=$SIM_SBX_A exec "$D1S" "$@" ;;
+*"get pv "*) [ -e "$SIM/h/fail-pv-list" ] && { echo "error: You must be logged in to the server (Unauthorized) (injected)" >&2; exit 1; }; SIM=$SIM/h SIM_SBX=$SIM_SBX_A exec "$D1S" "$@" ;;
 *"delete pod herdr-0"*) [ -e "$SIM/h/fail-delete-pod" ] && exit 1; restart; exit 0 ;;
 *"set image"*) restart; exit 0 ;;
 *"rollout status"*) [ -e "$SIM/h/rollout-sleep" ] && sleep "$(cat "$SIM/h/rollout-sleep")"; exit 0 ;;

@@ -6,6 +6,7 @@
 #   no-records             the exec produces no decision record (log lag or no delivery)
 #   record-reason          the reason the records carry (default transparent_tcp_policy_denied)
 #   dup-record             the exec produces each record twice
+#   $SIM/h/fail-sandbox-list   `sandbox list` fails with an error (stderr) and rc 1
 #   logs-extra             extra lines appended to every logs read          logs / logs-rc / hang-logs / hang-exec   as the D2 stub
 # A name that is neither recorded sandbox is a non-member call: masked "sandbox not found".
 H=$(cd "$(dirname "$0")" && pwd); TD=$(cd "$H/../../../../exp-008/stage-d/tests" && pwd)
@@ -16,7 +17,7 @@ case "${3:-} ${4:-}" in
 "sandbox create") n=${8:-} ;;
 "sandbox get" | "sandbox delete" | "sandbox exec") n=${7:-} ;;
 "logs --workspace") n=${6:-} ;;
-"sandbox list") for r in a b; do [ -e "$SIM/$r/phase" ] || continue; SIM=$SIM/$r SIM_SBX=$( [ "$r" = a ] && echo "$SIM_SBX_A" || echo "$SIM_SBX_B") "$D1S" "$@"; done; cat "$SIM/h/sandboxes-extra" 2>/dev/null; exit 0 ;;
+"sandbox list") [ -e "$SIM/h/fail-sandbox-list" ] && { echo "Error: status: Unavailable, message: \"gateway unavailable\" (injected)" >&2; exit 1; }; for r in a b; do [ -e "$SIM/$r/phase" ] || continue; SIM=$SIM/$r SIM_SBX=$( [ "$r" = a ] && echo "$SIM_SBX_A" || echo "$SIM_SBX_B") "$D1S" "$@"; done; cat "$SIM/h/sandboxes-extra" 2>/dev/null; exit 0 ;;
 "provider list" | "profile list") SIM=$SIM/a exec "$D2S" "$@" ;;
 *) SIM=$SIM/h exec "$D1S" "$@" ;;
 esac

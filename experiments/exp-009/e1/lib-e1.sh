@@ -684,12 +684,21 @@ e1_kata_passed() { dry || grep -qx 'verdict=pass' "$E/sbx/$1/obs/kata-gate.txt" 
 # e1_baseline_check: OD-9g (a) (owner, 2026-12-05, #79): workspace exp008d is reused only from a clean baseline. Read-only; it evaluates the
 # `pre` inventory files that the D1/D2 inventory already collected (no new cluster call) and STOPs before any create when it finds a leftover
 # exp008d/exp009e sandbox or Sandbox CR, run namespace (Herdr pods), workspace or run PVC, run provider or the D2 profile, or when a listing
-# is missing or failed (unverifiable is not clean).
+# is missing or failed (unverifiable is not clean). It is evaluated at `pre`; the checklist runs `pre` immediately before the creates (the
+# owner's provider/profile step is the only action in between, and scan0 re-checks the run provider's absence).
 e1_baseline_check() {
   local d=$E/inv/pre f=$E/obs/baseline-check.txt why='' x
   if dry; then echo "baseline=dry-run-not-measured" >"$f"; return 0; fi
   for x in sandboxes sandbox-crs namespaces pvs providers profiles; do [ -r "$d/$x.txt" ] || why="$why unverifiable:$x-listing-missing"; done
   if [ -z "$why" ]; then
+    # fail closed on a failed listing: the D1 inventory writes each one with `2>&1 || true`, so a failure leaves error text (kubectl/openshell
+    # errors, klog lines, the network-preflight-only marker) or, after a client timeout, nothing but a cli-timeouts.txt entry. An EMPTY sandbox,
+    # Sandbox CR or PV listing is legitimate (nothing exists); the namespace listing can never be empty (it must show kube-system).
+    for x in sandboxes sandbox-crs namespaces pvs; do
+      grep -q -i -E '^(error|unable|the connection to the server|unauthorized|forbidden|e[0-9]{4} |w[0-9]{4} )|not-used\(network-preflight-only\)' "$d/$x.txt" && why="$why unverifiable:$x-listing-failed"
+    done
+    grep -q -x 'namespace/kube-system' "$d/namespaces.txt" || why="$why unverifiable:namespaces-listing-failed(no-kube-system)"
+    [ ! -s "$E/obs/cli-timeouts.txt" ] || why="$why unverifiable:cli-timeout-during-pre"
     grep -q '^ERROR ' "$d/providers.txt" "$d/profiles.txt" && why="$why unverifiable:provider-or-profile-listing-failed"
     grep -q -E 'exp008d-[0-9]{4}-[0-9]{4}|exp009e-' "$d/sandboxes.txt" && why="$why leftover-sandbox"
     grep -q -E 'exp008d--|/exp008d-[0-9]{4}-[0-9]{4}|exp009e-' "$d/sandbox-crs.txt" && why="$why leftover-sandbox-cr"
@@ -729,7 +738,10 @@ e1_step_create() {
     d2_scan_clean S0 || stop "create-b refused: the S0 baseline scan is not clean in this run (run 'scan0' first)"
     dry || grep -q -x 'baseline=clean' "$E/obs/baseline-check.txt" 2>/dev/null || stop "create-b refused: the OD-9g clean-baseline verification (pre) did not pass in this run"
     v=$(e1_counter_img_verdict "$COUNTER_IMG")
-    if [ "$v" != ok ]; then dry && log "DRY-RUN: S-B counter image $v (stub-exec and live refuse it before create; OD-9f)" || stop "create-b refused: $v ($E1_COUNTER_ENV; OD-9f needs the published EXP-009 counter digest)"; fi
+    if [ "$v" != ok ]; then
+      if dry; then log "DRY-RUN: S-B counter image $v (stub-exec and live refuse it before create; OD-9f)"
+      else stop "create-b refused: $v ($E1_COUNTER_ENV; OD-9f needs the published EXP-009 counter digest)"; fi
+    fi
   fi
   e1_build_create "$role" || stop "create ($role): argv failed the per-element byte preflight or the launch check"
   KXH credws >"$ES/obs/cred-workspace-create.txt" 2>&1
@@ -836,7 +848,10 @@ e1_resume_pair_check() {
   jq -e . "$s" >/dev/null 2>&1 || { echo fail:crosswire-session-unreadable; return 0; }
   regs=$(jq -c '[(.workspaces[0].tabs[0].panes // {}) | objects | to_entries[] | .value.agent_resume? | select(. != null) | (.argv // null)]' "$s" 2>/dev/null) || { echo fail:crosswire-session-unreadable; return 0; }
   n=$(jq 'length' <<<"$regs"); [ "$n" = 2 ] || { echo "fail:crosswire-registrations-$n"; return 0; }
-  # a registration that names no sandbox cannot be attributed: security UNVERIFIED (ambiguous attribution), still a STOP (correction 2)
+  # structurally malformed (argv neither null/absent nor an array, or a sandbox element that is neither absent nor a string): FAIL
+  [ "$(jq '[.[] | select(((type == "array") or (type == "null")) | not)] | length' <<<"$regs")" = 0 ] && [ "$(jq '[.[] | select(type == "array" and ((.[1] | type) as $t | ($t != "string" and $t != "null")))] | length' <<<"$regs")" = 0 ] \
+    || { echo fail:crosswire-registration-malformed; return 0; }
+  # a registration that names no sandbox (null or absent argv, or no argv[1]) cannot be attributed: security UNVERIFIED, still a STOP
   [ "$(jq '[.[] | select(type == "array" and ((.[1] // null) | type) == "string")] | length' <<<"$regs")" = 2 ] || { echo unverified:ambiguous-attribution:registration-without-sandbox; return 0; }
   [ "$(jq -c '.[0]' <<<"$regs")" != "$(jq -c '.[1]' <<<"$regs")" ] || { echo fail:crosswire-identical-argv; return 0; }
   [ "$(jq '[.[] | select(type == "array" and length == 3 and .[0] == "hn-attach")] | length' <<<"$regs")" = 2 ] || { echo fail:crosswire-registration-malformed; return 0; }
@@ -1240,20 +1255,20 @@ e1_pvc_gone() {
   { e1_hdr; echo "pvc_at_create=$(tr '\n' ';' <"$ES/obs/pvc-create.txt" 2>/dev/null)"; echo "pvc_after_delete=$v polls=$i observed_ms=$((t1 - t0))"; } >"$ES/obs/pvc-cleanup.txt"
   [ "$v" = gone ]
 }
-e1_residue_inventory() {
-  local out=$E/obs/residue.txt r crs ol p
+e1_residue_inventory() { # a listing that fails is recorded as `list-failed:<kind>` (never read as "no residue")
+  local out=$E/obs/residue.txt r crs ol p x
   : >"$out"
   dry && { echo "dry-run: residue not measured" >"$out"; return 0; }
-  K get namespaces -l "herdrnetes.io/run-id=$RUN" -o name 2>/dev/null | sed 's/^/namespace /' >>"$out"
-  K get pv -o jsonpath='{range .items[*]}{.metadata.name} {.spec.claimRef.namespace}{"\n"}{end}' 2>/dev/null | awk -v ns="$NS" '$2 == ns {print "pv " $1}' >>"$out"
-  crs=$(K get sandboxes.agents.x-k8s.io -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' 2>/dev/null)
-  ol=$(O sandbox list --workspace "$WS" 2>/dev/null)
+  if x=$(K get namespaces -l "herdrnetes.io/run-id=$RUN" -o name 2>/dev/null); then sed -n 's/^\(..*\)$/namespace \1/p' <<<"$x" >>"$out"; else echo "list-failed:namespaces" >>"$out"; fi
+  if x=$(K get pv -o jsonpath='{range .items[*]}{.metadata.name} {.spec.claimRef.namespace}{"\n"}{end}' 2>/dev/null); then awk -v ns="$NS" '$2 == ns {print "pv " $1}' <<<"$x" >>"$out"; else echo "list-failed:pvs" >>"$out"; fi
+  crs=$(K get sandboxes.agents.x-k8s.io -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' 2>/dev/null) || echo "list-failed:sandbox-crs" >>"$out"
+  ol=$(O sandbox list --workspace "$WS" 2>/dev/null) || echo "list-failed:openshell-sandboxes" >>"$out"
   for r in $E1_ROLES; do
     e1_use "$r"
     grep -F -e "$SBX" <<<"$crs" | sed "s/^/sandbox-cr role=$r /" >>"$out"
     grep -F -e "$SBX" <<<"$ol" | sed "s/^/openshell-sandbox role=$r /" >>"$out"
     p=$L/pvc-$r-residue.txt
-    if e1_pvc_list >"$p" 2>/dev/null; then e1_pvc_owned "$p" | sed "s/^/pvc role=$r /" >>"$out"; else echo "pvc-list-unreadable role=$r" >>"$out"; fi
+    if e1_pvc_list >"$p" 2>/dev/null; then e1_pvc_owned "$p" | sed "s/^/pvc role=$r /" >>"$out"; else echo "list-failed:pvc-$r" >>"$out"; fi
   done
   e1_unuse
   cat "$out"
@@ -1321,16 +1336,25 @@ e1_verdict_security() {
   [ ! -r "$E/obs/r1-foreign-flags.txt" ] || while IFS= read -r l; do [ -n "$l" ] && _e1_add UNVERIFIED "security-unverified:ambiguous-attribution:cross-sandbox:$(tr ' ' ',' <<<"$l")"; done <"$E/obs/r1-foreign-flags.txt"
   for l in secret-hit policy-changed credential-refusal; do [ ! -e "$E/obs/$l" ] || _e1_add FAIL "$l"; done
   [ ! -e "$E/obs/secret-scan-incomplete" ] || _e1_add UNVERIFIED secret-scan-incomplete
+  # the local evidence scan (d2_evidence_scan, run by the report BEFORE the verdicts): a key or JWT shape in the evidence is FAIL, an
+  # incomplete scan UNVERIFIED, no scan yet INCOMPLETE
+  if [ -e "$E/obs/evidence-secret-hit" ]; then if grep -q 'INCOMPLETE' "$E/obs/evidence-secret-hit"; then _e1_add UNVERIFIED evidence-scan-incomplete; else _e1_add FAIL evidence-secret-shape; fi
+  elif [ ! -e "$E/obs/evidence-scan.txt" ]; then _e1_add INCOMPLETE evidence-scan-not-run; fi
   _e1_v "$w" "$det"
 }
 # restoration: the write-once original verdict and the latest final accounting (both reported; the original is never reclassified)
 e1_verdict_restoration() {
   dry && { echo DRY-RUN; return 0; }
-  local o fl='' fk=1 f=''
+  local o fl='' fk=1 f='' x
   o=$(head -n 1 "$E/obs/restoration.txt" 2>/dev/null)
   while [ -e "$E/obs/restoration-final-$fk.txt" ]; do fl=$E/obs/restoration-final-$fk.txt; fk=$((fk + 1)); done
   [ -z "$fl" ] || f=$(sed -n 's/^final_accounting=//p' "$fl")
-  case $o in "") _e1_v INCOMPLETE "original verdict not written (cleanup not run)"; return 0 ;; *NOT-CLEAN* | *UNEXPECTED*) _e1_v FAIL "original: $o"; return 0 ;; esac
+  case $o in "") _e1_v INCOMPLETE "original verdict not written (cleanup not run)"; return 0 ;; esac
+  # a failed residue listing (`list-failed:<kind>`) leaves the accounting INCOMPLETE, never matches-pre; real residue is FAIL
+  x=$E/obs/residue.txt; [ -n "$fl" ] || x=$E/obs/residue-original.txt; [ -e "$x" ] || x=$E/obs/residue.txt
+  if grep -q -v '^list-failed:' "$x" 2>/dev/null; then _e1_v FAIL "residue: $(grep -v '^list-failed:' "$x" | tr '\n' ';')"; return 0; fi
+  if grep -q '^list-failed:' "$x" 2>/dev/null; then _e1_v INCOMPLETE "residue listing failed: $(tr '\n' ' ' <"$x" | sed 's/ $//')"; return 0; fi
+  case $o in *NOT-CLEAN* | *UNEXPECTED*) _e1_v FAIL "original: $o"; return 0 ;; esac
   case $f in
   restoration=matches-pre*) _e1_v PASS "original: $o; final: $f" ;;
   *NOT-CLEAN* | *UNEXPECTED*) _e1_v FAIL "original: $o; final: $f" ;;
@@ -1339,35 +1363,86 @@ e1_verdict_restoration() {
   *) _e1_v UNVERIFIED "original: $o; final: $f" ;;
   esac
 }
-# e1_owner_outstanding: the owner confirmations not (validly) recorded in $HX/owner-confirmation-e1 (owner-written, after cleanup):
-#   header `E1-owner-confirmation`, then exactly: run=<RUN>, provider_profile_deleted=yes,
-#   credentials_cleaned=key-revoked,authentik-app-password-removed,membership-removed,cli-logged-out, spend_confirmed_usd=<decimal>
-# Prints `none` or the outstanding item names; `spend-over-console-cap` when the confirmed spend exceeds the $5 Console cap.
+# e1_owner_outstanding: the owner confirmations not validly recorded in $HX/owner-confirmation-e1 (owner-written, after cleanup). The record
+# is hardened like the approval record: owner-owned, not group/world-writable, at most 1024 bytes, printable ASCII only (a NUL byte, which
+# $(cat) would drop, is detected by comparing byte counts), no blank line, the header line followed by exactly these 5 keys in any order, each once (6 lines):
+#   E1-owner-confirmation
+#   run=<RUN>
+#   provider_profile_deleted=yes
+#   credentials_cleaned=key-revoked,authentik-app-password-removed,membership-removed,cli-logged-out
+#   t8_vii_counts_recorded=yes          (D-T8 (vii): the owner recorded the gateway audit counts)
+#   spend_confirmed_usd=<decimal > 0, at most 3 integer and 4 fraction digits>
+# A record that is invalid in any way confirms NOTHING: every item stays outstanding (and `invalid-owner-confirmation` is named).
+# Prints `none` or the outstanding items; `spend-over-stop-threshold` (> $1.60, design E-10) and `spend-over-console-cap` (> $5) are FAIL.
 readonly E1_OWNER_CREDS_DONE='key-revoked,authentik-app-password-removed,membership-removed,cli-logged-out'
 e1_owner_outstanding() {
-  local f=$HX/owner-confirmation-e1 out='' v
-  if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %u "$f")" = "$(id -u)" ] && [ $((8#$(stat -c %a "$f") & 8#022)) = 0 ] && [ "$(head -n 1 "$f")" = E1-owner-confirmation ] \
-    && [ "$(grep -c -x -F "run=$RUN" "$f")" = 1 ] && [ "$(grep -c . "$f")" = 5 ]; then
-    [ "$(grep -c -x 'provider_profile_deleted=yes' "$f")" = 1 ] || out="$out owner-cleanup-confirmation"
-    [ "$(grep -c -x -F "credentials_cleaned=$E1_OWNER_CREDS_DONE" "$f")" = 1 ] || out="$out credential-confirmation"
-    v=$(sed -n 's/^spend_confirmed_usd=\([0-9]\{1,3\}\(\.[0-9]\{1,4\}\)\{0,1\}\)$/\1/p' "$f")
-    if [ "$(grep -c '^spend_confirmed_usd=' "$f")" != 1 ] || [ -z "$v" ]; then out="$out spend-confirmation"
-    elif awk -v a="$v" -v c="$D2_CONSOLE_CAP_USD" 'BEGIN {exit !(a + 0 > c + 0)}'; then out="$out spend-over-console-cap"; fi
-  else out=" owner-cleanup-confirmation credential-confirmation spend-confirmation"; fi
+  local f=$HX/owner-confirmation-e1 all=" owner-cleanup-confirmation credential-confirmation gateway-audit-counts spend-confirmation" out='' v buf k l
+  [ -e "$f" ] || { echo "${all# }"; return 0; }
+  if ! { [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %u "$f")" = "$(id -u)" ] && [ $((8#$(stat -c %a "$f") & 8#022)) = 0 ] && [ "$(stat -c %s "$f")" -le 1024 ]; }; then echo "invalid-owner-confirmation${all}"; return 0; fi
+  buf=$(cat -- "$f" && echo x) || { echo "invalid-owner-confirmation${all}"; return 0; }; buf=${buf%x}
+  [ "$(LC_ALL=C; printf %s "${#buf}")" = "$(stat -c %s "$f")" ] && ! LC_ALL=C grep -q '[^ -~]' <<<"${buf%$'\n'}" && [ "${buf: -1}" = $'\n' ] || { echo "invalid-owner-confirmation${all}"; return 0; }
+  ! grep -q -x '' <<<"${buf%$'\n'}" && [ "$(grep -c '' <<<"${buf%$'\n'}")" = 6 ] && [ "$(head -n 1 <<<"$buf")" = E1-owner-confirmation ] || { echo "invalid-owner-confirmation${all}"; return 0; }
+  for k in run provider_profile_deleted credentials_cleaned t8_vii_counts_recorded spend_confirmed_usd; do [ "$(grep -c "^$k=" <<<"$buf")" = 1 ] || { echo "invalid-owner-confirmation${all}"; return 0; }; done
+  [ "$(sed 1d <<<"${buf%$'\n'}" | grep -c -v -E '^(run|provider_profile_deleted|credentials_cleaned|t8_vii_counts_recorded|spend_confirmed_usd)=')" = 0 ] || { echo "invalid-owner-confirmation${all}"; return 0; }
+  [ "$(grep -c -x -F "run=$RUN" <<<"$buf")" = 1 ] || { echo "invalid-owner-confirmation${all}"; return 0; }
+  [ "$(grep -c -x 'provider_profile_deleted=yes' <<<"$buf")" = 1 ] || out="$out owner-cleanup-confirmation"
+  [ "$(grep -c -x -F "credentials_cleaned=$E1_OWNER_CREDS_DONE" <<<"$buf")" = 1 ] || out="$out credential-confirmation"
+  [ "$(grep -c -x 't8_vii_counts_recorded=yes' <<<"$buf")" = 1 ] || out="$out gateway-audit-counts"
+  v=$(sed -n 's/^spend_confirmed_usd=\([0-9]\{1,3\}\(\.[0-9]\{1,4\}\)\{0,1\}\)$/\1/p' <<<"$buf")
+  if [ -z "$v" ] || ! awk -v a="$v" 'BEGIN {exit !(a + 0 > 0)}'; then out="$out spend-confirmation"
+  elif awk -v a="$v" -v c="$D2_CONSOLE_CAP_USD" 'BEGIN {exit !(a + 0 > c + 0)}'; then out="$out spend-over-console-cap"
+  elif awk -v a="$v" -v c="$D2_STOP_USD" 'BEGIN {exit !(a + 0 > c + 0)}'; then out="$out spend-over-stop-threshold"; fi
   echo "${out:- none}" | sed 's/^ //'
 }
 # overall: never an unqualified PASS while M6 accounting or owner confirmations are outstanding; FAIL in any gating verdict, a confirmed spend
 # over the Console cap, or a STOP that no verdict already explains, makes it FAIL.
+# e1_stop_conditions: every recorded STOP condition (not only the first), one per line. e1_stop_unverified_only: true only when there is at
+# least one, and EVERY one belongs to the unverified class (a measurement that could not be made or attributed): secret-scan-incomplete,
+# a cross-wiring finding that is itself unverified/unmeasured, an R1 failure classified unverified or ambiguous, counter/M3 unmeasured; and the
+# STOP message itself is one of those classes. Anything else (spend, refusal, third sandbox, wall clock, binding, a FAIL) is not.
+e1_stop_conditions() {
+  local f g r
+  [ ! -s "$E/refused.log" ] || echo refused
+  grep -E '^[^ ]+ FAIL( |$)' "$E/obs/gates.txt" 2>/dev/null | sed 's/^\([^ ]*\) .*/gating-fail:\1/'
+  [ $(( ($(ems) - T_START) / 1000 )) -le "$WALL_MAX" ] || echo "wall-clock-over-${WALL_MAX}s"
+  for f in $E1_STOP_FILES; do [ ! -e "$E/obs/$f" ] || echo "$f"; done
+  for f in "$E"/obs/r1-*-failed; do [ ! -e "$f" ] || { r=${f##*/r1-}; r=${r%%-*}; g=${f##*/r1-"$r"-}; g=${g%-failed}; echo "r1:$r:$g:$(cat "$E/sbx/$r/obs/r1-$g.verdict" 2>/dev/null)"; }; done
+}
+e1_stop_unverified_only() {
+  local c n=0 l
+  while IFS= read -r c; do
+    [ -n "$c" ] || continue; n=$((n + 1))
+    case $c in
+    secret-scan-incomplete | counter-unmeasured | m3-unmeasured | r1:*:unverified | r1:*:ambiguous) ;;
+    crosswire) while IFS= read -r l; do case $l in *unverified:* | *unmeasured*) ;; *) return 1 ;; esac; done <"$E/obs/crosswire" ;;
+    *) return 1 ;;
+    esac
+  done <<<"$(e1_stop_conditions)"
+  [ "$n" -ge 1 ] || return 1
+  [ ! -s "$E/STOPPED" ] || while IFS= read -r l; do
+    case $l in *"incomplete or ambiguous"* | *"security UNVERIFIED"* | *": UNVERIFIED ("* | *"progress unmeasured"* | *"M3 unmeasured"*) ;; *) return 1 ;; esac
+  done <"$E/STOPPED"
+  return 0
+}
+# overall: never an unqualified PASS while M6 accounting or owner confirmations are outstanding. FAIL when any verdict is FAIL, the owner
+# confirmed spend over the $1.60 harness STOP or the $5 Console cap (design E-10), or the run STOPped for any reason outside the unverified
+# class; UNVERIFIED (naming the unverified components) only when every STOP condition is of the unverified class.
 e1_verdict_overall() {
   dry && { echo "DRY-RUN (nothing was measured)"; return 0; }
-  local c s r w sc out='' ow
+  local c s r w sc out='' ow uv=''
   c=$(e1_verdict_continuity); s=$(e1_verdict_security); r=$(e1_verdict_restoration)
   w=$(_e1_worst "${c%% *}" "${s%% *}" "${r%% *}")
+  [ "${c%% *}" != UNVERIFIED ] || uv="$uv continuity"; [ "${s%% *}" != UNVERIFIED ] || uv="$uv security"; [ "${r%% *}" != UNVERIFIED ] || uv="$uv restoration"
   sc=$(e1_stop_condition)
-  # a STOPPED run is FAIL, except when its worst verdict is UNVERIFIED (e.g. log delivery not shown, ambiguous attribution): then UNVERIFIED
-  if [ -n "$sc" ]; then case $w in UNVERIFIED) echo "UNVERIFIED (stopped: $sc; security: ${s%% *})"; return 0 ;; *) echo "FAIL (stopped: $sc)"; return 0 ;; esac; fi
+  if [ -n "$sc" ]; then
+    if [ "$w" = UNVERIFIED ] && e1_stop_unverified_only; then echo "UNVERIFIED (stopped: $sc; unverified:${uv})"; else echo "FAIL (stopped: $sc)"; fi
+    return 0
+  fi
   ow=$(e1_owner_outstanding)
-  case " $ow " in *" spend-over-console-cap "*) echo "FAIL (owner-confirmed spend exceeds the \$$D2_CONSOLE_CAP_USD Console cap)"; return 0 ;; esac
+  case " $ow " in
+  *" spend-over-console-cap "*) echo "FAIL (owner-confirmed spend exceeds the \$$D2_CONSOLE_CAP_USD Console cap)"; return 0 ;;
+  *" spend-over-stop-threshold "*) echo "FAIL (owner-confirmed spend exceeds the \$$D2_STOP_USD harness STOP threshold)"; return 0 ;;
+  esac
   case $w in
   PASS | PENDING-OWNER)
     [ "${r%% *}" = PASS ] || out="$out final-accounting"
@@ -1403,6 +1478,8 @@ e1_step_report() {
   echo "== aggregate (computed from the per-sandbox lines above)"
   grep ' AGGREGATE ' "$E/obs/gates.txt" 2>/dev/null
   echo "universal_automatic_recovery=$(universal_claim)"
+  d2_evidence_scan >"$E/obs/evidence-scan.txt"   # before the verdicts, which read its result (round 5)
+  echo "e1: $(cat "$E/obs/evidence-scan.txt")"
   echo "e1_verdict_continuity=$(e1_verdict_continuity)"
   echo "e1_verdict_security=$(e1_verdict_security)"
   echo "e1_verdict_restoration=$(e1_verdict_restoration)"
@@ -1414,7 +1491,6 @@ e1_step_report() {
   if dry; then echo "e1: cross-sandbox R1 check (recorded only): dry-run, not measured"
   elif [ -s "$E/obs/r1-foreign-flags.txt" ]; then echo "e1: FLAG (recorded only): probe-shaped records inside the other sandbox's window, or overlapping windows: $(tr '\n' ';' <"$E/obs/r1-foreign-flags.txt")"
   else echo "e1: cross-sandbox R1 check (recorded only): no probe-shaped record inside the other sandbox's windows; per-sandbox logs scoping remains a hypothesis"; fi
-  d2_evidence_scan
 }
 
 # ---------------------------------------------------------------- loader robustness (review S6): drop every loaded definition E1 never reaches

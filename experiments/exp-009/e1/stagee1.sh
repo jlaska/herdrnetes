@@ -38,7 +38,7 @@ D1_RUNDIR=run-e1; export D1_RUNDIR
 RUN=$1 STEP=$2 ARG=${3:-}
 case $STEP in net:*) ARG=${STEP#net:}; STEP=net ;; esac
 [[ $ARG =~ ^[A-Za-z0-9_-]{0,32}$ ]] || { echo "bad arg" >&2; exit 2; }
-case $STEP in cleanup | report) unset IDP_CIDRS ;; esac
+case $STEP in cleanup | final | report) unset IDP_CIDRS ;; esac
 if [ -n "${IDP_CIDRS+x}" ] && [ "$STEP" != idp ]; then echo "refusing: IDP_CIDRS is accepted only on the 'idp' step (got step '$STEP')" >&2; exit 2; fi
 if [ -n "${IDP_CIDRS+x}" ] && [ -n "${IDP_CIDR:-}" ]; then echo "refusing: IDP_CIDR and IDP_CIDRS are mutually exclusive" >&2; exit 2; fi
 # shellcheck source=lib-e1.sh

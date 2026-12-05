@@ -44,7 +44,11 @@ and every reused piece is either sourced unchanged or changed by an asserted, co
 - **OD-9g, workspace.** Reuse workspace `exp008d`, subject to (a) a clean baseline verification and (b) completion of the outstanding D2
   credential cleanup. (a) is `e1_baseline_check` at `pre`: read-only, from the D1/D2 `pre` inventory (sandbox list, Sandbox CRs, namespaces,
   PVs, providers, profiles; no new cluster call); a leftover exp008d/exp009e sandbox or CR, run namespace (Herdr pods), workspace or run PVC,
-  run provider or the D2 profile, or a failed listing, STOPs before any create. (b) is the approval-record key `d2_owner_checklist_complete`,
+  run provider or the D2 profile, or a failed listing, STOPs before any create. A listing counts as failed when it carries error text
+  (kubectl/openshell errors, klog lines, the network-preflight-only marker), when the namespace listing lacks `kube-system`, or when a client
+  timeout was recorded during `pre`; an empty sandbox, Sandbox CR or PV listing is legitimate. The baseline is evaluated at `pre`, so `pre`
+  must run immediately before the creates (the checklist allows only the owner's provider/profile step in between, and `scan0` re-checks
+  that the run provider does not yet exist). (b) is the approval-record key `d2_owner_checklist_complete`,
   which must read exactly `key-revoked,spend-confirmed,authentik-app-password-removed,membership-removed,gateway-generation-checked,t8-vii-counts-recorded,cli-logged-out`.
 - **Owner-accepted (no longer proposals):** the sandbox names `exp009e-<RUN>-{agent,counter}`; the Herdr 0.9.4 -> 0.9.5 upgrade (H_A
   baseline, D-T5b); the role-bound create and delete forms; the late duplicate denial STOP; the 5 s probe separation; the counter executable
@@ -63,9 +67,25 @@ first: FAIL, UNVERIFIED, INCOMPLETE, NOT-DEMONSTRATED, PENDING-OWNER, PASS.
   attribution (correction 2) is UNVERIFIED with a named `security-unverified:ambiguous-attribution:*` reason.
 - **restoration:** the write-once original verdict plus the latest final accounting (PENDING-OWNER until the final accounting shows
   `matches-pre`).
-- **overall:** FAIL when any verdict is FAIL, the owner-confirmed spend exceeds the $5 Console cap, or the run STOPped (UNVERIFIED when the worst
-  verdict is UNVERIFIED). It is never an unqualified PASS while the final accounting or the owner's confirmations (`$HX/owner-confirmation-e1`:
-  cleanup, credentials, spend) are outstanding: it then reads `PASS-PENDING-OWNER (outstanding: ...)`, naming each item.
+- **overall:** FAIL when any verdict is FAIL, or the owner-confirmed spend exceeds the $1.60 harness STOP (`spend-over-stop-threshold`) or the
+  $5 Console cap (`spend-over-console-cap`) (design E-10: spend within $1.60 STOP / $5 cap), or the run STOPped. A STOPped run reads UNVERIFIED
+  (naming the unverified components) only when EVERY recorded STOP condition is of the unverified class: an incomplete secret scan, a
+  cross-wiring finding that is itself unverified or unmeasured, an R1 failure classified unverified or ambiguous, counter or M3 unmeasured, and
+  the STOP message is one of those; any other condition (spend, refusal, third sandbox, wall clock, binding, a FAIL) makes it FAIL. It is never
+  an unqualified PASS while the final accounting or an owner confirmation is outstanding: it then reads `PASS-PENDING-OWNER (outstanding: ...)`,
+  naming each item (`final-accounting`, `owner-cleanup-confirmation`, `credential-confirmation`, `gateway-audit-counts`, `spend-confirmation`).
+- The **local evidence scan** (`d2_evidence_scan`) runs before the verdicts: a key or JWT shape in the evidence is security FAIL, an incomplete
+  scan UNVERIFIED.
+- **Owner confirmation record** `$HX/owner-confirmation-e1` (owner-written after the final accounting; hardened like the approval record:
+  owner-owned, not group/world-writable, at most 1024 bytes, printable ASCII, no blank line, exactly these lines, each once):
+  `E1-owner-confirmation`, `run=<RUN>`, `provider_profile_deleted=yes`,
+  `credentials_cleaned=key-revoked,authentik-app-password-removed,membership-removed,cli-logged-out`, `t8_vii_counts_recorded=yes` (the D-T8 (vii)
+  gateway audit counts), `spend_confirmed_usd=<decimal > 0>`. An invalid record confirms nothing.
+- **Restoration accounting and failed listings:** the residue inventory records a failed listing as `list-failed:<kind>`; the restoration verdict
+  is then INCOMPLETE, never `matches-pre`.
+- **Registrations:** a registration that does not identify its sandbox (null or absent argv, or no argv[1]) is UNVERIFIED (ambiguous
+  attribution); a structurally malformed one (a session that is not JSON, an argv or sandbox element of the wrong type) stays
+  `fail:crosswire-registration-malformed` / `-session-unreadable` (FAIL). Both STOP.
 
 ## S-B assumptions and the counter image variant (correction 3)
 
@@ -87,7 +107,7 @@ The offline evidence that the variant keeps these is `experiments/exp-009/counte
 | E1-02 | `_e1_sub_fn d1_init` | Evidence under `$HX/run-e1/<RUN>` (asserted delta); never mixed with D1 or D2 runs | 2.1 item 1 |
 | E1-03 | `_e1_sub_fn render_all`, `step_pre` | Baseline Herdr image **H_A** (VERSIONS.md 2b: 0.9.4) so that D-T5b is H_A to H_B with no rollback event | 3.2 |
 | E1-04 | `_e1_rebind_all`, `e1_use`, `e1_as`, dispatchers | Two-sandbox RUN state: per sandbox name, recorded id, workload pod, identity baseline, acks, inputs, ledger in `$E/sbx/<role>`; `meta` and a `run= sandbox= role=` first line on every per-sandbox E1 record; role-specific D1 (counter) or D2 (agent) `fetch_acks`, `ident_capture`, `ident_cmp`, `type_when_ready`, `verify_ack`, `probe_delivery` | 2.1 item 1 |
-| E1-05 | `e1_approval_check`, `e1_approval_gate`, `d1_full_approval_ok` | Live reads only `$HX/owner-approval-e1`: header `E1-approved-by-owner`, exactly 30 keys once each (D2's 20 plus `events`, `counter_img` and per sandbox `sa_/sb_{sandbox,role,expected_key_form,expected_exe}`); `h_a_approved=1`; `wall_max_s=21600` (OD-7); revision rule extended to exp-009. Never falls back to the D2 or D1 record | 2.1 item 3, 7 |
+| E1-05 | `e1_approval_check`, `e1_approval_gate`, `d1_full_approval_ok` | Live reads only `$HX/owner-approval-e1`: header `E1-approved-by-owner`, exactly 31 keys once each (D2's 20 plus `events`, `counter_img`, `d2_owner_checklist_complete` and per sandbox `sa_/sb_{sandbox,role,expected_key_form,expected_exe}`); `h_a_approved=1`; `wall_max_s=21600` (OD-7); revision rule extended to exp-009. Never falls back to the D2 or D1 record | 2.1 item 3, 7 |
 | E1-06 | `e1_bind_load`, `e1_bind_check`, `e1_expected_form` | Per-sandbox bindings, checked against the fixed role table at start and re-checked at every use. Named STOPs (below). `absent` is accepted only for the slot whose role is `counter` | 2.1 item 3 |
 | E1-07 | `_e1_O_create`, `e1_build_create` | **Role-bound create (OD-9c widening):** S-A the D2 form, exactly one run-bound `--provider` right after `--from <agent image>`; S-B `--from <counter image>`, no provider, the D1 counter argv. Element-by-element comparison with the recorded argv; one create per role; a third create, an unrecorded name, the other role's name, `--provider=`, a second provider, `--driver-config*`, `--policy`, `--upload`, `--keep`, `--no-keep`, `--forward`, `--expose`, `--editor` refused; S0 clean required, and S1a-counter clean for S-A | 2.1 item 2 |
 | E1-08 | `O` | `sandbox exec` (C-04a fixed X5), `logs` (C-04b fixed form), `get` and `delete` only for the selected one of the two recorded sandboxes, through the unchanged D2/D1 forms; no sandbox call without a selected sandbox | 2.1 item 3 |
@@ -207,4 +227,5 @@ cd experiments/exp-009 && env -i HOME=$HOME PATH=<uv>:/usr/bin:/bin KUBECONFIG=/
 cd experiments/exp-008/stage-d && env -i ... bash tests/d2/run.sh; bash tests/d1/run.sh; bash tests/d1/scan.sh
 ```
 
-Results, environment and counts: [reports/impl-e1.md](reports/impl-e1.md).
+The stub `all` loop (dry-run and stub-exec only) runs every step except `final`, which needs a sealed original verdict and is exercised
+separately by the tests. Results, environment and counts: [reports/impl-e1.md](reports/impl-e1.md).
