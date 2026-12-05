@@ -19,7 +19,8 @@ experiments/exp-009/e1/stagee1.sh --live, under $HX/owner-approval-e1 (header E1
 
 Scope: the steps pre, apply, net dns, idp, net verify, herdr, scan0, create-b, create-a, attach, r1pre, t4a, t5b, t4b, t8,
 cleanup, final, report, in this order, once each, except that cleanup, final (read-only, records restoration-final-<k>) and report
-may be repeated. Global STOP rule: after any STOP, refusal, CLI timeout, wall-clock limit or $1.60 spend STOP, only cleanup may run,
+may be repeated. Before idp, I approve the measured /32 set (IDP_CIDRS) from net dns; idp runs only with the set I approved.
+Global STOP rule: after any STOP, refusal, CLI timeout, wall-clock limit or $1.60 spend STOP, only cleanup may run,
 then my owner steps, then final and report. Workspace exp008d only, under OD-9g: (a) the clean-baseline verification at pre passes
 and (b) the D2 credential cleanup is complete (my attestation d2_owner_checklist_complete in the approval record).
 
@@ -63,7 +64,9 @@ restoration verdict stays as written.
 NOT authorized: any other step or flag; a third sandbox or a second provider; any create flag outside the recorded forms;
 --driver-config*, --policy, --upload, --keep, --forward, --expose; another workspace; per-repository or external PVCs (EXP-009-W1);
 gateway, cluster, Kata or NetworkPolicy changes; a Herdr plugin or broker; rollback or other events; retries after a STOP; any
-credential handling by the agent; posting results without my approval; merging any PR.
+credential handling by the agent; posting results without my approval (I post the sanitized report, or approve its exact text
+first); merging any PR. No overall PASS is claimed until my owner-confirmation record $HX/owner-confirmation-e1 is complete, including
+t8_vii_counts_recorded=yes; until then the overall verdict is at best PASS-PENDING-OWNER.
 ```
 
 ## B. Execution checklist (ordered)
@@ -77,7 +80,7 @@ is `cleanup` (B23), followed by the owner steps (B24), then `final` (B25) and `r
 | # | Who | Step | Command or stage | Evidence | STOP point |
 |---|---|---|---|---|---|
 | B1 | owner | #68, #69 and #80 merged; the authorized commit is on main | GitHub; the owner checks `git branch --contains <COMMIT>` lists main | merge commits | missing: do not proceed |
-| B2 | owner, agent | Counter image (PR #81, branch `agent/exp009-counter-image`, being revised) | see "Counter image prerequisite" below | workflow job summary, validate.sh output, the E1 pin commit | any failed gate: do not proceed |
+| B2 | owner, agent | Counter image (PR #81, branch `agent/exp009-counter-image`) | see "Counter image prerequisite" below | workflow job summary, validate.sh output, the E1 pin commit | any failed gate: do not proceed |
 | B3 | owner | D2 owner checklist complete (OD-9g b): key revocation, spend confirmation, Authentik app password removal, membership removal, gateway generation check, t8(vii) counts, CLI logout | `experiments/exp-008/stage-d/d2/reports/owner-audit-checklist.md` | the owner's records | the approval record must attest it |
 | B4 | owner | `allow_driver_config` is disabled on the gateway (OD-9a) | owner, read-only, by the owner's own means | owner note | enabled: do not proceed |
 | B5 | agent | Offline regression at the authorized commit | `tests/e1/run.sh`, `exp-008/stage-d/tests/d2/run.sh`, `tests/d1/run.sh`, `tests/d1/scan.sh` (env -i) | suite counts | any FAIL |
@@ -112,11 +115,11 @@ owner-confirmed spend over $1.60 or $5; UNVERIFIED only when every STOP conditio
 
 ### Counter image prerequisite (B2, PR #81)
 
-1. Agent (PR #81, being revised): the image source, `validate.sh` and an inactive publishing workflow. So far `validate.sh` has run only
-   against a LOCAL build.
+1. Agent (PR #81): the image source, `validate.sh`, `tests/mutation-controls.sh` and an inactive publishing workflow. Before
+   publication, `validate.sh` and the mutation controls have run only against a LOCAL build (results in the PR #81 README).
 2. Owner: installs the inactive workflow and dispatches it (agents have no workflow scope).
-3. Workflow: builds, pushes `exp009-counter-py1` and re-validates the pushed digest itself; the digest is taken from the workflow's job
-   summary, never from a local build.
+3. Workflow: builds, pushes `exp009-counter-py1` and re-validates the pushed digest itself. Its job summary is default-negative ("DO NOT
+   PIN"). The digest is taken only from a job summary that also carries the "VALIDATED" line, never from a local build or a failed run.
 4. Owner or agent (on the owner's instruction): pulls that published digest and runs `experiments/exp-009/counter-image/validate.sh` (from PR #81)
    against it with `--base` set to the EXP-006 digest (`9c8fc9d0...7a16`). This is a hard gate: no pin unless it passes.
 5. Agent: pins the job-summary digest in `experiments/exp-009/e1/k8s/sandbox-counter-e1.env` in a reviewed commit; owner reviews and

@@ -442,7 +442,10 @@ oc; chmod 660 "$HXD/owner-confirmation-e1"; r=$(runstep report); has "a group-wr
 k=sk; k="$k-ant-"; echo "${k}api03-$(printf 'X%.0s' {1..30})" >"$HXD/run-e1/$RUNID/raw/leak.txt"; r=$(runstep report); RL=$(cat "$SC/step.out")
 has "an evidence key shape: security FAIL" "e1_verdict_security=FAIL (evidence-secret-shape)" "$RL"; has "  ...overall FAIL" "e1_verdict_overall=FAIL (" "$RL"
 [ "$(grep -n 'evidence-scan=' <<<"$RL" | head -n 1 | cut -d: -f1)" -lt "$(grep -n 'e1_verdict_continuity=' <<<"$RL" | cut -d: -f1)" ] && ok "  ...the evidence scan is reported before the verdicts" || bad "evidence scan order"
-rm -f "$HXD/run-e1/$RUNID/raw/leak.txt" "$Ee/obs/evidence-secret-hit"
+rm -f "$HXD/run-e1/$RUNID/raw/leak.txt"   # the owner redacts the evidence; the stale hit file is left in place on purpose (round 6)
+r=$(runstep report); RL=$(cat "$SC/step.out")
+hasnt "round 6: after redaction a clean re-scan clears the evidence FAIL (the report removes the stale hit file first)" "evidence-secret-shape" "$RL"
+has "  ...and the re-scan is clean" "evidence-scan=clean" "$RL"
 # review round 5: a failed residue listing leaves the accounting INCOMPLETE, never matches-pre
 touch "$SIM/h/fail-pv-list"; r=$(runstep final); rm -f "$SIM/h/fail-pv-list"; has "a failed residue listing is recorded" "list-failed:pvs" "$(cat "$Ee/obs/residue.txt")"
 r=$(runstep report); has "  ...restoration INCOMPLETE, never PASS" "e1_verdict_restoration=INCOMPLETE (residue listing failed: list-failed:pvs)" "$(cat "$SC/step.out")"
@@ -579,6 +582,8 @@ chk "agentkey: S-A with expected form absent is refused (form bound to role)" fa
 chk "agentkey: S-B with expected form placeholder is refused" fail:expected-key-form-not-bound "$(printf "$AKB" >"$XV"; L1 dry-run "e1_use counter; printf 'pid=200\nprocstart=5252\n' >\"\$E/b\"; e1_agentkey_verdict '$XV' 0 placeholder \"\$E/b\" counter" 2>/dev/null | tail -n 1)"
 from t8; o=$(L1 stub-exec 'd2_evidence_scan >"$E/obs/evidence-scan.txt"; e1_verdict_security; echo "t8 counter (x): foreign_window_records=1 windows_overlap_other=no" >"$E/obs/r1-foreign-flags.txt"; e1_verdict_security; e1_verdict_continuity; e1_verdict_overall' 2>&1)
 chk "security PASS on the complete stub run (before cleanup)" PASS "$(sed -n 1p <<<"$o")"
+o6=$(from t8; L1 stub-exec 'echo "evidence-scan=INCOMPLETE (no evidence directory)" >"$E/obs/evidence-scan.txt"; rm -f "$E/obs/evidence-secret-hit"; e1_verdict_security' 2>&1 | tail -n 1)
+chk "round 6: a scan result other than clean, with no hit file, makes security UNVERIFIED" "UNVERIFIED (evidence-scan-not-clean)" "$o6"
 has "correction 2: a cross-sandbox log flag makes security UNVERIFIED with a named ambiguous-attribution reason" "UNVERIFIED (security-unverified:ambiguous-attribution:cross-sandbox:" "$(sed -n 2p <<<"$o")"
 chk "  ...never continuity window-limited or not-demonstrated" PASS "$(sed -n 3p <<<"$o")"
 has "  ...and overall is UNVERIFIED, never PASS" "UNVERIFIED (continuity: PASS; security: UNVERIFIED; restoration: INCOMPLETE)" "$(sed -n 4p <<<"$o")"

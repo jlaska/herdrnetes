@@ -46,9 +46,10 @@ and every reused piece is either sourced unchanged or changed by an asserted, co
   PVs, providers, profiles; no new cluster call); a leftover exp008d/exp009e sandbox or CR, run namespace (Herdr pods), workspace or run PVC,
   run provider or the D2 profile, or a failed listing, STOPs before any create. A listing counts as failed when it carries error text
   (kubectl/openshell errors, klog lines, the network-preflight-only marker), when the namespace listing lacks `kube-system`, or when a client
-  timeout was recorded during `pre`; an empty sandbox, Sandbox CR or PV listing is legitimate. The baseline is evaluated at `pre`, so `pre`
-  must run immediately before the creates (the checklist allows only the owner's provider/profile step in between, and `scan0` re-checks
-  that the run provider does not yet exist). (b) is the approval-record key `d2_owner_checklist_complete`,
+  timeout was recorded during `pre`; an empty sandbox, Sandbox CR or PV listing is legitimate. The baseline is evaluated once, at `pre`. Between
+  `pre` and the creates come the harness's own `apply`, `net dns`, `idp`, `net verify`, `herdr` and `scan0`, none of which creates a sandbox,
+  PVC or provider, and then the owner's provider/profile step. `scan0` re-checks only that the run provider does not yet exist, so the
+  baseline is a snapshot from before those steps. (b) is the approval-record key `d2_owner_checklist_complete`,
   which must read exactly `key-revoked,spend-confirmed,authentik-app-password-removed,membership-removed,gateway-generation-checked,t8-vii-counts-recorded,cli-logged-out`.
 - **Owner-accepted (no longer proposals):** the sandbox names `exp009e-<RUN>-{agent,counter}`; the Herdr 0.9.4 -> 0.9.5 upgrade (H_A
   baseline, D-T5b); the role-bound create and delete forms; the late duplicate denial STOP; the 5 s probe separation; the counter executable
