@@ -107,7 +107,7 @@ count check lines; exit 1 on any FAIL.
 | E7 | image `Env` is present (non-empty) and names no key, token or secret |
 | E8b | `ldconfig -p` of the image differs from the base's only by added `libexpat` entries (gates the `/etc/ld.so.cache` change in E8) |
 | E8 | every path the added layer adds, removes or changes is allowed by the rules below; `find` must exit 0 in both listings |
-| E9 | `md5sum -c` of each pin's installed files against its dpkg `.md5sums`, restricted to the files its `.list` names (the slim base's dpkg `path-exclude` leaves most of `/usr/share/doc`, man pages and locales out); reported as checked/listed |
+| E9 | `md5sum -c` of each pin's files against its dpkg `.md5sums`. A file is skipped only if it is absent from disk AND matches the image's own dpkg `path-exclude` patterns and no `path-include` pattern (the slim base drops most of `/usr/share/doc`, man pages and locales); reported as checked/listed and `excluded-absent <n>` |
 | E10 | each pin's conffiles (dpkg status `Conffiles:` hashes, at least `/etc/python3.13/sitecustomize.py`) are unmodified |
 | T1 | `counter.sh /tmp/out` (the S-B argv form) writes `identity`: pid, start equal to the live `/proc/<pid>/stat` starttime, 16-hex nonce |
 | T2a | while it runs, `/proc/<pid>/exe` is `/usr/bin/bash` and argv[1] is `/usr/local/bin/counter.sh` (E1 `E1_EXE_COUNTER`) |
@@ -205,11 +205,21 @@ Local validation by the orchestrating agent on 2026-12-05 (UTC), on a Fedora 44 
 base anonymously by digest. Every `validate.sh` container ran with `--network=none --pull=never`. A local build id is **not** a
 publication digest: only the digest that the owner-dispatched workflow pushes may be pinned.
 
-These values are from `f05d8d7` (Containerfile with the libexpat1 pin, unchanged since; validate.sh with per-pin E5, the
-prefix-based E8 and unique ids, plus the E8 allowlist entry for the python3.13-minimal preinst marker described below). The
-next revision replaced the E8 prefixes with exact rules and added E8b, E9 and E10 and six mutants, so validate.sh and
-`tests/mutation-controls.sh` must be re-run on the same image; new results pending. PASS/FAIL/SKIP figures count
-recorded check **lines**, not unique ids. The previous revision's results (`7a2902b`: variant 28/0/0, base 14/7/4) are superseded.
+These values are from the current revision: the Containerfile is unchanged since `f05d8d7`, and validate.sh has the exact E8
+rules, E8b, E9 and E10 plus the two real-run fixes described below. PASS/FAIL/SKIP figures count recorded check **lines**, not
+unique ids. Earlier results are superseded: `7a2902b` (variant 28/0/0, base 14/7/4) and `f05d8d7` (variant 33/0/0, base
+14/11/7, 7 mutants).
+
+**Real-run fixes to the exact E8 and E9 (2026-12-05).** Their first run on the real build failed the clean variant for two
+validator reasons. Neither was an image problem.
+- E8: `find` could not enter `/var/cache/apt/archives/partial` (owner `_apt`, mode 0700), because the listing runs as uid 0
+  with all capabilities dropped. E8 failed closed on find's non-zero status, as designed. The listing run now adds back only
+  `DAC_READ_SEARCH`, which allows reading but not writing. With that, find exits 0 in both listings and there are 0 offenders.
+  None of the derived state-file names had to be added.
+- E9: dpkg keeps path-excluded files in a package's `.list` and `.md5sums` but never writes them. The earlier assumption that
+  they drop out of `.list` was wrong, so `md5sum -c` failed on missing `/usr/share/doc` files. E9 now skips a file only when
+  it is absent from disk AND matches one of the image's own `path-exclude` patterns and no `path-include` pattern. It reports
+  `excluded-absent <n>` per pin. A missing file outside the exclusions still FAILs.
 
 **E8 finding on the first real build.** The first run of E8 on a real build flagged two paths the package-derived allowlist had
 not foreseen: the directory `/var/lib/python` and the empty file `/var/lib/python/python3.13_installed`. `python3.13-minimal.preinst`
@@ -219,20 +229,21 @@ marker (allowed), a non-empty marker and another file under `/var/lib/python` (b
 
 | Item | Value |
 |---|---|
-| Date, host, podman version | 2026-12-05T17:53Z, Fedora 44 workstation, podman 5.8.9 |
+| Date, host, podman version | 2026-12-05T18:19Z (validation) and 18:2xZ (mutants), Fedora 44 workstation, podman 5.8.9 |
 | Base image id (local) | `c295a1ecad26` (pulled by digest `sha256:9c8fc9d0…7a16`) |
 | Local image id | `f76111acaba3` (local build only; not a pin) |
 | Manifest (`/usr/share/exp009-counter-manifest.txt`) | exactly the four pins: `libexpat1=2.9.0-1~deb13u1`, `libpython3.13-minimal=3.13.5-2+deb13u5`, `python3-minimal=3.13.5-1`, `python3.13-minimal=3.13.5-2+deb13u5` |
 | Base layers / image layers | 6 / 7 (+1); every base layer is preserved as a prefix (E4) |
-| E8 added-layer paths | 698 differing listing lines, 386 dpkg-listed paths, 0 offenders |
+| E8 added-layer paths | 687 differing paths, 386 dpkg-listed paths, 0 offenders; `find` rc 0 in both listings |
+| E8b, E9, E10 | ldconfig differs only by `libexpat.so.1` and `libexpatw.so.1`. md5sums: libexpat1 3/6, libpython3.13-minimal 289/292, python3-minimal 10/15, python3.13-minimal 4/8 checked and OK; the remaining 3, 3, 5 and 4 are absent `path-exclude`d docs. Conffile `/etc/python3.13/sitecustomize.py` unmodified. |
 | Size delta | +19,183,922 B (18.3 MiB; podman local sizes) |
-| Negative control (base): PASS / FAIL / SKIP, failing ids | 14 / 11 / 7 check lines, exit 1. Failing: E5a–E5e, P1, P2a, P2b, P3, P4, P5. Every E (other than E5) and T check PASS; base-relative checks SKIP. |
-| Variant: PASS / FAIL / SKIP | 33 / 0 / 0 check lines, exit 0 |
-| T4 interval min / median / max (s) | 1.0005 / 1.0010 / 1.0011 over 16 intervals |
+| Negative control (base): PASS / FAIL / SKIP, failing ids | 14 / 13 / 8 check lines, exit 1. Failing: E5a–E5e, E9, E10 (no pins installed), P1, P2a, P2b, P3, P4, P5. Every other E check and every T check PASS; base-relative checks SKIP. |
+| Variant: PASS / FAIL / SKIP | 36 / 0 / 0 check lines, exit 0 |
+| T4 interval min / median / max (s) | 1.0002 / 1.0010 / 1.0013 over 16 intervals |
 | T2 executable identity | `exe=/usr/bin/bash`, `argv1=/usr/local/bin/counter.sh`, uid 1000; counter.sh and entrypoint sha256 equal the EXP-006 repo copies and the base |
 | P2 python3 | `/usr/bin/python3` resolves to `/usr/bin/python3.13` (realpath equals `/proc/self/exe`); Python 3.13.5 |
 | P3 X5 output (workload form) | `probe_key_form=absent disallowed_host=blocked:gaierror:-3 anthropic_from_python=blocked:gaierror:-3`. `d2_x5_verdict` passes on the kubectl boundary. The mediated `blocked:PermissionError:13` result and its OCSF record can only be shown live. |
-| Mutation controls (`tests/mutation-controls.sh`) | PASS 7 / FAIL 0. control: no FAIL. counter-byte: E3a E3c E8. counter-tick: E3a E3c E8 T3 T4. extra-file: E8. user-root: E1a E1b E2b T2b. entrypoint: E2a E2b E6a E6b. extra-pkg: E5g E8. Each observed set contains the expected ids (extras: T3, T2b, E6b). Mutant images removed afterwards. |
+| Mutation controls (`tests/mutation-controls.sh`) | PASS 13 / FAIL 0. Each mutant's FAIL ids equal the expected set exactly, and every E8 mutant's offenders equal the expected paths: control (none); counter-byte (E3a E3c E8: `/usr/local/bin/counter.sh`); counter-tick (E3a E3c E8 T3 T4); extra-file (E8: `/usr/bin/exp009-extra`); user-root (E1a E1b E2b T2b); entrypoint (E2a E2b E6a E6b); extra-pkg (E5g E8: `/usr/lib/exp009-extra/data`, `/var/lib/dpkg/info/exp009-extra.list`); pyc-planted (E8: an orphan `exp009evil.cpython-313.pyc` and a wrong-version `os.cpython-312.pyc`); base-modified (E8: `/usr/bin`, `/usr/bin/tmux`); etc-new (E8: `/etc/exp009-extra`); state-drop (E8: `/var/lib/dpkg/info/evil.postinst`, `/var/lib/apt/evil`); conffile (E10); owned-modified (E9). Mutant images removed afterwards. |
 | Published digest (after the workflow) | pending publication |
 | validate.sh against the published digest (hard gate before any pin) | pending publication |
 
@@ -336,15 +347,9 @@ Decision: approve / decline: ________   SOURCE_SHA: ____________________________
     classic docker image store both are the config digest. If the runner uses the containerd image store, `.Id` may be a
     manifest or index digest and the comparison may fail closed after the push. That is a safe failure but a wasted tag, and
     it is not pinned.
-- The exact E8 rules, E8b, E9 and E10 have run only in `--self-test` and against offline stand-ins. The previous,
-  prefix-based E8 passed on the real build (`f05d8d7`), but its listing was not saved, so the exact state-file names here are
-  derived from apt and dpkg behaviour. Expect the next real run to name any state file this list missed; each is reviewed and
-  added by exact name or the image is fixed.
-- E9 assumes that the slim base's dpkg `path-exclude` removes excluded files from each pin's `.list` (dpkg's documented
-  behaviour) and that every installed file is in `.md5sums`. If a pin's `.list` names a file that is not on disk, E9 fails.
-- The six new mutants (`pyc-planted`, `base-modified`, `etc-new`, `state-drop`, `conffile`, `owned-modified`) have not been
-  built. The first seven passed on `f05d8d7` with the now-exact expected sets. `owned-modified` needs
-  `/usr/share/doc/libexpat1/copyright` in libexpat1's `.list` (kept by `path-include`); its build fails otherwise.
+- E9's exclusion matching uses shell `case` patterns, where `*` also matches `/`. That is the same as dpkg's fnmatch
+  without `FNM_PATHNAME`. A file that is excluded but present on disk is still checked.
+- A pin at a different version (E5a–E5d) cannot be built offline and has no mutant.
 - The workflow's prune and pull: on a runner with the containerd image store, `docker system prune -af` and the `.Id`
   comparison may behave differently; any difference fails closed after the push and leaves the summary at DO NOT PIN.
 - The pins come from the live archive and will go stale on the next python3.13, python3-defaults or expat update. If the

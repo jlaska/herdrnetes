@@ -230,8 +230,10 @@ ocsf_records() { # ocsf_records <binary path> <epoch> -> one synthetic DENIED re
 # not compared; an added or removed directory, or one whose type, mode or owner changed, is. Pruned: the kernel and engine
 # mounts (/proc, /sys, /dev), the tmpfs /tmp, and the files the engine itself creates or bind-mounts per container
 # (/etc/hosts, /etc/hostname, /etc/resolv.conf, /run/.containerenv, /run/secrets, /.dockerenv). It is run as uid 0 so that
-# root-only directories are listed too, and without --read-only because podman's --read-only also mounts tmpfs over /run and
-# /var/tmp, which would hide them. find's exit status and its first error lines are appended as `__exp009_find_*` lines; a
+# root-only directories are listed too, with the single read-only capability DAC_READ_SEARCH added back (all others stay
+# dropped) so that directories owned by another user with mode 0700, such as apt's /var/cache/apt/archives/partial (owner
+# _apt), can be read. That was observed on the first real run (find: Permission denied). The run has no --read-only because
+# podman's --read-only also mounts tmpfs over /run and /var/tmp, which would hide them. find's exit status and its first error lines are appended as `__exp009_find_*` lines; a
 # non-zero status fails E8 (an unreadable directory would otherwise hide changes).
 # shellcheck disable=SC2016 # expanded by the container's sh / find
 LISTSH='find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /tmp -o -path /etc/hosts -o -path /etc/hostname -o -path /etc/resolv.conf -o -path /run/.containerenv -o -path /run/secrets -o -path /.dockerenv \) -prune -o ! -type d -printf "%y\t%m\t%U:%G\t%s\t%T@\t%l\t%p\n" -o -type d -printf "%y\t%m\t%U:%G\t-\t-\t-\t%p\n" 2>/tmp/exp009-find.err; rc=$?; head -n 5 /tmp/exp009-find.err | sed "s/^/__exp009_find_err /"; echo "__exp009_find_rc $rc"'
@@ -327,19 +329,38 @@ ld_verdict() {
 # Integrity of the pins inside the image (E9, E10). Both read files that live in /var/lib/dpkg, which E8 allows the layer to
 # write: a change that rewrites a file AND its recorded hash in the dpkg database is not detected by them.
 # E9: md5sum -c of each pin's /var/lib/dpkg/info/<pin>[:arch].md5sums (dpkg's per-file hashes; conffiles are not in them),
-# restricted to the files the pin's .list says are installed: the base image's dpkg path-exclude (a slim image drops most of
-# /usr/share/doc, man pages and locales) leaves those out of the .list, so they are not on disk and are not checked.
+# every entry is checked, except a file that is ABSENT from disk AND matches one of the image's own dpkg `path-exclude`
+# patterns (/etc/dpkg/dpkg.cfg.d/*) and no `path-include` pattern. The slim base excludes most of /usr/share/doc, man pages and
+# locales. dpkg still lists such files in .list and .md5sums but never writes them, which was observed on the first real run.
+# A missing file outside the exclusions, a present excluded file that differs, and any other mismatch all FAIL. Patterns match
+# as dpkg's fnmatch does (`*` also matches `/`). The reported count is checked/total, with the number skipped as excluded.
 IFS= read -r -d '' MD5SH <<'SH' || true
 rc=0
+EXC=$(cat /etc/dpkg/dpkg.cfg.d/* 2>/dev/null | awk '$1 == "path-exclude" {print $2}')
+INC=$(cat /etc/dpkg/dpkg.cfg.d/* 2>/dev/null | awk '$1 == "path-include" {print $2}')
+[ -n "$EXC" ] || echo "note: no dpkg path-exclude patterns found; nothing is skipped"
+# set -f only while the patterns are word-split, so they are never expanded as file globs
+excluded() {
+  set -f; e=1
+  for pat in $EXC; do case $1 in $pat) e=0 ;; esac; done
+  if [ "$e" = 0 ]; then for pat in $INC; do case $1 in $pat) e=1 ;; esac; done; fi
+  set +f
+  [ "$e" = 0 ]
+}
 for p in "$@"; do
   m=; l=
   for c in "/var/lib/dpkg/info/$p.md5sums" /var/lib/dpkg/info/"$p":*.md5sums; do [ -f "$c" ] && m=$c; done
   for c in "/var/lib/dpkg/info/$p.list" /var/lib/dpkg/info/"$p":*.list; do [ -f "$c" ] && l=$c; done
   if [ -z "$m" ] || [ -z "$l" ]; then echo "$p md5sums-or-list-missing"; rc=1; continue; fi
-  awk 'NR == FNR {l[$0] = 1; next} ("/" $2) in l' "$l" "$m" >/tmp/exp009-md5
+  : >/tmp/exp009-md5; x=0
+  while IFS= read -r line; do
+    f=/${line#*  }
+    if [ ! -e "$f" ] && [ ! -L "$f" ] && excluded "$f"; then x=$((x + 1)); continue; fi
+    printf '%s\n' "$line" >>/tmp/exp009-md5
+  done <"$m"
   n=$(grep -c . "$m"); k=$(grep -c . /tmp/exp009-md5)
-  if [ "$k" -gt 0 ] && (cd / && md5sum -c --quiet /tmp/exp009-md5) >/tmp/exp009-md5.out 2>&1; then echo "$p ok $k/$n"
-  else echo "$p FAILED $k/$n $(head -n 3 /tmp/exp009-md5.out | tr '\n' ' ')"; rc=1; fi
+  if [ "$k" -gt 0 ] && (cd / && md5sum -c --quiet /tmp/exp009-md5) >/tmp/exp009-md5.out 2>&1; then echo "$p ok $k/$n excluded-absent $x"
+  else echo "$p FAILED $k/$n excluded-absent $x $(head -n 3 /tmp/exp009-md5.out | tr '\n' ' ')"; rc=1; fi
 done
 exit $rc
 SH
@@ -484,7 +505,7 @@ cleanup() { # every container this run started is named $TAG-<what>; remove any 
 trap cleanup EXIT
 HARDEN=(--network=none --pull=never --read-only --cap-drop=ALL --security-opt=no-new-privileges --tmpfs '/tmp:rw,mode=1777')
 # E8 file listing only (see LISTSH): uid 0 and no --read-only; still no network, no pull, no capabilities
-LISTFLAGS=(--network=none --pull=never --cap-drop=ALL --security-opt=no-new-privileges --tmpfs '/tmp:rw,mode=1777' --user 0:0)
+LISTFLAGS=(--network=none --pull=never --cap-drop=ALL --cap-add=DAC_READ_SEARCH --security-opt=no-new-privileges --tmpfs '/tmp:rw,mode=1777' --user 0:0)
 # xrun <name> <image> <entrypoint> [args...]: one bounded, network-less, non-pulling container run (stdout only)
 xrun() {
   local name=$TAG-$1 i=$2 e=$3; shift 3
@@ -597,7 +618,7 @@ else rec SKIP E8b "ld.so.cache comparison" "no --base"; rec SKIP E8 "added-layer
 # shellcheck disable=SC2086 # EXPECT_NAMES is split into one argument per package
 md5o=$(xrun md5 "$IMG" /bin/sh -c "$MD5SH" sh $EXPECT_NAMES 2>&1); r=$?
 ok_if E9 "md5sum -c of the four pins' installed files against dpkg md5sums (checked/listed; limit: the hashes live in /var/lib/dpkg, which the layer may write)" "rc=$r $(tr '\n' ';' <<<"$md5o")" \
-  [ "$r|$(grep -c -E '^[a-z0-9.+-]+ ok [1-9][0-9]*/[1-9][0-9]*$' <<<"$md5o")" = "0|4" ]
+  [ "$r|$(grep -c -E '^[a-z0-9.+-]+ ok [1-9][0-9]*/[1-9][0-9]* excluded-absent [0-9]+$' <<<"$md5o")" = "0|4" ]
 # shellcheck disable=SC2086 # EXPECT_NAMES is split into one argument per package
 cfo=$(xrun conf "$IMG" /bin/sh -c "$CONFSH" sh $EXPECT_NAMES 2>&1)
 ok_if E10 "the pins' conffiles are unmodified (dpkg Conffiles hashes; same limit as E9)" "$(tr '\n' ';' <<<"$cfo")" \
