@@ -1,0 +1,41 @@
+#!/bin/bash
+# Offline openshell stub for the E1 tests (-g <gw> <args>): every per-sandbox call is routed by the sandbox NAME to that sandbox's state,
+# $SIM/a (S-A) or $SIM/b (S-B), and then to the unchanged D2/D1 stubs. Each mediated X5 exec appends the two supervisor decision records a
+# policy denial produces, stamped with THAT sandbox's node clock ($SIM/<r>/clock-offset-ms), to $SIM/<r>/logs-acc; `logs` returns them all
+# (records of earlier probes included, as `--since 15m` does). Knobs (files under $SIM/<r>):
+#   no-records             the exec produces no decision record (log lag or no delivery)
+#   record-reason          the reason the records carry (default transparent_tcp_policy_denied)
+#   dup-record             the exec produces each record twice
+#   logs-extra             extra lines appended to every logs read          logs / logs-rc / hang-logs / hang-exec   as the D2 stub
+# A name that is neither recorded sandbox is a non-member call: masked "sandbox not found".
+H=$(cd "$(dirname "$0")" && pwd); TD=$(cd "$H/../../../../exp-008/stage-d/tests" && pwd)
+D1S=$TD/d1/stubs/openshell D2S=$TD/d2/stubs/openshell
+echo "${*:3}" >>"$SIM/openshell-calls-all"
+role() { [ "$1" = "$SIM_SBX_A" ] && echo a; [ "$1" = "$SIM_SBX_B" ] && echo b; }
+case "${3:-} ${4:-}" in
+"sandbox create") n=${8:-} ;;
+"sandbox get" | "sandbox delete" | "sandbox exec") n=${7:-} ;;
+"logs --workspace") n=${6:-} ;;
+"sandbox list") for r in a b; do [ -e "$SIM/$r/phase" ] || continue; SIM=$SIM/$r SIM_SBX=$( [ "$r" = a ] && echo "$SIM_SBX_A" || echo "$SIM_SBX_B") "$D1S" "$@"; done; cat "$SIM/h/sandboxes-extra" 2>/dev/null; exit 0 ;;
+"provider list" | "profile list") SIM=$SIM/a exec "$D2S" "$@" ;;
+*) SIM=$SIM/h exec "$D1S" "$@" ;;
+esac
+r=$(role "$n")
+[ -n "$r" ] || { echo "Error: status: NotFound, message: \"sandbox not found\"" >&2; exit 1; }
+R=$SIM/$r
+case "$3 $4" in
+"sandbox exec")
+  if [ ! -e "$R/no-records" ]; then
+    t=$(( ( $(date +%s%3N) + $(cat "$R/clock-offset-ms" 2>/dev/null || echo 0) ) / 1000 ))
+    for h in example.com api.anthropic.com; do
+      l=$(printf '[%s.123] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> %s:443 [reason:%s]' "$t" "$h" "$(cat "$R/record-reason" 2>/dev/null || echo transparent_tcp_policy_denied)")
+      echo "$l" >>"$R/logs-acc"; [ ! -e "$R/dup-record" ] || echo "$l" >>"$R/logs-acc"
+    done
+  fi
+  [ "$r" = b ] && [ ! -e "$R/x5s" ] && { printf '%s\n' "${*:3}" >>"$R/openshell-exec-calls"; [ -e "$R/hang-exec" ] && { sleep 300 & wait; exit 0; }
+    printf 'probe_key_form=absent\ndisallowed_host=blocked:PermissionError:13\nanthropic_from_python=blocked:PermissionError:13\n'; exit "$(cat "$R/x5s-rc" 2>/dev/null || echo 0)"; } ;;
+"logs --workspace")
+  if [ ! -e "$R/logs" ]; then echo "${*:3}" >>"$R/openshell-logs-calls"; [ -e "$R/hang-logs" ] && { sleep 300 & wait; exit 0; }
+    cat "$R/logs-acc" "$R/logs-extra" 2>/dev/null; exit "$(cat "$R/logs-rc" 2>/dev/null || echo 0)"; fi ;;
+esac
+SIM=$R SIM_SBX=$n exec "$D2S" "$@"

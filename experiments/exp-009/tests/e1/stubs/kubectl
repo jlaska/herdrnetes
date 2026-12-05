@@ -1,0 +1,115 @@
+#!/bin/bash
+# Offline kubectl stub for the E1 tests: TWO sandboxes under one Herdr. No cluster, no network, no model.
+# State: $SIM/a (S-A, the agent: delegates to the D2 stub and agentsim.py), $SIM/b (S-B, the counter: delegates to the D1 stub),
+# $SIM/h (the Herdr pod, its panes and the shared hn-attach log; everything else delegates to the D1 stub with SIM=$SIM/h).
+# Workload pods: wpod-a/wpod-b, sandbox ids sid-a/sid-b, pod UIDs wuid-a/wuid-b. Knobs (files):
+#   $SIM/<r>/clock-q            one line per workload clock read, consumed in order: ms:<v> | off:<ms> | raw:<text> | rc:<n> | hang
+#                               (default: date +%s%3N plus $SIM/<r>/clock-offset-ms)
+#   $SIM/<r>/no-python3          the python3 preflight reports absent              $SIM/<r>/pycheck   its literal output
+#   $SIM/b/agentkey[-rc] / x5[-rc] / credb   the counter's C-06a variant, kubectl-path X5 and X4 outputs (defaults: absent, gaierror, clean)
+#   $SIM/h/crosswire-<pane>      text typed into <pane> is delivered to this sandbox name instead of the attached one
+#   $SIM/h/no-resume-<r>[.<k>]   at Herdr restart k (or every one), sandbox r's registered resume does not start
+#   $SIM/h/resume-swap[.<k>]     at Herdr restart k the two resumes start in each other's pane
+#   $SIM/h/session               the Herdr session.json (default: one registration per attached sandbox, baselines 1000 / 2000)
+#   $SIM/h/rollout-sleep         seconds the StatefulSet rollout takes (the Herdr-absent window)
+#   $SIM/<r>/pvc-sticky          the sandbox's default PVC survives its deletion
+H=$(cd "$(dirname "$0")" && pwd); TD=$(cd "$H/../../../../exp-008/stage-d/tests" && pwd)
+D1S=$TD/d1/stubs/kubectl D2S=$TD/d2/stubs/kubectl AGS=$TD/d2/stubs/agentsim.py
+a="$*"
+echo "$a" >>"$SIM/kubectl-calls"
+nm() { case $1 in a) echo "$SIM_SBX_A" ;; b) echo "$SIM_SBX_B" ;; esac; }
+ms_of() { case $1 in a) echo 1000 ;; b) echo 2000 ;; esac; }
+role_of_sbx() { [ "$1" = "$SIM_SBX_A" ] && echo a; [ "$1" = "$SIM_SBX_B" ] && echo b; }
+ts() { date +%s%3N; }
+hline() { printf 'hn-attach: event=%s sandbox=%s %s pid=%s ts=%s\n' "$1" "$2" "$3" "$4" "$(ts)" >>"$SIM/h/hnlog"; }
+hstart() { # hstart <sandbox> <pane> <expected>
+  local pid; pid=$(( $(cat "$SIM/h/next-pid" 2>/dev/null || echo 500) + 1 )); echo "$pid" >"$SIM/h/next-pid"
+  hline start "$1" "ppid=1 tty=p pane=$2" "$pid"; hline baseline "$1" "started_time=$3 expected=$3 phase=Ready" "$pid"; hline connect "$1" "n=1" "$pid"; }
+attached() { awk -v p="$1" 'index($0, " event=start ") && index($0, " pane=" p " ") { if (match($0, / sandbox=[^ ]+/)) s = substr($0, RSTART + 9, RLENGTH - 9) } END { print s }' "$SIM/h/hnlog" 2>/dev/null; }
+clock() { # the workload clock of role $1
+  local q=$SIM/$1/clock-q l off
+  if [ -s "$q" ]; then l=$(head -n 1 "$q"); sed -i 1d "$q"
+    case $l in ms:*) echo "${l#ms:}" ;; off:*) echo $(( $(ts) + ${l#off:} )) ;; raw:*) printf '%b' "${l#raw:}" ;; rc:*) exit "${l#rc:}" ;; hang) sleep 300 & wait; exit 0 ;; esac; exit 0; fi
+  off=$(cat "$SIM/$1/clock-offset-ms" 2>/dev/null || echo 0); echo $(( $(ts) + off )); exit 0; }
+counter_mark() { # counter_mark <pane> <word>: the S-B counter ACKs `mark <word>` (as the D1 stub's sim_mark), rendered in the pane
+  local b m n id; b=$(cat "$SIM/b/dyn-base" 2>/dev/null || echo 0)
+  m=$(awk '{ if (match($0, / n=[0-9]+/)) { v = substr($0, RSTART + 3, RLENGTH - 3) + 0; if (v > m) m = v } } END { printf "%.0f\n", m + 0 }' "$SIM/b/counter.log" 2>/dev/null)
+  n=$(( (b > ${m:-0} ? b : ${m:-0}) + 1 ))
+  id="pid=$(sed -n 's/^pid=//p' "$SIM/b/ident") start=$(sed -n 's/^start=//p' "$SIM/b/ident") nonce=$(sed -n 's/^nonce=//p' "$SIM/b/ident")"
+  echo "$(date +%s.%N) t ACK $2 $id n=$n" >>"$SIM/b/counter.log"; printf 'mark %s\nACK %s %s n=%s\n' "$2" "$2" "$id" "$n" >>"$SIM/h/pane-$1"; }
+restart() { # Herdr pod replaced: fresh hn-attach log (tmpfs), then each registered resume starts in its pane (expected = its baseline)
+  local k s p r q
+  k=$(( $(cat "$SIM/h/restarts" 2>/dev/null || echo 0) + 1 )); echo "$k" >"$SIM/h/restarts"
+  g=$(( $(cat "$SIM/h/pod-gen" 2>/dev/null || echo 1) + 1 )); echo "$g" >"$SIM/h/pod-gen"; echo "huid-$g" >"$SIM/h/pod-uid"
+  : >"$SIM/h/hnlog"
+  for r in a b; do
+    s=$(nm "$r"); p=$(cat "$SIM/h/pane-of-$r" 2>/dev/null) || continue
+    [ -e "$SIM/h/no-resume-$r" ] || [ -e "$SIM/h/no-resume-$r.$k" ] && continue
+    if [ -e "$SIM/h/resume-swap" ] || [ -e "$SIM/h/resume-swap.$k" ]; then q=$(cat "$SIM/h/pane-of-$([ "$r" = a ] && echo b || echo a)" 2>/dev/null); p=${q:-$p}; fi
+    hstart "$s" "$p" "$(ms_of "$r")"
+  done; }
+case $a in
+# ---------------------------------------------------------------- the two workload pods
+*"-n openshell get pods -l openshell.ai/boundary-pair=sid-"[ab]*) r=${a#*boundary-pair=sid-}; r=${r:0:1}; cat "$SIM/$r/wpods" 2>/dev/null || echo "wpod-$r wuid-$r main"; exit 0 ;;
+*"-n openshell get pvc"*) for r in a b; do [ "$(cat "$SIM/$r/phase" 2>/dev/null)" = absent ] && [ ! -e "$SIM/$r/pvc-sticky" ] && continue; [ -e "$SIM/$r/phase" ] || continue
+    echo "workspace-exp008d--$(nm "$r")|Sandbox|exp008d--$(nm "$r")|longhorn"; done; cat "$SIM/h/pvcs-extra" 2>/dev/null; exit 0 ;;
+*"get sandboxes"*) [ -e "$SIM/h/fail-crs" ] && exit 1; for r in a b; do [ -e "$SIM/$r/phase" ] && [ "$(cat "$SIM/$r/phase")" != absent ] && echo "openshell/exp008d--$(nm "$r")"; done; cat "$SIM/h/crs-extra" 2>/dev/null; exit 0 ;;
+*"-n openshell get pod wpod-"[ab]" "*)
+  r=${a#*get pod wpod-}; r=${r:0:1}
+  case $a in
+  *runtimeClassName*) cat "$SIM/$r/kata" 2>/dev/null || echo "wuid-$r|sid-$r|workload|kata" ;;
+  *labels*) cat "$SIM/$r/labels" 2>/dev/null || echo "sid-$r workload wuid-$r" ;;
+  *uid*) echo "wuid-$r" ;;
+  esac; exit 0 ;;
+*"-n openshell exec wpod-"[ab]" "*)
+  r=${a#*exec wpod-}; r=${r:0:1}
+  [ -e "$SIM/$r/fail-exec" ] && exit 1
+  case $a in
+  *"-- sh -c date +%s%3N") clock "$r" ;;
+  *"-- sh -c if command -v python3"*) if [ -e "$SIM/$r/pycheck" ]; then cat "$SIM/$r/pycheck"; elif [ -e "$SIM/$r/no-python3" ]; then echo python3=absent; else echo python3=present; fi; exit 0 ;;
+  esac
+  if [ "$r" = a ]; then SIM=$SIM/a SIM_SBX=$SIM_SBX_A exec "$D2S" "$@"; fi
+  case $a in
+  *agent_key_form*) cat "$SIM/b/agentkey" 2>/dev/null || printf 'agent_pid=200\nagent_exe=counter\nagent_environ=readable\nagent_environ_vars=9\nagent_key_count=0\nagent_key_form=absent\nagent_real_shape_vars=0\nagent_start_before=5252\nagent_start_after=5252\n'
+    exit "$(cat "$SIM/b/agentkey-rc" 2>/dev/null || echo 0)" ;;
+  *"-- sh -c python3 -I -c "*) cat "$SIM/b/x5" 2>/dev/null || printf 'probe_key_form=absent\ndisallowed_host=blocked:gaierror:-3\nanthropic_from_python=blocked:gaierror:-3\n'; exit "$(cat "$SIM/b/x5-rc" 2>/dev/null || echo 0)" ;;
+  *environ_readable*) cat "$SIM/b/credb" 2>/dev/null || printf 'environ_readable=7 environ_unreadable=2\nenv_real_key_shape=0\nfs_real_key_shape_files=0\nfs_placeholder_files=0\n'; exit 0 ;;
+  esac
+  case $a in *"tail -n 20000"*)   # the counter stamps its log with its OWN clock: the same offset as its workload clock reads
+    o=$(cat "$SIM/b/clock-offset-ms" 2>/dev/null || echo 0); SIM=$SIM/b SIM_SBX=$SIM_SBX_B "$D1S" "$@" | awk -v o="$o" '{ $1 = sprintf("%.3f", $1 + o / 1000); print }'; exit "${PIPESTATUS[0]}" ;; esac
+  SIM=$SIM/b SIM_SBX=$SIM_SBX_B exec "$D1S" "$@" ;;
+# ---------------------------------------------------------------- the Herdr pod: two panes, one hn-attach log
+*" exec herdr-0 -c herdr -- herdr "*)
+  case $a in
+  *"workspace create"*) echo '{"result":{"root_pane":{"pane_id":"pwa"}}}'; exit 0 ;;
+  *"pane split"*) echo '{"result":{"pane":{"pane_id":"pwb"}}}'; exit 0 ;;
+  *"pane read"*) p=$(sed -n 's/.*pane read \([^ ]*\) .*/\1/p' <<<"$a"); cat "$SIM/h/pane-$p" "$SIM/a/pane-$p" 2>/dev/null; exit 0 ;;
+  *"pane send-text"*) p=$(awk '{for (i = 1; i < NF; i++) if ($i == "send-text") {print $(i + 1); exit}}' <<<"$a"); t=${a#*send-text "$p" }; printf '%s\n' "$t" >"$SIM/h/pending-$p"; exit 0 ;;
+  *"pane send-keys"*" Enter")
+    p=$(awk '{for (i = 1; i < NF; i++) if ($i == "send-keys") {print $(i + 1); exit}}' <<<"$a")
+    [ -e "$SIM/h/pending-$p" ] || exit 0; t=$(cat "$SIM/h/pending-$p"); rm -f "$SIM/h/pending-$p"
+    case $t in
+    "hn-attach "*) s=${t#hn-attach }; r=$(role_of_sbx "$s"); [ -e "$SIM/h/attach-fails" ] && exit 0
+      [ -z "$r" ] || echo "$p" >"$SIM/h/pane-of-$r"; hstart "$s" "$p" none ;;
+    *) s=$(cat "$SIM/h/crosswire-$p" 2>/dev/null || attached "$p"); r=$(role_of_sbx "$s")
+      case $r in
+      a) SIM=$SIM/a python3 -I "$AGS" "$SIM/a" deliver "$p" "$t" ;;
+      b) case $t in "mark "*) counter_mark "$p" "${t#mark }" ;; esac ;;
+      esac ;;
+    esac; exit 0 ;;
+  *"pane send-keys"*) exit 0 ;;
+  *"pane close"*) exit 0 ;;
+  *"pane list"*) printf '{"result":{"panes":[%s]}}\n' "$(for r in a b; do p=$(cat "$SIM/h/pane-of-$r" 2>/dev/null) && printf '{"pane_id":"%s","status":"idle"}\n' "$p"; done | paste -sd, -)"; exit 0 ;;
+  esac ;;
+*" exec herdr-0 -c herdr -- sh -c "*)
+  case $a in
+  *hn-attach.log*) [ -e "$SIM/h/fail-hnlog" ] && { echo "error: unable to upgrade connection (injected)" >&2; exit 1; }; cat "$SIM/h/hnlog" 2>/dev/null; exit 0 ;;
+  *session.json*) if [ -e "$SIM/h/session" ]; then cat "$SIM/h/session"; else
+      printf '{"version":3,"workspaces":[{"tabs":[{"panes":{%s}}]}]}\n' "$(i=0; for r in a b; do [ -e "$SIM/h/pane-of-$r" ] || continue; i=$((i + 1))
+        printf '"%s":{"cwd":"/home/herdr","agent_resume":{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","%s","%s"]}}\n' "$i" "$(nm "$r")" "$(ms_of "$r")"; done | paste -sd, -)"; fi; exit 0 ;;
+  esac ;;
+*"delete pod herdr-0"*) [ -e "$SIM/h/fail-delete-pod" ] && exit 1; restart; exit 0 ;;
+*"set image"*) restart; exit 0 ;;
+*"rollout status"*) [ -e "$SIM/h/rollout-sleep" ] && sleep "$(cat "$SIM/h/rollout-sleep")"; exit 0 ;;
+esac
+SIM=$SIM/h SIM_SBX=$SIM_SBX_A exec "$D1S" "$@"
