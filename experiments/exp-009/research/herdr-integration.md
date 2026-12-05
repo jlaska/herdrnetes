@@ -49,7 +49,7 @@ in all four legends.
 5. **Recommendation (PROP, conditional, §6).** Keep `hn-attach` unchanged as the attach and resume primitive. Do **not** make
    EXP-009 depend on a plugin. If the owner wants better UX after EXP-009, add a **thin, read-mostly plugin** (action plus
    keybinding plus picker that opens a pane running `hn-attach`) before considering any service or upstream change. A durable
-   lifecycle/authorization service is justified **only** by the least-privilege requirement (OpenShell v0.1.9 role `user` permits
+   lifecycle/authorization service is justified **only** by proposed REQ-014 (OpenShell v0.1.9 role `user` permits
    more than attach), not by Herdr integration needs, and should be its own decision. A Herdr fork has no requirement that
    uniquely needs it.
 
@@ -228,7 +228,7 @@ state loss must not affect reattach (the resume record is in Herdr's session, no
    is an offline-first local Herdr 0.9.5 test (the `local/` harness) before any cluster use.
 3. **M2, read-only diagnostics.** A `[[startup]]` hook that compares restored panes' resume records with the gateway list and
    reports mismatches (pure reporting: no repair, no create). Optional display metadata (HYP-5).
-4. **M3, decide Alt C separately** and only against the least-privilege requirement: first an offline study of whether OpenShell
+4. **M3, decide Alt C separately** and only against proposed REQ-014 (Future): first an offline study of whether OpenShell
    0.1.9 can issue an attach-only credential or relay an interactive session (HYP-8). Alt D (upstream) only if a concrete defect in
    the validated path shows up that a plugin cannot work around.
 5. **Never** (absent a new requirement and ADR): plugin-owned create/delete (E) and a Herdr fork (F).

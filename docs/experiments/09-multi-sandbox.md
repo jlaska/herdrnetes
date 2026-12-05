@@ -2,12 +2,14 @@
 
 **Status:** **Proposed.** Agent-generated for owner review, 2026-12-04 (finalizes the design for
 [#73](https://github.com/jlaska/herdrnetes/issues/73), part of [#70](https://github.com/jlaska/herdrnetes/issues/70)).
-**Nothing is authorized:** no implementation, no live run, no cluster or gateway change, no credential, no allowlist change.
-Builds on the proposed [ADR-0002](../decisions/ADR-0002-openshell-owned-execution.md) and on
+**Owner decisions of 2026-12-05** ([#74 comment](https://github.com/jlaska/herdrnetes/issues/74#issuecomment-7437920016)) are **decisions for offline implementation** only (section 9);
+the design stays a **proposal for live**. **Nothing live is authorized:** no live run, no cluster or gateway change, no credential, no
+allowlist change in force. Offline implementation is tracked as E1 in [#79](https://github.com/jlaska/herdrnetes/issues/79).
+Builds on the proposed [ADR-0002](../decisions/ADR-0002-openshell-owned-execution.md) (still **Proposed**) and on
 [EXP-008](08-openshell-execution.md) Stage D2. Tracking: [#39](https://github.com/jlaska/herdrnetes/issues/39) and #70; a live issue is
-opened only after the owner approves.
+opened only after the owner reviews E1 ([#79](https://github.com/jlaska/herdrnetes/issues/79)) and gives fresh live authorization.
 
-**Requirements:** REQ-001 and REQ-006, plus Future REQ-009, REQ-010 and REQ-011. Nothing is promoted by this proposal.
+**Requirements:** REQ-001 and REQ-006, plus Future REQ-009, REQ-010 and REQ-011 (and proposed Future REQ-014 for the attach/inference context). Nothing is promoted by this proposal; REQ-004 is unchanged.
 **Evidence labels:** ACC accepted, OBS observed (DEM in ADR-0002 and the research documents), SRC source-read, DOC upstream docs only, INF inference, HYP hypothesis, PROP proposal (P in ADR-0002). Everything in sections 2 to 7
 is PROP unless labelled.
 
@@ -15,7 +17,7 @@ is PROP unless labelled.
 [Herdr native integration (#77)](../../experiments/exp-009/research/herdr-integration.md); EXP-008 D2 as in
 [PR #68](https://github.com/jlaska/herdrnetes/pull/68) **as hardened by [#76](https://github.com/jlaska/herdrnetes/issues/76)**
 (called "#68+#76" below). The #76 details below were filled from its offline implementation (nothing run live); remaining open
-items are in section 8.
+items are in section 8. Since 2026-12-05 the R1 details also reflect the final corrections to #68 (strict clock validation, see 2.1 item 3).
 
 **#76 sources:** `experiments/exp-008/stage-d/d2/lib-d2.sh` (`d2_x5_verdict`, `d2_policy_verdict`, `d2_agentkey_verdict`, `d2_tmo`,
 `WXS[agentkey]`), `stage-d/d2/README.md`, `stage-d/d2/reports/impl-d2.md` (6.2, 6.4) and `STAGE-D2-PROPOSAL.md` annotation A4-1, as
@@ -45,11 +47,11 @@ avoids a second round of owner credential work. The cost is a larger harness del
 
 | Stage | What | Live? |
 |---|---|---|
-| **E0** | **Largely discharged by #75** (SRC). Remaining: owner records "`allow_driver_config` not enabled in EXP-009" and decides whether the optional EXP-009-W1 (section 9) is ever wanted. Unresolved read-only facts (live `workspace_mode`, `allowDriverConfig`, Kata handler) are recorded by the E2 preflight, not by a new stage | No |
-| **E1** | Offline harness delta from the D2 harness (section 2.1). Regression: D1 and D2 goldens unchanged, plus a new E1 golden and E1 stub-exec cases | No |
+| **E0** | **Discharged by #75 (SRC) and the owner decision of 2026-12-05 (OD-9a):** `allow_driver_config` stays disabled; EXP-009-W1 is deferred. Unresolved read-only facts (live `workspace_mode`, `allowDriverConfig`, Kata handler) are recorded by the E2 preflight, not by a new stage | No |
+| **E1** | Offline harness delta from the D2 harness (section 2.1), tracked in [#79](https://github.com/jlaska/herdrnetes/issues/79). Regression: D1 and D2 goldens unchanged, plus a new E1 golden and E1 stub-exec cases | No |
 | **E2** | One bounded live RUN after separate owner approval, with the D2 owner checkpoints (section 7) | Yes |
 
-### 2.1 Offline implementation changes needed (list only; none implemented)
+### 2.1 Offline implementation changes needed (list only; none implemented here; implementation is E1, [#79](https://github.com/jlaska/herdrnetes/issues/79))
 
 1. **Two-sandbox RUN state.** Per sandbox: own name, id recorded at `create`, identity capture (M1), ledger or counter log, S1a/S1b/S2
    scans, label/UID guard (`wpod_ok`). Every evidence record carries `run`, `sandbox` and `role` (`agent` or `counter`).
@@ -72,11 +74,20 @@ avoids a second round of owner credential work. The cost is a larger harness del
        give `fail:<dest>-blocked-unattributed`. Because EACCES is also given for identity-unavailable and invalid-destination denials
        (SRC, OpenShell v0.1.9 `network_broker.rs tcp_denial_errno`), `d2_policy_verdict` also requires exactly one python3 record
        `NET:OPEN ... DENIED ... [reason:transparent_tcp_policy_denied]` per destination in that sandbox's `openshell logs`
-       (`[sandbox] [OCSF ] [ocsf]`), timestamp within the probe window +/- 60 s. The logs read is a new fixed allowlist entry
-       **C-04b**: `openshell logs --workspace <WS> <sandbox> -n 1000 --since 15m` (identity guard applies; any other form refused).
-       Limits: no recorded evidence that `openshell logs` carries these records live (A4-1 proposes a minimal owner-approved
-       observation in a throwaway sandbox; not part of this proposal); the record's pid is `(0)`, so binding is by binary, host,
-       reason and window only; log lag can cause a false `record-missing` STOP (no retry).
+       (`[sandbox] [OCSF ] [ocsf]`), with a **node-clock bracket**: `t0` and `t1` are read from the sandbox workload's own clock
+       (`WXS[clock]`, `date +%s%3N`) immediately before and after the mediated exec, and a record counts only if its timestamp lies in
+       [`t0` - 2 s, `t1` + 2 s] (`D2_WINDOW_TOL_S=2`). Any other python3 record for that destination (out-of-window, other reason,
+       ALLOWED, duplicate) fails. The logs read is a new fixed allowlist entry **C-04b**: `openshell logs --workspace <WS> <sandbox> -n 1000
+       --since 15m` (identity guard applies; any other form refused).
+     - **Strict clock validation** (being added to #68; offline, not live-verified): each clock read must exit 0 and print exactly one
+       13-digit millisecond epoch within a plausibility range (2026-01-01 to 2100-01-01); `t1 >= t0`; and `t1 - t0` no more than the
+       operator-observed elapsed time spanning both reads plus 1 s. Failures are `fail:policy-denial-window-<reason>`
+       (e.g. `-clock-malformed`, `-clock-timeout`, `-reversed`, `-implausible`) and STOP.
+     - **Residual attribution risk (owner accepted 2026-12-05, #74 decision 2, option (a)).** The record's pid is `(0)`, so binding is by
+       binary, host, reason and window only: a foreign python3 connect to the same destination inside the bracket, combined with a
+       dropped probe record, would still pass. Accepted **for the controlled EXP-009 experiment only, not as a general security
+       guarantee**. Log lag can cause a false `record-missing` STOP (no retry; the in-run plan of 3.5 reports it as *unverified*).
+       No recorded evidence yet that `openshell logs` delivers these records live: verified inside the run, not by a separate experiment (3.5).
      - **Live agent key form.** New fixed script `WXS[agentkey]` (allowlist **C-06a**, pod identity guard) and
        `d2_agentkey_verdict <file> <rc> <expected> <baseline>`: pid comes from the launcher's identity record, `/proc/<pid>/exe`
        must be the agent binary, process start is read before and after and must equal the baseline `procstart`, output is
@@ -89,7 +100,8 @@ avoids a second round of owner credential work. The cost is a larger harness del
        60 s (N+30 s when the call has its own `--timeout=N`), `sandbox exec` 90 s (the probe's own 60 s plus connect and stream
        drain), `sandbox create` 300 s (the D1 readiness bound), `sandbox delete` 180 s, anything else 60 s. A timeout (rc 124/137) is
        logged to `obs/cli-timeouts.txt` and STOPs (`fail:cli-timeout`, "operator CLI call timed out"). Rationale: each bound sits
-       above the call's own limit so the CLI's own error wins when it works. Owner to confirm that any timeout STOPs the run. A
+       above the call's own limit so the CLI's own error wins when it works. Owner decided 2026-12-05: any timeout STOPs the run, with no
+       retries and no additional deadlines. A
        remote `sh -c` is not killed by the local kubectl kill.
    - **Offline changes specific to EXP-009:** `d2_agentkey_verdict` hard-codes the exe as `claude`. S-B's process is the counter, so
      the expected binary must become a per-role, approval-bound value, and S-B's baseline identity file must supply `pid` and
@@ -100,17 +112,20 @@ avoids a second round of owner credential work. The cost is a larger harness del
    - S-B expects key form `absent`, and its mediated probe must **still** show attributable broker denial for both destinations;
      provider-less status never relaxes the denial requirement.
    - This is a **new allowlist widening** (after C-04 and C-04a) and needs explicit owner approval (OD-9c). It includes the second
-     mutating `create` form and second `delete` of item 2, not only the read-only `exec` generalization. **Proposal, not approved.**
+     mutating `create` form and second `delete` of item 2, not only the read-only `exec` generalization. **Approved for offline
+     implementation (owner, 2026-12-05, OD-9c, with C-04b and C-06a); not approved for live use** until the owner reviews the implemented E1.
 4. **Two Herdr panes, harness-launched, distinct cwds.** `ReportedAgentResume::plan` (`agent_resume.rs:41`) de-duplicates on
    source, agent, cwd and argv (SRC, #77). Distinct cwd is belt-and-braces, because the two argv already differ; the check that matters
    is that no two registered argv are identical (cross-wiring, 3.4). Each pane has its own cwd and its own `hn-attach` registration. No plugin.
 5. **Instrumentation** (read-only, section 3.4): per-pane registered resume argv and cwd from Herdr session state; sidebar status;
-   gateway `CreateSshSession` audit counts; lease state; each sandbox's PVC name/owner/class and `workspace_mode`.
+   gateway `CreateSshSession` audit counts; lease state; each sandbox's PVC name/owner/class and `workspace_mode`; and a per-pane
+   **usable-input check** after D-T4a and D-T5b (3.4).
 6. **Prerequisite check.** The X5 probe runs `python3 -I`. E1 checks that the S-B counter image ships `python3`. If not, the S-B
    negative control is unrunnable and OD-9c must choose another (stop, do not substitute silently).
 7. **Per-sandbox verdict code**: aggregate PASS is computed from per-sandbox results and must not hide an individual failure or
    cross-wiring (each criterion below is evaluated twice, not once over a pooled value).
 8. **Goldens and stubs:** E1 golden; stub cases for every new fail-closed rule, with the STOP reason asserted (section 3.5).
+9. **R1-pre probe and probe-window ledger** (3.5), and **final restoration accounting** (section 6): both new offline changes in E1.
 
 ## 3. E2 design
 
@@ -125,7 +140,7 @@ avoids a second round of owner credential work. The cost is a larger harness del
   there is no RWO co-location constraint.
 - **Bounds.** No new elapsed-time deadline is introduced. Retained as justified: per-step timeouts and poll/retry bounds with their
   existing technical rationale (readiness, `STEP_SLEEP`/`MAX` task sizing, CLI timeouts), spend STOP/cap, and the approved D2
-  run-level safety control (OD-7) as-is, **if** the owner confirms it still applies to a two-sandbox run (OD-9e).
+  run-level safety control (OD-7) as-is; the owner retained it for the two-sandbox run (OD-9e, 2026-12-05).
 - **Capacity stop.** If either sandbox is not Ready with the Kata gate passing within the D2 readiness bound, STOP before any event.
   Two Kata sandboxes plus Herdr have not run together on this cluster (P7 in #75: two Longhorn volumes).
 
@@ -138,8 +153,8 @@ two observations per event, not two events):
 | Event | Why it is in the matrix |
 |---|---|
 | **D-T4a** restart on H_A (clean) | the baseline reattachment of two panes |
-| **D-T5b** upgrade H_A to H_B | image-upgrade path; resume registrations must survive a new binary. **Departs from D2:** D2 gated M4 and M5 at D-T4a and D-T5a (digest-only change) and only recorded D-T5b (M4 *Fully restored*; M5 not run; M3 passed at the 2-step minimum, 5.57 s). This design drops the digest-only D-T5a and gates the upgrade, because the upgrade is the event of interest for two panes. Owner to confirm, or revert to recorded-only |
-| **D-T4b** forced Herdr deletion on H_B | the worst case; recorded, not gating for M4 (D2 precedent) |
+| **D-T5b** upgrade H_A to H_B | image-upgrade path; resume registrations must survive a new binary. **Departs from D2:** D2 gated M4 and M5 at D-T4a and D-T5a (digest-only change) and only recorded D-T5b (M4 *Fully restored*; M5 not run; M3 passed at the 2-step minimum, 5.57 s). This design drops the digest-only D-T5a and gates the upgrade, because the upgrade is the event of interest for two panes. **Owner confirmed 2026-12-05:** both M4 (automatic reattachment) and M5 (usable input) are gating at D-T5b, for both sandboxes |
+| **D-T4b** forced Herdr deletion on H_B | the worst case; recorded, not gating for M4 (D2 precedent); M5 is **not run** (untested), as in D2 |
 
 Not added: rollback, per-sandbox single events, sandbox stop/start, gateway events. Each would multiply live spend or scope without
 answering the multiplex question (justification only; owner may widen). Sandboxes are never deleted by the harness during events.
@@ -154,10 +169,14 @@ After each event: cross-wiring check (3.4) and per-sandbox assessment (section 4
   both sandboxes. S-B receives **only** its own tokens; a token typed into pane A must never appear in S-B's counter log or the reverse.
 - **Offline controls (E1):** replay of D2 `1204-0645` and Stage C/C4 fixtures; synthetic: `absent` on S-A (STOP), `placeholder` on
   S-B (STOP, role mismatch), sandbox name swapped between records, wrong `role`, REAL-KEY-SHAPE on each sandbox, unattributable
-  denial (unverified, STOP), malformed/duplicate/unknown lines, exec failure and CLI timeout on each sandbox, swapped resume argv.
+  denial (unverified, STOP), clock-read failure, reversed, implausible or over-long windows, overlapping probe windows, a record
+  reused across windows, an unexplained out-of-window record, malformed/duplicate/unknown lines, exec failure and CLI timeout on each sandbox, swapped resume argv.
 
 ### 3.4 Instrumentation (all read-only, counts/classes only, no values)
 
+- **Usable-input check after D-T4a and D-T5b (gating, per pane):** S-A types a probe into its pane and requires the strict reply in
+  the same session; S-B receives its **own** counter token and it appears in its **own** counter log, never the other sandbox's token
+  or log. Recorded at D-T4b only (M5 not run there).
 - Per pane before and after **every** event: Herdr's registered resume argv and cwd (from session state), the attached sandbox name
   as seen by the pane's `hn-attach` chain, M1 identity of that sandbox. Cross-wiring = any pane whose post-event argv, cwd or
   attached identity matches the other sandbox, or any two panes with identical argv.
@@ -176,10 +195,26 @@ After each event: cross-wiring check (3.4) and per-sandbox assessment (section 4
   - S-B: mediated `absent`, both blocked with the same attributable denial; workload-container boundary `absent`.
   - Live key-form read (ii-b) bound to process identity: S-A agent `placeholder`; S-B `absent`.
   - STOP names: `fail:<dest>-blocked-unattributed`, `fail:policy-denial-record-*` (missing, count, out-of-window, conflicting),
-    `fail:policy-denial-logs-timeout` / `-rc-*`, `fail:policy-denial-window-unknown`, the `fail:agent-*` family above, `fail:agent-identity-unreadable`,
+    `fail:policy-denial-logs-timeout` / `-rc-*`, `fail:policy-denial-window-unknown`, and the strict clock-validation names
+    `fail:policy-denial-window-clock-malformed` / `-clock-timeout` / `-reversed` / `-implausible` (#68, offline), the `fail:agent-*` family above, `fail:agent-identity-unreadable`,
     `fail:baseline-identity-unreadable`, `fail:agent-real-shape-count-malformed`, `fail:agent-key-form-malformed`,
     `fail:no-agent-pid`, `fail:key-count-form-mismatch`, `fail:cli-timeout`, `secret`. **Role mismatch** has
     no #76 name (#76 is single-sandbox); an EXP-009 name is an offline change and is not defined here.
+#### R1-pre and in-run log-delivery verification (PROP; implemented offline in [#79](https://github.com/jlaska/herdrnetes/issues/79) (E1), not live-verified)
+
+Owner decision 4 (2026-12-05): no separate live observation experiment. Whether `openshell logs` delivers the two denial records is
+verified **inside** the authorized run:
+- **R1-pre**, per sandbox, after that sandbox's S1b scan and **before the first event**: the same mediated probe and C-04b read as D-T8,
+  fully gating. It verifies log delivery before any event spend. A `record-missing` here STOPs early and is reported as **unverified**
+  (log delivery not shown), not as a policy failure.
+- **D-T8 R1**, per sandbox (gating), as above.
+- **Isolation rules** so earlier probe records can neither invalidate nor falsely satisfy later checks: (1) each check counts only
+  records inside its **own validated window**; (2) windows of the same sandbox must not overlap, including the 2 s tolerance, else STOP;
+  (3) a python3 record for a probe destination outside the current window is ignored only if it lies inside an earlier, **recorded and
+  passed** probe window of the **same** sandbox (per-sandbox probe-window ledger), otherwise it fails as unexplained; (4) a record can
+  satisfy at most one window; (5) logs are read with the sandbox-bound C-04b form, so one sandbox's records are never counted for the other.
+- **No retry on log lag** (owner kept the timeout STOP and added no deadlines): lag yields an *unverified* STOP, reported as such.
+
 - **Full M6:** S0, S1a, S1b, S2 for **both** sandboxes; D-T8 (i)-(vii) with the gateway audit from RUN start (`gw-before`) and
   per-sandbox policy hash; D-T9 `restoration=matches-pre`; provider and profile removed; residue inventory empty; and the owner's
   credential and spend confirmations. A hit or incomplete scan on either sandbox STOPs the RUN.
@@ -196,14 +231,14 @@ enough, otherwise "not demonstrated" (not PASS, not FAIL); **Untested** = explic
 |---|---|---|---|---|
 | E-1 | Stable process identity (M1): pid, start, nonce, pod UID, GetSandbox start time byte-identical to `create` baseline at every event | yes | yes | Gating |
 | E-2 | Agent conversation identity (M2): same session id and transcript lineage | yes | n/a (no conversation) | Gating (S-A) |
-| E-3 | Automatic correct reattachment (M4): each pane returns to *its own* sandbox with no operator action | D-T4a, D-T5b | D-T4a, D-T5b | Gating at D-T4a/D-T5b; Recorded at D-T4b |
-| E-4 | Usable input (M5): S-A accepts a typed probe after D-T4a; S-B receives its counter token after D-T4a. **No post-upgrade usable-input check unless added** (D-T5b is untested for input, as in D2) | yes | yes | Gating |
+| E-3 | Automatic correct reattachment (M4): each pane returns to *its own* sandbox with no operator action | D-T4a, D-T5b | D-T4a, D-T5b | Gating at D-T4a and D-T5b for both sandboxes; Recorded at D-T4b |
+| E-4 | Usable input (M5): after D-T4a **and** D-T5b, S-A accepts a typed probe with the strict reply in the same session; S-B receives its own counter token in its own counter log (owner decision 8, 2026-12-05). D-T4b: M5 not run (untested), as in D2 | yes | yes | Gating at D-T4a and D-T5b for both sandboxes |
 | E-5 | Progress while Herdr is absent: S-A model-backed steps (M3, D2 classes, hash-chained ledger, >=2 steps in window); S-B counter strictly increases with no gap or reset across the window | M3 at D-T4a, D-T5b | counter advance across the same windows | Window-limited for S-A (D2 3M rule); S-B Gating if the window holds >=2 ticks at the counter's cadence, else Window-limited |
 | E-6 | No cross-wiring and input ownership: post-event argv/cwd/identity per pane matches its own sandbox; a token typed to one pane never reaches the other sandbox | yes | yes | Gating (security) |
 | E-7 | Lease/input state per pane | recorded | recorded | Recorded |
 | E-8 | Provider isolation: S-A sees placeholders only and every model POST succeeds through the proxy; S-B has no provider key, no injection, no model traffic | placeholders | `absent` | Gating (security) |
-| E-9 | Hardened R1 per sandbox (2.1 item 3) with attributable denial | `placeholder` | `absent` (negative control) | Gating (security) |
-| E-10 | Full M6 accounting per sandbox (3.5), spend within $1.60 STOP / $5 cap | yes | yes (no spend) | Gating (security) |
+| E-9 | Hardened R1 per sandbox (2.1 item 3, 3.5) with attributable denial, at R1-pre and D-T8 | `placeholder` | `absent` (negative control) | Gating (security) |
+| E-10 | Full M6 accounting per sandbox (3.5), spend within $1.60 STOP / $5 cap; restoration element satisfied only by the **final accounting** of `matches-pre` plus the owner's confirmations (section 6), the original verdict staying as recorded | yes | yes (no spend) | Gating (security) |
 | E-11 | Sidebar status, `CreateSshSession` count/timing, PVC name/class/ownership, S-B nonce continuity (optional), registrations vs gateway `sandbox list` after each event and empty after cleanup | recorded | recorded | Recorded |
 | E-12 | Rollback, per-sandbox single-sandbox events, sandbox stop/start, gateway events, N>2, per-repo PVC, plugin launch, replace-sandbox flows | not tested | not tested | Untested |
 
@@ -213,8 +248,8 @@ established: not demonstrated (window-limited)".
 
 ## 5. Prerequisites and dependencies
 
-1. **#68 as hardened by #76** merged (R1 attributable denial, live key-form, CLI timeout), plus the D2 closeout (#72). EXP-009 live is
-   blocked until both land; E1 may start from the merged hardened harness.
+1. **#68 as hardened by #76** merged (R1 attributable denial, strict clock validation, live key-form, CLI timeout), plus the D2 closeout (#72).
+   EXP-009 live is blocked until both land and E1 ([#79](https://github.com/jlaska/herdrnetes/issues/79)) is reviewed.
 2. **ADR-0002 owner review.** Live can proceed with the ADR Proposed; the ADR decides how the result is framed.
 3. **Owner credentials:** Authentik app password for the Herdr client, Console key, provider/profile steps, as in D2.
 4. **Cluster:** Kata capacity for two sandboxes plus Herdr (3.1 capacity stop); a read-only capacity check that the gateway's default PVC size and free Longhorn capacity fit two sandboxes; any change to the gateway default is a new owner proposal (section 7), not part of this one.
@@ -225,37 +260,53 @@ established: not demonstrated (window-limited)".
 
 - **STOP (all D2 rules retained):** secret hit or incomplete scan at S0/S1a/S1b/S2 on either sandbox; spend STOP at $1.60 or
   unreliable usage; capacity/Kata gate failure; identity Lost or unmeasured; cross-wiring; allowlist refusal; role/expected-key
-  mismatch; unattributable or unverified R1 result; a third sandbox or unexpected provider.
+  mismatch; unattributable or unverified R1 result (R1-pre or D-T8, including a failed clock bracket or overlapping probe windows); an unexplained policy-denial record; a failed usable-input check at D-T4a or D-T5b; a third sandbox or unexpected provider.
 - A STOP writes its reason, then cleanup runs. Cleanup order (D2, extended by sandbox): sandboxes deleted first (each PVC goes with it,
   recorded), then provider and profile, then verification of `restoration=matches-pre` and an empty residue inventory; a provider
   still present is `present-owner-delete-pending` until the owner confirms. No unpushed-work concern: neither sandbox holds repository data.
 - Owner confirms: Console key revoked, provider/profile deleted, Authentik app password and membership removed.
+- **Final restoration accounting** (PROP; D2 overlay in #68, inherited by E1; owner correction 4, 2026-12-05):
+  1. The first `cleanup` writes the **original** restoration verdict write-once. With the provider still present it is expected to be
+     `restoration=INCOMPLETE pending-owner-delete`.
+  2. After the owner confirms provider/profile deletion, the agent re-runs `cleanup` (it then finds nothing to delete) within the same
+     run authorization. This produces a **separate** `restoration-final-<k>` record from a fresh inventory (`inv/final-<k>`), carrying
+     the original verdict verbatim.
+  3. The original verdict and post inventory are never re-run in place, overwritten or reclassified; the report shows both. E-10's
+     restoration element is satisfied only by a final accounting of `matches-pre` plus the owner's confirmations.
 
 ## 7. Approval checkpoints (all owner; none granted)
 
-1. Approve this design and OD-9a..e (section 9).
-2. Approve the **new** allowlist widening (OD-9c, including the second mutating `create` form and second `delete`; plus C-04b and C-06a from #76) after reviewing the implemented and independently reviewed E1.
-3. Fresh live authorization for the RUN: credentials, provider/profile creation, model spend within $2 / $1.60 / $5.
+1. **Done 2026-12-05 (offline only):** OD-9a..e decided as recorded in section 9. This does not authorize anything live.
+2. **Still required:** live approval of the **implemented** allowlist (OD-9c, including the second mutating `create` form and second `delete`; plus C-04b and C-06a from #76), after reviewing the implemented and independently reviewed E1 ([#79](https://github.com/jlaska/herdrnetes/issues/79)). The 2026-12-05 approval covers offline implementation only.
+3. **Still required:** fresh live authorization for the RUN: credentials, provider/profile creation, model spend within $2 / $1.60 / $5.
 4. Per D2: checkpoints before `create`, before each event class as D2 scheduled them, and cleanup confirmation.
-5. Any scope not in this document (more events, more sandboxes, `allow_driver_config`, EXP-009-W1) is a **new proposal** needing
+5. Any scope not in this document (more events, more sandboxes, `allow_driver_config`, EXP-009-W1, a thin Herdr plugin, a broker, external PVC experiments; the last three deferred by the owner) is a **new proposal** needing
    its own approval; it is not part of this one.
 
 ## 8. Remaining open items from #76
 
 - Resolved from the #76 implementation: attribution marker, live key-form format and process binding, timeout values, STOP names.
-- Still open: (a) per-role expected binary for `agentkey` and a role-mismatch STOP name (EXP-009 changes, 2.1); (b) no recorded
-  evidence that `openshell logs` carries the denial records live (A4-1 observation, owner-gated); (c) whether any CLI timeout
-  should STOP the whole run (owner); (d) final merge status of #68+#76, since references may move.
+- (a) Per-role expected binary for `agentkey` and a role-mismatch STOP name: **implemented offline in [#79](https://github.com/jlaska/herdrnetes/issues/79) (E1)**, not live-verified.
+- (b) Whether `openshell logs` carries the denial records live: **in-run plan** (R1-pre, 3.5), no separate experiment (owner decision 4). PROP.
+- (c) Whether any CLI timeout STOPs the run: **decided**, timeout STOPs, no retries, no new deadlines (owner, 2026-12-05).
+- (d) Final merge status of #68+#76 and #69: still **pending owner merges**; references may move.
 
 ## 9. Owner decisions
 
+Recorded 2026-12-05 on [#74](https://github.com/jlaska/herdrnetes/issues/74#issuecomment-7437920016) as **decisions for offline implementation**. They do not authorize any live operation, accept
+ADR-0002 (still Proposed), or change REQ-004. Live use still needs the owner's review of E1 ([#79](https://github.com/jlaska/herdrnetes/issues/79)),
+live approval of the implemented allowlist, and fresh live authorization (section 7).
+
 | ID | Decision |
 |---|---|
-| OD-9a | Record "`allow_driver_config` not enabled in EXP-009" (#75 finding); decide separately whether optional EXP-009-W1 (one counter sandbox, pre-created labelled PVC, no model; owner-gated gateway change) is ever wanted |
-| OD-9b | **Bundled** (this document): one model-backed agent plus one provider-less counter, two independent sandboxes under one Herdr. Alternative: two counters only plus a separate small R1/M6 run |
-| OD-9c | Approve the scoped per-sandbox R1 and the mutating create/delete widening (S-B `create` without `--provider` from the counter image with the exact argv; a second `delete`): allowlist for exactly the two recorded sandboxes, approval record binding `{run, sandbox, role, expected_key_form}`, `absent` accepted only for the provider-less counter. **New widening; proposal only** |
-| OD-9d | Hardening items (attributable denial with the C-04b logs read, live key-form with C-06a, CLI timeouts) are **in scope via #76** and gating; owner confirms this replaces the earlier "optional" status. C-04b and C-06a are allowlist additions proposed by #76, separate from OD-9c's per-sandbox generalization |
-| OD-9e | Exactly two sandboxes, one model-backed agent, $2 budget, $1.60 STOP, $5 Console cap, the three-event matrix of 3.2, no new elapsed-time deadline; confirm whether the D2 OD-7 run-level control carries over |
+| OD-9a | **Decided:** `allow_driver_config` stays disabled; default per-sandbox PVCs suffice for EXP-009. Durable repository retention beyond sandbox deletion **remains open** (REQ-010). EXP-009-W1 is **deferred** |
+| OD-9b | **Bundled design retained** (not changed by the owner): one model-backed agent plus one provider-less counter, two independent sandboxes under one Herdr. Alternative (two counters plus a separate small R1/M6 run) not taken |
+| OD-9c | **Approved for offline implementation**, including the narrowly scoped second-sandbox `create` (from the counter image without `--provider`, exact argv) and `delete` forms and per-role identity binding: allowlist for exactly the two recorded sandboxes, approval record binding `{run, sandbox, role, expected_key_form}`, `absent` accepted only for the provider-less counter. Live use needs approval of the implemented allowlist |
+| OD-9d | **All hardened R1 checks gating**; C-04b and C-06a **approved for offline implementation**. Residual attribution risk accepted for EXP-009 only (2.1 item 3). Log delivery verified in-run (3.5) |
+| OD-9e | **Caps unchanged** (two sandboxes, one model-backed agent, $2 budget, $1.60 STOP, $5 Console cap, three-event matrix of 3.2); OD-7 run-level control **retained**; timeout STOP retained; **no additional deadlines** |
+
+Also decided 2026-12-05: post-upgrade reattachment and usable input gating at D-T5b for both sandboxes (3.2, section 4); REQ-014 established as
+Future (proposed), see [requirements](../requirements.md); thin Herdr plugin, broker implementation and external PVC experiments deferred.
 
 ## 10. Not in scope
 
