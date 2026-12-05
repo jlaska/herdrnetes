@@ -242,13 +242,16 @@ LISTSH='find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /tmp -o
 #   - /usr/share/exp009-counter-manifest.txt, written by the Containerfile's RUN;
 #   - package-manager state: /var/lib/dpkg/ (status, info, triggers), /var/lib/apt/ (lists cleared, extended_states marks
 #     the pins), /var/cache/apt/ and /var/cache/debconf/, /var/log/apt/ and /var/log/dpkg.log, and the ldconfig trigger
-#     that libexpat1 activates: /etc/ld.so.cache and /var/cache/ldconfig/.
+#     that libexpat1 activates: /etc/ld.so.cache and /var/cache/ldconfig/;
+#   - the python3.13-minimal preinst marker: the directory /var/lib/python and the EMPTY file
+#     /var/lib/python/python3.13_installed (preinst line 9 `touch`s it; the postinst removes it only when bc=yes, which the
+#     packaged postinst hard-codes to no). Observed on the first real build (2026-12-05); a non-empty marker is an offender.
 # Everything else, including any change under /usr/local/bin, /etc (other than ld.so.cache and dpkg-listed conffiles) or
 # a file that no pinned package lists, is an offender.
 layer_offenders() {
-  comm -3 <(sort "$1") <(sort "$2") | sed 's/^\t//' | awk -F'\t' 'NF >= 7 {print $1 "\t" $7}' | sort -u |
+  comm -3 <(sort "$1") <(sort "$2") | sed 's/^\t//' | awk -F'\t' 'NF >= 7 {print $1 "\t" $7 "\t" $4}' | sort -u |
     awk -F'\t' 'NR == FNR {own[$0] = 1; next}
-      { t = $1; p = $2
+      { t = $1; p = $2; s = $3
         if (p in own) next
         if (p == "/usr/share/exp009-counter-manifest.txt") next
         if (index(p "/", "/__pycache__/") && (index(p, "/usr/lib/python3.13/") == 1 || index(p, "/usr/share/python3/") == 1)) next
@@ -256,7 +259,8 @@ layer_offenders() {
         if (index(p, "/var/lib/dpkg/") == 1 || index(p, "/var/lib/apt/") == 1 || index(p, "/var/cache/apt/") == 1) next
         if (index(p, "/var/cache/debconf/") == 1 || index(p, "/var/cache/ldconfig/") == 1 || index(p, "/var/log/apt/") == 1) next
         if (p == "/var/log/dpkg.log" || p == "/etc/ld.so.cache") next
-        print t "\t" p }' "$3" -
+        if ((t == "d" && p == "/var/lib/python") || (t == "f" && s == "0" && p == "/var/lib/python/python3.13_installed")) next
+        print t "\t" p }' "$3" - | sort -u
 }
 
 # ---------------------------------------------------------------- --self-test (no engine)
@@ -324,6 +328,10 @@ self_test() {
   ok_if X3 "layer classifier: a file inside the postinst's empty directories is an offender" "x.pth" [ "$(layer_offenders "$W/lb" "$W/li4" "$W/own" | wc -l)" = 1 ]
   grep -v '/etc/ld.so.cache' "$W/li" >"$W/li5"; grep -v '/usr/local/lib$' "$W/li5" >"$W/li6"
   ok_if X3 "layer classifier: a removed base directory is an offender" "/usr/local/lib" [ "$(layer_offenders "$W/lb" "$W/li6" "$W/own")" = "d	/usr/local/lib" ]
+  cp "$W/li" "$W/li7"; { L d 755 0:0 - - - /var/lib/python; L f 644 0:0 0 2.0 '' /var/lib/python/python3.13_installed; } >>"$W/li7"
+  ok_if X3 "layer classifier: the empty python3.13-minimal preinst marker is allowed" "/var/lib/python" [ -z "$(layer_offenders "$W/lb" "$W/li7" "$W/own")" ]
+  cp "$W/li" "$W/li8"; { L d 755 0:0 - - - /var/lib/python; L f 644 0:0 1 2.0 '' /var/lib/python/python3.13_installed; L f 644 0:0 0 2.0 '' /var/lib/python/other; } >>"$W/li8"
+  ok_if X3 "layer classifier: a non-empty marker or another file under /var/lib/python is an offender" "2 offenders" [ "$(layer_offenders "$W/lb" "$W/li8" "$W/own" | wc -l)" = 2 ]
   finish
 }
 

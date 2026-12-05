@@ -195,31 +195,37 @@ Local validation by the orchestrating agent on 2026-12-05 (UTC), on a Fedora 44 
 base anonymously by digest. Every `validate.sh` container ran with `--network=none --pull=never`. A local build id is **not** a
 publication digest: only the digest that the owner-dispatched workflow pushes may be pinned.
 
-**These values are from the previous revision** (Containerfile and validate.sh at `7539c0b`, recorded in `7a2902b`): libexpat1
-was then resolved by apt rather than pinned, and validate.sh had no E8 check, no per-pin E5 checks and some shared check ids.
-The PASS/FAIL/SKIP figures count recorded check **lines**, not unique ids. The current revision changes the image (libexpat1
-pin) and the checks, so the build, both validations and `tests/mutation-controls.sh` must be re-run; new results pending.
+These values are from the current revision (Containerfile with the libexpat1 pin; validate.sh with per-pin E5, E8 and unique
+ids, plus the E8 allowlist entry for the python3.13-minimal preinst marker described below). PASS/FAIL/SKIP figures count
+recorded check **lines**, not unique ids. The previous revision's results (`7a2902b`: variant 28/0/0, base 14/7/4) are superseded.
+
+**E8 finding on the first real build.** The first run of E8 on a real build flagged two paths the package-derived allowlist had
+not foreseen: the directory `/var/lib/python` and the empty file `/var/lib/python/python3.13_installed`. `python3.13-minimal.preinst`
+line 9 creates the file with `touch`. The postinst removes it only when `bc=yes`, and the packaged postinst hard-codes `bc=no`.
+The allowlist now admits exactly these two paths, and the file only when it is empty (size 0). Self-test cases cover the empty
+marker (allowed), a non-empty marker and another file under `/var/lib/python` (both offenders).
 
 | Item | Value |
 |---|---|
-| Date, host, podman version | 2026-12-05T17:33Z, Fedora 44 workstation, podman 5.8.9 |
+| Date, host, podman version | 2026-12-05T17:53Z, Fedora 44 workstation, podman 5.8.9 |
 | Base image id (local) | `c295a1ecad26` (pulled by digest `sha256:9c8fc9d0…7a16`) |
-| Local image id | `fd826a7334c8` (local build only; not a pin) |
-| Manifest (`/usr/share/exp009-counter-manifest.txt`) | `libexpat1=2.9.0-1~deb13u1` (pulled dependency, unpinned), `libpython3.13-minimal=3.13.5-2+deb13u5`, `python3-minimal=3.13.5-1`, `python3.13-minimal=3.13.5-2+deb13u5` |
-| Base layers / image layers | 6 / 7 (+1); every base layer is preserved as a prefix |
-| Size delta | +19,183,335 B (18.3 MiB; podman local sizes) |
-| Negative control (base): PASS / FAIL / SKIP, failing ids | 14 / 7 / 4 check lines, exit 1. Failing: E5 (no python3-minimal), P1, P2 (twice), P3, P4 (rc 127), P5 (`python3=absent`). E, T1–T5 PASS. |
-| Variant: PASS / FAIL / SKIP | 28 / 0 / 0 check lines, exit 0 |
-| T4 interval min / median / max (s) | 1.0004 / 1.0010 / 1.0015 over 16 intervals (base: 1.0004 / 1.0010 / 1.0016) |
+| Local image id | `f76111acaba3` (local build only; not a pin) |
+| Manifest (`/usr/share/exp009-counter-manifest.txt`) | exactly the four pins: `libexpat1=2.9.0-1~deb13u1`, `libpython3.13-minimal=3.13.5-2+deb13u5`, `python3-minimal=3.13.5-1`, `python3.13-minimal=3.13.5-2+deb13u5` |
+| Base layers / image layers | 6 / 7 (+1); every base layer is preserved as a prefix (E4) |
+| E8 added-layer paths | 698 differing listing lines, 386 dpkg-listed paths, 0 offenders |
+| Size delta | +19,183,922 B (18.3 MiB; podman local sizes) |
+| Negative control (base): PASS / FAIL / SKIP, failing ids | 14 / 11 / 7 check lines, exit 1. Failing: E5a–E5e, P1, P2a, P2b, P3, P4, P5. Every E (other than E5) and T check PASS; base-relative checks SKIP. |
+| Variant: PASS / FAIL / SKIP | 33 / 0 / 0 check lines, exit 0 |
+| T4 interval min / median / max (s) | 1.0005 / 1.0010 / 1.0011 over 16 intervals |
 | T2 executable identity | `exe=/usr/bin/bash`, `argv1=/usr/local/bin/counter.sh`, uid 1000; counter.sh and entrypoint sha256 equal the EXP-006 repo copies and the base |
-| P2 python3 | `/usr/bin/python3` resolves to `/usr/bin/python3.13` (realpath equals `/proc/self/exe`); Python 3.13.5; synthetic OCSF records with this path pass `d2_policy_verdict` |
-| P3 X5 output (workload form) | `probe_key_form=absent disallowed_host=blocked:gaierror:-3 anthropic_from_python=blocked:gaierror:-3`. `d2_x5_verdict` passes on the kubectl boundary. On the mediated boundary it gives `fail:disallowed_host-blocked-unattributed`, as expected without an OpenShell broker. The mediated `blocked:PermissionError:13` result and its OCSF record can only be shown live. |
+| P2 python3 | `/usr/bin/python3` resolves to `/usr/bin/python3.13` (realpath equals `/proc/self/exe`); Python 3.13.5 |
+| P3 X5 output (workload form) | `probe_key_form=absent disallowed_host=blocked:gaierror:-3 anthropic_from_python=blocked:gaierror:-3`. `d2_x5_verdict` passes on the kubectl boundary. The mediated `blocked:PermissionError:13` result and its OCSF record can only be shown live. |
+| Mutation controls (`tests/mutation-controls.sh`) | PASS 7 / FAIL 0. control: no FAIL. counter-byte: E3a E3c E8. counter-tick: E3a E3c E8 T3 T4. extra-file: E8. user-root: E1a E1b E2b T2b. entrypoint: E2a E2b E6a E6b. extra-pkg: E5g E8. Each observed set contains the expected ids (extras: T3, T2b, E6b). Mutant images removed afterwards. |
 | Published digest (after the workflow) | pending publication |
 | validate.sh against the published digest (hard gate before any pin) | pending publication |
-| Mutation controls (`tests/mutation-controls.sh`) | pending (not yet run) |
 
 Offline checks on this revision (Fedora 44, shellcheck 0.11.0, pyyaml through `uv --offline`): `tests/run.sh`
-`PASS 73 / FAIL 0 / SKIP 0`; `validate.sh --self-test` `PASS 21 / FAIL 0 / SKIP 1` (the SKIP is the repo-copy comparison,
+`PASS 73 / FAIL 0 / SKIP 0`; `validate.sh --self-test` `PASS 23 / FAIL 0 / SKIP 1` (the SKIP is the repo-copy comparison,
 because this `main` predates PR #68; the comparison against git object `c45def3` passed). Deliberate mutations of scratch copies,
 each caught by `tests/run.sh` and not committed: base by tag, a wildcard python3 pin, an added `push` trigger, login before
 validation, a disabled SOURCE_SHA check, an added ENTRYPOINT, a removed `refs/heads/main` check, a removed ancestry check, a
