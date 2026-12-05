@@ -172,11 +172,40 @@ cp "$LIB" "$SL"; sed -i '/^d2_x5_verdict() {$/,/^}$/s/^  local f=\$1 path=\$2 rc
 chk "scratch lib-d2.sh differs from the real one (modified parser text)" 1 "$(cmp -s "$LIB" "$SL"; echo $?)"
 o=$(st); r=$?
 chk "modified parser text in a scratch lib-d2.sh: --self-test fails with the drift FAIL" "1 1" "$r $(grep -c '^FAIL X0 D2 parser text equals the drift pin: drift: re-review the parser and update the pin$' <<<"$o")"
+LOADS='^FAIL X0 D2 parser loads: d2_x5_verdict, d2_policy_verdict, D2_PROBE_DESTS$'
+DRIFT='^FAIL X0 D2 parser text equals the drift pin: drift: re-review the parser and update the pin$'
 for fn in d2_x5_verdict d2_policy_verdict; do
   cp "$LIB" "$SL"; sed -i "s/^$fn() {\$/${fn}_renamed() {/" "$SL"
   o=$(st); r=$?
-  chk "scratch lib-d2.sh without $fn: --self-test FAILs (parser load and drift pin), no SKIP" "1 1 1 0" "$r $(grep -c '^FAIL X0 D2 parser loads' <<<"$o") $(grep -c '^FAIL X0 D2 parser text equals the drift pin' <<<"$o") $(grep -c '^SKIP' <<<"$o")"
+  chk "scratch lib-d2.sh without $fn: --self-test FAILs with the exact parser-load and drift-pin lines, no SKIP" "1 1 1 0" "$r $(grep -c "$LOADS" <<<"$o") $(grep -c "$DRIFT" <<<"$o") $(grep -c '^SKIP' <<<"$o")"
 done
+rm -f "$SL"; o=$(st); r=$?
+chk "no scratch lib-d2.sh at all: --self-test FAILs X5 extraction, WXS form, parser load and drift pin" "1 1 1 1 1" "$r $(grep -c '^FAIL X0 X5 code extracted from lib-d2.sh: unexpected shape$' <<<"$o") $(grep -c '^FAIL X0 lib-d2.sh runs X5 as' <<<"$o") $(grep -c "$LOADS" <<<"$o") $(grep -c "$DRIFT" <<<"$o")"
+# Image mode without a container engine: a stub `podman` answers only the python3 and X5 probes (the P block); every other
+# check FAILs, which is expected here. Only the P2c/P3 lines are asserted.
+mkdir -p "$SC/bin"; cat >"$SC/bin/podman" <<'STUB'
+#!/bin/sh
+case " $* " in
+  *" run -i "*) cat >/dev/null ;;
+  *"command -v python3"*) printf 'which=/usr/bin/python3\nreal=/usr/bin/python3.13\nexe=/usr/bin/python3.13\nversion=Python 3.13.5\n' ;;
+  *"python3 -I -c"*) printf 'probe_key_form=absent\ndisallowed_host=blocked:gaierror:-3\nanthropic_from_python=blocked:gaierror:-3\n' ;;
+esac
+exit 0
+STUB
+chmod +x "$SC/bin/podman"
+im() { env -i PATH="$SC/bin:$PATH" HOME="${HOME:-/nonexistent}" timeout 120 bash "$SV" --engine podman localhost/stub 2>&1; }
+cp "$LIB" "$SL"; o=$(im)
+chk "image mode (stub engine), unmodified scratch lib-d2.sh: P2c INFO and P3 PASS, no parser FAIL" "1 1 0" "$(grep -c '^INFO P2c ' <<<"$o") $(grep -c '^PASS P3 ' <<<"$o") $(grep -c 'parser unusable' <<<"$o")"
+cp "$LIB" "$SL"; sed -i '/^d2_x5_verdict() {$/,/^}$/s/^  local f=\$1 path=\$2 rc=\$3 k kf v$/&\n  echo pass; return 0/' "$SL"
+chk "scratch lib-d2.sh has a loosened d2_x5_verdict (echo pass)" 1 "$(grep -c '^  echo pass; return 0$' "$SL")"
+o=$(im)
+chk "image mode, loosened parser: P2c and P3 FAIL naming the drift, no P3 PASS" "1 1 0" "$(grep -c '^FAIL P2c synthetic DENIED records parsed by d2_policy_verdict: parser unusable: drift: re-review the parser and update the pin$' <<<"$o") $(grep -c '^FAIL P3 X5 probe code from lib-d2.sh: parser unusable: drift: re-review the parser and update the pin$' <<<"$o") $(grep -c '^PASS P3 ' <<<"$o")"
+cp "$LIB" "$SL"; sed -i "s/^d2_policy_verdict() {\$/d2_policy_verdict_renamed() {/" "$SL"
+o=$(im)
+chk "image mode, d2_policy_verdict missing: P2c and P3 FAIL naming the missing function, no P3 PASS" "1 1 0" "$(grep -c '^FAIL P2c synthetic DENIED records parsed by d2_policy_verdict: parser unusable: D2 parser not loadable from lib-d2.sh (file or a function missing)$' <<<"$o") $(grep -c '^FAIL P3 X5 probe code from lib-d2.sh: parser unusable: D2 parser not loadable from lib-d2.sh (file or a function missing)$' <<<"$o") $(grep -c '^PASS P3 ' <<<"$o")"
+rm -f "$SL"; o=$(im)
+chk "image mode, no lib-d2.sh: P3 FAILs on the X5 extraction" 1 "$(grep -c '^FAIL P3 X5 probe code from lib-d2.sh: X5 code extraction from lib-d2.sh failed$' <<<"$o")"
+cp "$LIB" "$SL"
 chk "no embedded parser copy, git-object comparison or VALIDATE_GIT remains in validate.sh" 0 "$(grep -c -E 'EMBED_D2_PARSER|D2PARSER|VALIDATE_GIT|c45def3|git -C|git show' "$V")"
 chk "drift pin is a sha256 and names the PR #68 squash commit" "1 1" "$(grep -c -E '^D2_PARSER_SHA256=[0-9a-f]{64}$' "$V") $(grep -c -E '^D2_PARSER_PIN_COMMIT=c42bfe6c0ea055777050de8abd0316580b030f67$' "$V")"
 chk "validate.sh refuses to run without an image" 2 "$(bash "$V" >/dev/null 2>&1; echo $?)"

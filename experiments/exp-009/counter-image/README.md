@@ -175,7 +175,10 @@ no capability.
 
 **Parser source.** `d2_x5_verdict` and `d2_policy_verdict` are loaded **only** from the repo's `lib-d2.sh`
 (`experiments/exp-008/stage-d/d2/lib-d2.sh`); validate.sh has no embedded copy and makes no git call. If that file is missing or
-lacks either function, `--self-test` FAILs ("D2 parser loads") and so does the image run (P3); nothing is skipped. A drift pin,
+lacks either function, `--self-test` FAILs "D2 parser loads" and "D2 parser text equals the drift pin" (with no `lib-d2.sh` at all, also the
+X5 extraction and the WXS form checks), and the image run FAILs P3 (and P2c when python3 is found); nothing is skipped. Image mode
+enforces the same drift pin before it uses the parser (`parser_ready`: load, then pin), so P2c and P3 FAIL with
+"parser unusable: drift: re-review the parser and update the pin" for a modified parser, with no need to run `--self-test` first. A drift pin,
 `D2_PARSER_SHA256`, is the sha256 of exactly the text validate.sh extracts (`D2_PROBE_DESTS`, `D2_WINDOW_TOL_S` without
 `readonly`, then both functions), taken from `lib-d2.sh` at main commit `c42bfe6c0ea055777050de8abd0316580b030f67` (the PR #68
 squash). `--self-test` reports `PASS X0 D2 parser text equals the drift pin` when equal and `FAIL ... drift: re-review the parser
@@ -303,8 +306,18 @@ comparison were removed and the parser is loaded only from the repo's `lib-d2.sh
   from `tests/run.sh`. The scratch tests copy validate.sh and lib-d2.sh into a temporary tree; the real exp-008 file is not edited.
 - Local validation of `localhost/exp009-counter:local` (image id `f76111acaba3`, unchanged Containerfile) against the local EXP-006
   base digest image, no pull: variant `PASS 37 / FAIL 0 / SKIP 0`, exit 0; base negative control (no `--base`) `PASS 14 / FAIL 14 / SKIP 8`, exit 1,
-  failing ids as before (E5a-E5e, E9, E10, E11, P1, P2a, P2b, P3, P4, P5). `tests/mutation-controls.sh` was not re-run: this change
-  touches only how the parser is loaded and checked in `--self-test`, and the mutants exercise image-mode FAIL ids that this change does not affect.
+  failing ids as before (E5a-E5e, E9, E10, E11, P1, P2a, P2b, P3, P4, P5). `tests/mutation-controls.sh` was not re-run in that commit; it was re-run after the review fixes below (PASS 20 / FAIL 0).
+- Review fixes the same day (SF1, SF2). SF1: image mode did not enforce the pin; a loosened `d2_x5_verdict` in the checkout (for
+  example `echo pass`) would still let P3 and P4 PASS on a manual run. P2c and P3 now require `parser_ready` (load and pin). On a
+  modified parser they FAIL "parser unusable: drift: re-review the parser and update the pin"; with a function or the file missing
+  they FAIL "parser unusable: D2 parser not loadable ..." (P3 names the X5 extraction when that is what failed). P2c is a new
+  FAIL id, raised only when python3 is found and the parser is unusable; with an intact parser the check lines are unchanged.
+  SF2: `tests/run.sh` asserts the exact FAIL lines for the missing-function and missing-file cases, and exercises image mode
+  without a container engine through a stub `podman` that answers only the python3 and X5 probes (the other checks FAIL there, and
+  only the P2c and P3 lines are asserted): intact parser (P2c INFO, P3 PASS), loosened parser, missing `d2_policy_verdict`, no
+  `lib-d2.sh`. Removing the guard from P3 makes the loosened-parser test fail (checked). `tests/run.sh` `PASS 92 / FAIL 0 / SKIP 0`
+  (79 originally, 86 after the first reconciliation commit); `--self-test` 41 / 0 / 0; variant 37 / 0 / 0; base negative control
+  14 / 14 / 8 with the same failing ids. `tests/mutation-controls.sh` (run after the guard was added, since image-mode P checks changed): `PASS 20 / FAIL 0`, each mutant's FAIL ids unchanged.
 - The proposed workflow is unchanged: it checks out `SOURCE_SHA`, runs `validate.sh --self-test` and validate.sh on the images, and
   needs `experiments/exp-008/stage-d/d2/lib-d2.sh` (present on main since `c42bfe6`). Nothing there referenced the removed pin.
 

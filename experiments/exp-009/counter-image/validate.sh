@@ -103,6 +103,12 @@ load_parser() {
   declare -F d2_x5_verdict >/dev/null && declare -F d2_policy_verdict >/dev/null && [ "${#D2_PROBE_DESTS[@]}" = 2 ]
 }
 parser_pin_ok() { [ "$(repo_parser | sha256sum | cut -d' ' -f1)" = "$D2_PARSER_SHA256" ]; }
+PARSER_ERR=
+parser_ready() { # image mode: the parser may be used only when it loads AND its text equals the drift pin (as --self-test requires)
+  PARSER_ERR=
+  load_parser || { PARSER_ERR="D2 parser not loadable from lib-d2.sh (file or a function missing)"; return 1; }
+  parser_pin_ok || { PARSER_ERR="drift: re-review the parser and update the pin"; return 1; }
+}
 
 x5_code() { # the X5 probe code, verbatim from lib-d2.sh (`_D2_X5PY='...'`; the code itself contains no single quote)
   awk -v q="'" '
@@ -830,14 +836,15 @@ ok_if P1 "python3 resolves to $EXPECT_PY on the image PATH (sh, as the X5 and pr
 real=$(kv real "$py") exe=$(kv exe "$py")
 ok_if P2a "realpath and /proc/self/exe of python3 are equal and match the D2 OCSF binary field ($OCSF_BIN_RE)" "real=${real:-none} exe=${exe:-none}" \
   [ "$(yn [ -n "$exe" ])$(yn [ "$real" = "$exe" ])$(yn grep -q -E "$OCSF_BIN_RE" <<<"$exe")" = yyy ]
-if [ -n "$exe" ] && load_parser; then
+if [ -n "$exe" ] && ! parser_ready; then rec FAIL P2c "synthetic DENIED records parsed by d2_policy_verdict" "parser unusable: $PARSER_ERR"
+elif [ -n "$exe" ]; then
   ocsf_records "$exe" 1800000000 >"$W/ocsf"
   rec INFO P2c "shape only: synthetic DENIED records built with this path, parsed by d2_policy_verdict" "$(d2_policy_verdict "$W/ocsf" 0 1800000000 1800000000) (the records are made here, so this shows the path fits the parser's pattern, not that OpenShell records it)"
 fi
 pv=${PIN_PY313%%-*}
 ok_if P2b "python3 --version matches the python3.13-minimal pin" "$(kv version "$py") (pin $PIN_PY313)" [ "$(kv version "$py")" = "Python $pv" ]
 code=$(x5_code)
-if x5_code_ok "$code" && x5_form_ok && load_parser; then
+if x5_code_ok "$code" && x5_form_ok && parser_ready; then
   rec INFO P3i "X5 code and parser" "lib-d2.sh X5 code sha256 $(printf '%s' "$code" | sha256sum | cut -c1-16); parser: $PARSER_SRC"
   xrun x5w "$IMG" /bin/sh -c "python3 -I -c '$code'" >"$W/x5w" 2>"$W/x5w.err"; r=$?
   vk=$(d2_x5_verdict "$W/x5w" kubectl "$r"); vs=$(d2_x5_verdict "$W/x5w" sandbox "$r")
@@ -846,7 +853,10 @@ if x5_code_ok "$code" && x5_form_ok && load_parser; then
   xrun x5a "$IMG" python3 -I -c "$code" >"$W/x5a" 2>"$W/x5a.err"; r=$?
   va=$(d2_x5_verdict "$W/x5a" kubectl "$r")
   ok_if P4 "X5 probe, argv form (python3 -I -c <code>, as \`openshell sandbox exec -- python3 -I -c\` passes it), well formed" "rc=$r verdict(kubectl rules)=$va output: $(tr '\n' ' ' <"$W/x5a")" [ "$va" = pass ]
-else rec FAIL P3 "X5 probe code from lib-d2.sh" "extraction, WXS[probe] form or parser failed"; fi
+else
+  if ! x5_code_ok "$code"; then why="X5 code extraction from lib-d2.sh failed"; elif ! x5_form_ok; then why="WXS[probe] form not found in lib-d2.sh"; else why="parser unusable: $PARSER_ERR"; fi
+  rec FAIL P3 "X5 probe code from lib-d2.sh" "$why"
+fi
 pc=$(xrun pycheck "$IMG" /bin/sh -c "$PYCHECK" 2>/dev/null); r=$?
 ok_if P5 "E1 python3 preflight (E1_WXS_B[pycheck]) prints exactly python3=present" "rc=$r output: $(tr '\n' ' ' <<<"$pc")" [ "$r|$pc" = "0|python3=present" ]
 
