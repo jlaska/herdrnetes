@@ -15,7 +15,8 @@
 #   t4a t5b t4b   the three events (design 3.2): D-T4a restart on H_A, D-T5b upgrade H_A -> H_B, D-T4b forced deletion on H_B
 #   t8         D-T8 per sandbox, gating; S2 once
 #   cleanup    both sandboxes (identity-guarded), PVC disappearance, namespace, inventory, the write-once original restoration verdict (D2)
-#   final      after the OWNER's provider/profile and credential cleanup: the separate READ-ONLY final accounting (nothing is deleted)
+#   final      after the OWNER's provider/profile deletion and BEFORE operator credential revocation and logout (it lists through the operator CLI):
+#              the separate READ-ONLY final accounting (nothing is deleted)
 #   report     per sandbox first, then the aggregate
 #   all        (dry-run/stub-exec only) every step above in order
 #

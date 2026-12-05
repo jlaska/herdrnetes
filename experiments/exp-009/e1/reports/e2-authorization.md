@@ -2,7 +2,7 @@
 
 > This document grants nothing. **Agent-written documents never authorize anything, and agents never merge PRs.** It is a proposal for
 > the owner (#79; owner instruction of 2026-12-05). Live E2 is authorized only when the owner fills every placeholder in part A, removes its
-> DRAFT line, posts the text on the E2 issue, and creates the approval record of step B7. Until then: no live run, no cluster mutation, no
+> DRAFT line, posts the text on the E2 issue, and creates the approval record of step B5. Until then: no live run, no cluster mutation, no
 > credential or provider operation and no model call. E2 is a measurement: FAIL or UNVERIFIED is a valid, reportable result.
 
 ## A. Authorization text (copy-paste; the owner fills in every `<...>` and then deletes the DRAFT line)
@@ -21,7 +21,7 @@ Scope: the steps pre, apply, net dns, idp, net verify, herdr, scan0, create-b, c
 cleanup, final, report, in this order, once each, except that cleanup, final (read-only, records restoration-final-<k>) and report
 may be repeated. Before idp, I approve the measured /32 set (IDP_CIDRS) from net dns; idp runs only with the set I approved.
 Global STOP rule: after any STOP, refusal, CLI timeout, wall-clock limit or $1.60 spend STOP, only cleanup may run,
-then my provider/profile deletion, then final, then my credential cleanup and confirmations, then report. Workspace exp008d only, under OD-9g: (a) the clean-baseline verification at pre passes
+then my provider/profile deletion, then final, then my remaining credential cleanup and confirmations, then report. Only the operator CLI session and the membership its listings use must be held until a complete final. Workspace exp008d only, under OD-9g: (a) the clean-baseline verification at pre passes
 and (b) the D2 credential cleanup is complete (my attestation d2_owner_checklist_complete in the approval record).
 
 Sandboxes (exactly two; never a third):
@@ -34,7 +34,7 @@ Sandboxes (exactly two; never a third):
 Provider and profile: created by me (owner step OC-3b, experiments/exp-009/e1/owner/owner-provider-e1.sh, the E1 derivation of the D2 owner
 script: same key handling, S0 gate on the E1 evidence tree and the baseline=clean line) after scan0 and before create-a, and deleted by me
 after cleanup (same script, `delete`, then `list`). The agent never creates, reads or deletes them. For E2 I provision, owner only and
-before `pre`, a fresh operator CLI login and the exp008d membership, and, before `herdr` and OC-3b, a new dedicated short-lived Authentik app
+before `pre`, a fresh operator CLI login and the exp008d memberships D2 removed (the Herdr service account's, and the operator's if it is not an admin), and, before `herdr` and OC-3b, a new dedicated short-lived Authentik app
 password with its credential Secret and a new dedicated Console key; the agent never sees or handles any of them.
 
 Herdr images (experiments/exp-008/stage-d/VERSIONS.md 2b): H_A ghcr.io/jlaska/herdrnetes-herdr@sha256:10f5f46bc1073dcceb9cc589a7156c4ea28442ca7571ff8b400f161c05ef0e51
@@ -63,10 +63,12 @@ Cleanup: both sandboxes are deleted through the identity-guarded forms (agent fi
 namespace. After I delete the provider and profile (and confirm by `list` that both names are absent), and BEFORE I revoke or log out any
 operator credential, a SEPARATE, READ-ONLY final accounting (step `final`, repeatable, each run writing restoration-final-<k>) records the
 restoration without deleting anything; the original restoration verdict stays as written. The final accounting is an authenticated
-inventory through the operator CLI, so it needs my operator login and exp008d membership: I keep both until `final` has recorded a
-complete accounting (no `list-failed` line, no listing error), and `final` refuses, recording nothing, when the operator CLI cannot list.
-Only then do I do the operator credential cleanup (Authentik app password, membership, CLI logout), record my confirmations, and the agent
-runs `report`. Console key revocation, the Console spend check and the D-T8 (vii) audit counts do not affect the inventory and may follow
+inventory through the operator CLI, so it needs the operator CLI session in the isolated home and, if the operator principal is not a platform admin, its exp008d membership: I
+keep exactly those until `final` has recorded a complete accounting (no `list-failed` line, no listing error), and `final` refuses, recording
+nothing, when the operator CLI cannot list (a false refusal is recoverable: I re-establish the session and the agent re-runs `final`). The
+Herdr service account's app password and membership are not used by any listing; I may revoke them right after cleanup, once the run namespace
+and its credential Secret are gone. After `final` I finish whatever remains (operator CLI logout, operator membership, anything left of the
+service-account credentials), record my confirmations, and the agent runs `report`. Console key revocation, the Console spend check and the D-T8 (vii) audit counts do not affect the inventory and may follow
 the provider deletion at any time.
 
 NOT authorized: any other step or flag; a third sandbox or a second provider; any create flag outside the recorded forms;
@@ -83,7 +85,7 @@ All commands run from the repository root at the authorized commit; `E1=experime
 `$HX/run-e1/<RUN>/` (0700, local; never committed); `e/` below means `$HX/run-e1/<RUN>/e/` and `<r>` is `agent` or `counter`.
 
 **Global STOP rule:** after any STOP (exit 3), refusal, CLI timeout, wall-clock limit or $1.60 spend STOP, the only agent step that may run
-is `cleanup` (B24), followed by the owner's provider and profile deletion (B25), then `final` (B26), the owner's credential cleanup (B27),
+is `cleanup` (B24), followed by the owner's provider and profile deletion (B25), then `final` (B26), the owner's remaining credential cleanup (B27),
 the owner confirmation record (B28) and `report` (B29). No other step is retried or resumed.
 
 | # | Who | Step | Command or stage | Evidence | STOP point |
@@ -92,14 +94,14 @@ the owner confirmation record (B28) and `report` (B29). No other step is retried
 | B2 | owner, agent | Counter image (PR #81) | see "Counter image prerequisite" below | workflow job summary, validate.sh output, the E1 pin commit | any failed gate: do not proceed |
 | B3 | owner | D2 owner checklist complete (OD-9g b): key revocation, spend confirmation, Authentik app password removal, membership removal, gateway generation check, t8(vii) counts, CLI logout | `experiments/exp-008/stage-d/d2/reports/owner-audit-checklist.md` | the owner's records | the approval record must attest it |
 | B4 | owner | `allow_driver_config` is disabled on the gateway (OD-9a) | owner, read-only, by the owner's own means | owner note | enabled: do not proceed |
-| B5 | owner | E2 operator access, before any harness step that lists (OD-9g b has revoked the D2 access, so E2 needs its own; owner only, the agent never sees or handles any of it): a fresh operator CLI login in `$HX/home` (pinned CLI named in `$HX/site-d1.env`) and the `exp008d` membership the operator principal needs for `sandbox list --workspace exp008d`; check by the read-only `owner-provider-e1.sh <RUN> list` (names only) | owner, own terminal | owner note (yes/no) | `pre` and every later listing fail without it |
+| B5 | owner | Approval record | owner writes `$HX/owner-approval-e1` (header `E1-approved-by-owner`, the 31 keys of `lib-e1.sh` `E1_KEYS`, mode 0600) and `$HX/site-d1.env` | the record (local) | the harness refuses any mismatch (`record:*`) |
 | B6 | agent | Offline regression at the authorized commit | `tests/e1/run.sh`, `exp-008/stage-d/tests/d2/run.sh`, `tests/d1/run.sh`, `tests/d1/scan.sh` (env -i) | suite counts | any FAIL |
-| B7 | owner | Approval record | owner writes `$HX/owner-approval-e1` (header `E1-approved-by-owner`, the 31 keys of `lib-e1.sh` `E1_KEYS`, mode 0600) and `$HX/site-d1.env` | the record (local) | the harness refuses any mismatch (`record:*`) |
+| B7 | owner | E2 operator access, owner only in the owner's own terminal (the agent never sees or handles any of it), after `$HX/site-d1.env` exists (B5) and before `pre`. OD-9g (b) revoked the D2 access, so provision again: (i) a fresh operator CLI login in `$HX/home` (the pinned CLI named in `$HX/site-d1.env`); (ii) the `exp008d` memberships D2 removed, namely the Herdr service account `herdrnetes-exp008d` (`user` role; needed for attach, d1-setup 5.6/6.2, SECURITY-PREREQS 6.1) and the operator principal, if it is not a platform admin (the repo does not settle whether the operator's `sandbox list` needs a membership; d1-setup 5.2 records an `OpenShell Admins` session). Verify with the same calls `pre` and `final` use: `sandbox list --workspace exp008d` through the isolated operator CLI (`owner-provider-e1.sh <RUN> list` lists provider and profile names only and is not that check), and `workspace member list --workspace exp008d` | owner, own terminal | owner note (yes/no, counts only) | `pre` and every later listing fail without it |
 | B8 | agent | Dry run | `$E1 <RUN> all` (dry-run is the default; nothing executes; `all` omits `final`) | `e/transcript.txt` (compare with `tests/e1/golden`; only the counter digest may differ, being the published one) | any refusal |
 | B9 | agent | Read-only guards, inventory, clean baseline (OD-9g a), render | `$E1 --live <RUN> pre` | `e/inv/pre/`, `e/obs/baseline-check.txt`, `e/rendered/` | `fail:baseline-not-clean:*` |
 | B10 | agent | Namespace, NetworkPolicy, gateway ConfigMap | `$E1 --live <RUN> apply` | `e/transcript.txt` | apply failure |
 | B11 | agent, owner | Network preflight | `$E1 --live <RUN> net dns`; the owner approves the measured `/32` set from `e/obs/net-dns.txt`; then `IDP_CIDRS=<approved set> $E1 --live <RUN> idp`; `$E1 --live <RUN> net verify` | `e/obs/net-dns.txt`, `e/obs/idp-cidrs.txt`, `e/obs/net-verify.verdict` | any preflight failure; no `idp` without the owner's approval of the set |
-| B12 | owner | Credential Secret in the run namespace (as D1): first a NEW dedicated, short-lived Authentik app password for the E2 service account (owner only, expiry as in d1-setup, never shared with the agent), then the Secret from it, after `net verify` and before `herdr` | owner | name only | missing Secret |
+| B12 | owner | Credential Secret in the run namespace (as D1): first a NEW dedicated, short-lived Authentik app password for the Herdr service account `herdrnetes-exp008d` (owner only, expiry as in d1-setup, never shared with the agent; it is the service account's credential, not an operator credential, and no harness listing uses it), then the Secret from it, after `net verify` and before `herdr` | owner | name only | missing Secret |
 | B13 | agent | Herdr on H_A | `$E1 --live <RUN> herdr` | `e/obs/cred-preflight.txt`, `e/obs/gateway-bootstrap.txt` | any preflight failure |
 | B14 | agent | S0 baseline scan; the run provider must not exist yet | `$E1 --live <RUN> scan0` | `e/obs/scan-S0.verdict`, `e/inv/s0/` | hit; incomplete; a provider present means OC-3b ran out of order: STOP |
 | B15 | owner | Provider and profile (OC-3b), only after B14 passed: the owner creates a NEW dedicated Console key for E2 (the D2 key was revoked at B3; the E2 key is typed only at the script's hidden prompt) and runs `experiments/exp-009/e1/owner/owner-provider-e1.sh <RUN> profile-import` and `create` (owner only; `create` refuses unless the E1 `scan0` verdict is clean and `pre` recorded `baseline=clean`) | owner record | — |
@@ -111,10 +113,10 @@ the owner confirmation record (B28) and `report` (B29). No other step is retried
 | B21 | agent | D-T5b (H_A -> H_B) | `$E1 --live <RUN> t5b` | as B20 for D-T5b | as B20 |
 | B22 | agent | D-T4b (forced, H_B) | `$E1 --live <RUN> t4b` | as B20 for D-T4b | as B20 (M4 recorded only, M5 not run) |
 | B23 | agent | D-T8 per sandbox, S2 | `$E1 --live <RUN> t8` | `e/obs/t8-scan.txt`, `e/sbx/<r>/obs/t8-items.txt`, `e/sbx/<r>/obs/r1-t8.*` | any item or R1 failure, secret, CLI timeout |
-| B24 | agent | Cleanup (also after any STOP) | `$E1 --live <RUN> cleanup` | `e/obs/restoration.txt` (sealed original), `e/inv/post/`, `e/obs/residue.txt`, `e/obs/residue-original.txt`, `e/sbx/<r>/obs/pvc-cleanup.txt` | incomplete cleanup: owner inspection |
-| B25 | owner | Provider and profile deletion with `experiments/exp-009/e1/owner/owner-provider-e1.sh <RUN> delete`, then `list` to confirm both names are absent. Keep the operator login and membership. Console key revocation, the Console spend check and the D-T8 (vii) gateway audit counts do not affect the inventory and may be done now or after B26 | owner | owner records | — |
-| B26 | agent | Separate read-only final accounting, AUTHENTICATED (operator CLI listings), after B25 and before any operator credential revocation or logout; repeatable | `$E1 --live <RUN> final` | `e/obs/final-probe.txt`, `e/inv/final-<k>/`, `e/obs/restoration-final-<k>.txt` | nothing is deleted; refused before cleanup; refused with `final refused: operator CLI listing failed (...); nothing recorded` (no `inv/final-<k>`, no `restoration-final-<k>`, earlier records untouched) when the operator CLI cannot list: the owner logs in again and the agent re-runs it; repeat until a record shows no `list-failed` and no listing error |
-| B27 | owner | Only after B26 recorded a complete accounting: operator credential cleanup (Authentik app password removal, membership removal, CLI logout) and, if not yet done, Console key revocation (the E2 key), spend check and audit counts | owner | owner records | — |
+| B24 | agent | Cleanup (also after any STOP) | `$E1 --live <RUN> cleanup` | `e/obs/restoration.txt` (sealed original), `e/inv/post/`, `e/obs/residue.txt`, `e/obs/residue-original.txt`, `e/sbx/<r>/obs/pvc-cleanup.txt` | incomplete cleanup: owner inspection. After it, once the run namespace and the credential Secret are gone, the owner may already revoke the service-account app password (and the service account's membership, unless the owner's own check shows the operator listing depends on it): nothing in `final` uses them |
+| B25 | owner | Provider and profile deletion with `experiments/exp-009/e1/owner/owner-provider-e1.sh <RUN> delete`, then `list` to confirm both names are absent. After a STOP before OC-3b, `delete` printing "provider delete failed (record it)" is expected: record it as "never created". Keep the operator CLI session and the membership its listings use (B7). Console key revocation, the Console spend check and the D-T8 (vii) gateway audit counts do not affect the inventory and may be done now or after B26 | owner | owner records | — |
+| B26 | agent | Separate read-only final accounting, AUTHENTICATED (operator CLI listings), after B25 and before any operator credential revocation or logout; repeatable | `$E1 --live <RUN> final` | `e/obs/final-probe-<n>.txt` (one per attempt), `e/inv/final-<k>/`, `e/obs/restoration-final-<k>.txt` | nothing is deleted; refused before cleanup; refused with `final refused: operator CLI listing failed (...); nothing recorded` (no `inv/final-<k>`, no `restoration-final-<k>`, earlier records untouched) when the operator CLI cannot list: the owner logs in again and the agent re-runs it; repeat until a record shows no `list-failed` and no listing error |
+| B27 | owner | Only after B26 recorded a complete accounting: operator credential cleanup (operator CLI logout, removal of the membership(s) the operator listing used, and whatever of the service-account app password and membership B24 left) and, if not yet done, Console key revocation (the E2 key), spend check and audit counts | owner | owner records | — |
 | B28 | owner | Owner confirmations | owner writes `$HX/owner-confirmation-e1` (`E1-owner-confirmation`; `run`, `provider_profile_deleted=yes`, `credentials_cleaned=key-revoked,authentik-app-password-removed,membership-removed,cli-logged-out`, `t8_vii_counts_recorded=yes`, `spend_confirmed_usd=<amount>`; 0600; an invalid record confirms nothing) | the record | — |
 | B29 | agent | Report | `$E1 --live <RUN> report` | per sandbox first, then `e1_verdict_continuity`, `_security`, `_restoration`, `_overall` | see below |
 | B30 | owner | Publication | the owner posts the sanitized report, or approves its exact sanitized text before the agent posts it; the local evidence scan (`evidence-scan=` in the report) must be clean | the posted report | a DO-NOT-PUBLISH finding |

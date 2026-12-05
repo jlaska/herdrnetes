@@ -748,6 +748,7 @@ o=$(env -i HOME="$OH" PATH=/usr/bin:/bin bash "$OW" 1128-1200 create 2>&1 </dev/
 fin() { ls -d "$Ee"/inv/final-* 2>/dev/null | wc -l; }; finr() { ls "$Ee"/obs/restoration-final-*.txt 2>/dev/null | wc -l; }
 from t8; r=$(runstep cleanup); chk "round 7: cleanup (sealed original verdict) for the final-probe cases" 0 "$r"
 : >"$SIM/a/providers"; printf 'ID TYPE\n' >"$SIM/a/profiles"
+RES0=$(cksum <"$Ee/obs/residue.txt"); pr() { ls "$Ee"/obs/final-probe-*.txt 2>/dev/null | wc -l; }
 O0=$(cat "$Ee/obs/restoration.txt"); ND=$(grep -c 'sandbox delete' "$SIM/openshell-calls-all"); NK=$(grep -c ' delete ' "$SIM/kubectl-calls")
 RFS="final refused: operator CLI listing failed (authenticated inventory must precede operator credential revocation and logout); nothing recorded"
 touch "$SIM/h/fail-sandbox-list"; r=$(runstep final); RF=$(cat "$SC/step.out")
@@ -755,23 +756,37 @@ chk "final with a failing operator listing is refused (rc 4)" 4 "$r"; has "  ...
 chk "  ...no inv/final-<k> directory was claimed" 0 "$(fin)"; chk "  ...no restoration-final-<k> was written" 0 "$(finr)"
 [ ! -e "$Ee/STOPPED" ] && ok "  ...it is a refusal, not a STOP (the final stays repeatable)" || bad "STOPPED written by a refused final"
 chk "  ...the sealed original verdict is untouched" "$O0" "$(cat "$Ee/obs/restoration.txt")"
+chk "  ...obs/residue.txt is byte-identical (no residue inventory was run)" "$RES0" "$(cksum <"$Ee/obs/residue.txt")"
+chk "  ...per-attempt probe evidence obs/final-probe-1.txt kept" 1 "$(pr)"; has "  ...it records rc and the listing error" "attempt=1 rc=1" "$(cat "$Ee/obs/final-probe-1.txt")"
 chk "  ...it deletes nothing (openshell, kubectl)" "$ND/$NK" "$(grep -c 'sandbox delete' "$SIM/openshell-calls-all")/$(grep -c ' delete ' "$SIM/kubectl-calls")"
 printf 'unauth-rc0' >"$SIM/h/fail-sandbox-list"; r=$(runstep final); RF=$(cat "$SC/step.out")
 chk "final whose listing prints an Unauthenticated message (rc 0) is refused too (rc 4)" 4 "$r"; has "  ...the named refusal reason" "$RFS" "$RF"
 chk "  ...no inv/final-<k> directory" 0 "$(fin)"; chk "  ...no restoration-final-<k>" 0 "$(finr)"
+chk "  ...a second probe file; the first attempt's evidence is not overwritten" 2 "$(pr)"; has "  ...attempt 1 still shows its own rc" "attempt=1 rc=1" "$(cat "$Ee/obs/final-probe-1.txt")"
+chk "  ...obs/residue.txt is still byte-identical" "$RES0" "$(cksum <"$Ee/obs/residue.txt")"
+for m in stderr-rc0 oidc-stdout; do printf '%s' "$m" >"$SIM/h/fail-sandbox-list"; r=$(runstep final); RF=$(cat "$SC/step.out")
+  chk "final with the listing variant '$m' (rc 0) is refused (rc 4)" 4 "$r"; has "  ...the named refusal reason ($m)" "$RFS" "$RF"; chk "  ...no inv/final-<k> ($m)" 0 "$(fin)"; chk "  ...no restoration-final-<k> ($m)" 0 "$(finr)"; done
 rm -f "$SIM/h/fail-sandbox-list"; r=$(runstep final); CO=$(cat "$SC/step.out")
 chk "final with a working operator listing completes (rc 0)" 0 "$r"; chk "  ...restoration-final-1 written" 1 "$(finr)"; chk "  ...inv/final-1 claimed" 1 "$(fin)"
 has "  ...PASS-class final accounting: matches-pre" "final_accounting=restoration=matches-pre" "$(cat "$Ee/obs/restoration-final-1.txt")"
 chk "  ...the sealed original verdict is still untouched" "$O0" "$(cat "$Ee/obs/restoration.txt")"
-F1=$(cat "$Ee/obs/restoration-final-1.txt"); I1=$(cat "$Ee/inv/final-1/sandboxes.txt")
+F1=$(cat "$Ee/obs/restoration-final-1.txt"); I1=$(cat "$Ee/inv/final-1/sandboxes.txt"); rm -rf "$SC/snap-final1"; cp -a "$Ee/inv/final-1" "$SC/snap-final1"; RES1=$(cksum <"$Ee/obs/residue.txt")
 touch "$SIM/h/fail-sandbox-list"; r=$(runstep final); RF=$(cat "$SC/step.out")
 chk "a later final after operator logout (listing fails) is refused (rc 4)" 4 "$r"; has "  ...the named refusal reason" "$RFS" "$RF"
 chk "  ...no second inv/final-<k>" 1 "$(fin)"; chk "  ...no second restoration-final-<k>" 1 "$(finr)"
 chk "  ...the earlier restoration-final-1 is unchanged" "$F1" "$(cat "$Ee/obs/restoration-final-1.txt")"; chk "  ...the earlier inv/final-1 is unchanged" "$I1" "$(cat "$Ee/inv/final-1/sandboxes.txt")"
+diff -r "$SC/snap-final1" "$Ee/inv/final-1" >/dev/null && ok "  ...the whole inv/final-1 directory is unchanged (recursive diff)" || bad "inv/final-1 changed"
+chk "  ...obs/residue.txt is byte-identical to the accounting that produced final-1" "$RES1" "$(cksum <"$Ee/obs/residue.txt")"
 r=$(runstep report); has "  ...the report still uses the valid earlier final accounting" "restoration=matches-pre" "$(cat "$SC/step.out")"
 rm -f "$SIM/h/fail-sandbox-list"; r=$(runstep final); chk "the final accounting is repeatable once the operator can list again" 0 "$r"; chk "  ...restoration-final-2" 1 "$(ls "$Ee"/obs/restoration-final-2.txt 2>/dev/null | wc -l)"
-# the probe is the form the residue inventory already uses and the dry-run transcript does not change (final is not part of `all`)
-grep -q -F 'O sandbox list --workspace "$WS" >"$f" 2>&1; rc=$?' "$E1D/lib-e1.sh" && ok "the probe is exactly the allowlisted sandbox list form" || bad "probe form"
+# the probe's patterns (C-SF1): legitimate sandbox rows named with every keyword PASS; an empty listing PASSes; failures refuse
+pbe() { L1 stub-exec 'e1_final_probe; echo PROBE-OK' 2>&1 | tail -n 1; }
+rm -f "$SIM/h/fail-sandbox-list" "$SIM/h/sandboxes-extra"; chk "probe: an empty listing passes" PROBE-OK "$(pbe)"
+for w in error-svc unable-x forbidden-ws-sbx my-unauthorized-sbx unauthenticated-a permission-denied-a not-member-a credentials-are-missing-a auth_failed-a expired-a oidc-a unavailable-a login-a deadline-a; do
+  printf '%s  Ready\nError-named-row-%s  Ready\n' "$w" "$w" >"$SIM/h/sandboxes-extra"; chk "probe: a sandbox row named $w passes (stdout is matched only against message line shapes)" PROBE-OK "$(pbe)"; done
+rm -f "$SIM/h/sandboxes-extra"
+for m in x stderr-rc0 oidc-stdout unauth-rc0; do printf '%s' "$m" >"$SIM/h/fail-sandbox-list"; o=$(pbe); [ "$o" != PROBE-OK ] && ok "probe: variant '$m' refuses" || bad "probe: variant '$m' passed"; done
+rm -f "$SIM/h/fail-sandbox-list"
 
 echo; echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"
 [ "$FAIL" = 0 ]

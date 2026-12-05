@@ -59,7 +59,8 @@ and every reused piece is either sourced unchanged or changed by an asserted, co
   accounting after the owner's provider/profile deletion and before the owner's operator credential cleanup (`final`; round 7). Proposed authorization text and checklist: [reports/e2-authorization.md](reports/e2-authorization.md).
 - **Owner procedure order (round 7).** After `cleanup`: the owner deletes the provider and profile (`e1/owner/owner-provider-e1.sh <RUN> delete`, then
   `list`), the agent runs the authenticated `final` (repeat until a record shows no `list-failed` and no listing error), and only THEN the owner revokes
-  the operator credentials (Authentik app password, membership, CLI logout), records the owner confirmation and the agent runs `report`. Console key
+  the operator credentials the listings use (operator CLI logout, the operator's membership if it has one); the Herdr service account's app password and
+  membership are used by no listing and may be revoked right after `cleanup`, once the run namespace and its Secret are gone. The owner then records the owner confirmation and the agent runs `report`. Console key
   revocation, spend and audit counts do not affect the inventory. `e1/owner/owner-provider-e1.sh` is the owner-run OC-3b script (agents never run
   it): the D2 script with its key handling unchanged, but gated on the E1 evidence tree (`run-e1`, the S0 verdict and `baseline=clean`).
 
