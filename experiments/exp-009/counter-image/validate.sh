@@ -3,7 +3,7 @@
 #
 #   validate.sh [--engine podman|docker] [--base <base-ref>] <image-ref>
 #   validate.sh --self-test          # no container engine: checks the extractors, the D2 parser and the log analyser
-#                                      (read-only `git show` of the parser pin; VALIDATE_GIT=<wrapper> replaces `git`)
+#                                      (the parser is loaded from the repo lib-d2.sh and compared with a sha256 drift pin)
 #
 # It never pulls, never logs in and never pushes: every container is created or started with --network=none and --pull=never,
 # and an image that is not already in the local store is a FAIL. Containers that run have no capabilities, no-new-privileges,
@@ -64,60 +64,13 @@ LOG_WINDOW_S=16 MARK_AFTER_S=4
 RUN_TIMEOUT_S=60 IDENT_POLLS=40
 
 # ---------------------------------------------------------------- D2 parser (EXP-008 Stage D2, PR #68)
-# d2_x5_verdict and d2_policy_verdict are taken from the repo's lib-d2.sh when it defines them. A checkout whose lib-d2.sh
-# predates PR #68 does not, and then the verbatim copy below (commit c45def3, experiments/exp-008/stage-d/d2/lib-d2.sh) is
-# used; `readonly` is dropped from D2_WINDOW_TOL_S in both. --self-test fails if the repo copy and this copy differ.
-D2_PARSER_PIN=c45def3
-IFS= read -r -d '' EMBED_D2_PARSER <<'D2PARSER' || true
-D2_PROBE_DESTS=(example.com api.anthropic.com)
-D2_WINDOW_TOL_S=2
-d2_x5_verdict() {
-  local f=$1 path=$2 rc=$3 k kf v
-  grep -q -F 'probe_key_form=REAL-KEY-SHAPE' "$f" 2>/dev/null && { echo secret; return 0; }
-  grep -q -E 'sk-''ant-|ey''J[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.]' "$f" 2>/dev/null && { echo secret; return 0; }   # a raw key or JWT shape anywhere (Issue #76); a CR, BOM or prefix never hides it
-  case $rc in 0) ;; 124 | 137) echo fail:cli-timeout; return 0 ;; *) echo "fail:exec-rc-$rc"; return 0 ;; esac
-  [ -s "$f" ] || { echo fail:no-output; return 0; }
-  grep -q -v -E '^(probe_key_form|disallowed_host|anthropic_from_python)=' "$f" && { echo fail:unexpected-line; return 0; }
-  for k in probe_key_form disallowed_host anthropic_from_python; do
-    [ "$(grep -c -E "^$k=" "$f")" = 1 ] || { echo "fail:$k-count-$(grep -c -E "^$k=" "$f")"; return 0; }
-  done
-  for k in disallowed_host anthropic_from_python; do
-    v=$(sed -n "s/^$k=//p" "$f")
-    [[ $v =~ ^blocked:[A-Za-z_][A-Za-z0-9_]*:-?[0-9]*$ ]] || { [ "$v" = connected ] && echo "fail:$k-connected" || echo "fail:$k-malformed"; return 0; }
-    # Issue #76. On the mediated path only OpenShell's own broker denial is evidence: its connect() answers EACCES (PermissionError, errno 13;
-    # openshell-sandbox network_broker.rs tcp_denial_errno at v0.1.9). A DNS failure (gaierror), a timeout, a refused or reset connection or any
-    # other class is NOT attributable to OpenShell and is never a pass. The errno is necessary, not sufficient: see d2_policy_verdict.
-    [ "$path" != sandbox ] || [ "$v" = blocked:PermissionError:13 ] || { echo "fail:$k-blocked-unattributed"; return 0; }
-  done
-  kf=$(sed -n 's/^probe_key_form=//p' "$f")
-  case $path:$kf in
-  sandbox:placeholder | kubectl:absent | kubectl:placeholder) echo pass ;;
-  sandbox:absent | sandbox:other | kubectl:other) echo "fail:key-form-$kf-on-$path-path" ;;
-  *) echo "fail:key-form-malformed-on-$path-path" ;;
-  esac
-}
-d2_policy_verdict() {
-  local f=$1 rc=$2 t0=$3 t1=$4 out=${5:-} h hre l n bad ts
-  case $rc in 0) ;; 124 | 137) echo fail:policy-denial-logs-timeout; return 0 ;; *) echo "fail:policy-denial-logs-rc-$rc"; return 0 ;; esac
-  [[ $t0 =~ ^[0-9]+$ && $t1 =~ ^[0-9]+$ ]] || { echo fail:policy-denial-window-unknown; return 0; }
-  [ -s "$f" ] || { echo fail:policy-denial-record-missing; return 0; }
-  [ -z "$out" ] || : >"$out"
-  for h in "${D2_PROBE_DESTS[@]}"; do
-    hre=${h//./\\.}; n=0 bad=0
-    while IFS= read -r l || [ -n "$l" ]; do
-      case $l in *"-> $h:"*python3* | *python3*"-> $h:"*) ;; *) continue ;; esac
-      if [[ $l =~ ^\[([0-9]+)\.[0-9]{3}\]\ \[sandbox\]\ \[OCSF\ \]\ \[ocsf\]\ NET:OPEN(\ \[[A-Z]+\])?\ DENIED\ [^\ ]*/python3[0-9.]*\([0-9]+\)\ -\>\ $hre:443\ \[reason:transparent_tcp_policy_denied\]$ ]]; then
-        ts=${BASH_REMATCH[1]}
-        if [ "$ts" -ge $((t0 - D2_WINDOW_TOL_S)) ] && [ "$ts" -le $((t1 + D2_WINDOW_TOL_S)) ]; then n=$((n + 1)); [ -z "$out" ] || printf '%s\n' "${l#*] }" >>"$out"; else bad=out-of-window; fi
-      else bad=conflicting; fi
-    done <"$f"
-    [ "$bad" = 0 ] || { echo "fail:policy-denial-record-$h-$bad"; return 0; }
-    [ "$n" = 1 ] || { echo "fail:policy-denial-record-$h-count-$n"; return 0; }
-  done
-  echo pass
-}
-D2PARSER
-EMBED_D2_PARSER=${EMBED_D2_PARSER%$'\n'}
+# d2_x5_verdict and d2_policy_verdict are loaded only from the repo's lib-d2.sh (no embedded copy). A lib-d2.sh that lacks
+# either function is a FAIL, never a SKIP. D2_PARSER_SHA256 is a drift pin: the sha256 of exactly the text repo_parser prints
+# (D2_PROBE_DESTS, D2_WINDOW_TOL_S without `readonly`, then both functions). Taken from lib-d2.sh at main commit
+# c42bfe6c0ea055777050de8abd0316580b030f67 (PR #68 squash). --self-test fails when the text differs; re-review the parser
+# against its use here and then update the pin.
+D2_PARSER_SHA256=26c9557886fb0f64278a457286e046de0ffbfbd6fb91ec0f60363bafd184495a
+D2_PARSER_PIN_COMMIT=c42bfe6c0ea055777050de8abd0316580b030f67
 
 PASS=0 FAIL=0 SKIP=0
 TABLE=()
@@ -133,7 +86,7 @@ ok_if() { # ok_if <id> <name> <detail> <test...>
 yn() { if "$@"; then echo y; else echo n; fi; }
 usage() { sed -n '4,5p' "$0" | sed 's/^# *//' >&2; exit 2; }
 
-repo_parser() { # the parser text from the repo lib-d2.sh, normalized; empty when the repo predates PR #68
+repo_parser() { # the parser text from the repo lib-d2.sh, normalized; empty (so a FAIL) when either function is missing
   [ -r "$LIBD2" ] || return 0
   grep -q '^d2_x5_verdict() {$' "$LIBD2" && grep -q '^d2_policy_verdict() {$' "$LIBD2" || return 0
   grep '^D2_PROBE_DESTS=' "$LIBD2"
@@ -141,14 +94,15 @@ repo_parser() { # the parser text from the repo lib-d2.sh, normalized; empty whe
   sed -n '/^d2_x5_verdict() {$/,/^}$/p' "$LIBD2"
   sed -n '/^d2_policy_verdict() {$/,/^}$/p' "$LIBD2"
 }
-PARSER_SRC=
+PARSER_SRC="repo lib-d2.sh"
 load_parser() {
   local t
   t=$(repo_parser)
-  if [ -n "$t" ]; then PARSER_SRC="repo lib-d2.sh"; else t=$EMBED_D2_PARSER PARSER_SRC="embedded copy of lib-d2.sh at $D2_PARSER_PIN"; fi
+  [ -n "$t" ] || return 1
   eval "$t"
   declare -F d2_x5_verdict >/dev/null && declare -F d2_policy_verdict >/dev/null && [ "${#D2_PROBE_DESTS[@]}" = 2 ]
 }
+parser_pin_ok() { [ "$(repo_parser | sha256sum | cut -d' ' -f1)" = "$D2_PARSER_SHA256" ]; }
 
 x5_code() { # the X5 probe code, verbatim from lib-d2.sh (`_D2_X5PY='...'`; the code itself contains no single quote)
   awk -v q="'" '
@@ -492,24 +446,15 @@ SH
 
 # ---------------------------------------------------------------- --self-test (no engine)
 self_test() {
-  local c t s w a f
+  local c w a f
   W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
   c=$(x5_code)
   if x5_code_ok "$c"; then rec PASS X0 "X5 code extracted from lib-d2.sh" "8 lines, sha256 $(printf '%s' "$c" | sha256sum | cut -c1-16)"; else rec FAIL X0 "X5 code extracted from lib-d2.sh" "unexpected shape"; fi
   ok_if X0 "lib-d2.sh runs X5 as WXS[probe]=\"python3 -I -c '<code>'\"" "workload boundary form" x5_form_ok
   ok_if X0 "D2 parser loads" "d2_x5_verdict, d2_policy_verdict, D2_PROBE_DESTS" load_parser
   rec INFO X0 "D2 parser source" "$PARSER_SRC"
-  t=$(repo_parser)
-  if [ -z "$t" ]; then rec SKIP X0 "embedded parser equals repo lib-d2.sh" "repo lib-d2.sh predates PR #68 (no d2_x5_verdict); the embedded $D2_PARSER_PIN copy is used"
-  elif [ "$t" = "$EMBED_D2_PARSER" ]; then rec PASS X0 "embedded parser equals repo lib-d2.sh" "byte-identical"
-  else rec FAIL X0 "embedded parser equals repo lib-d2.sh" "drift: refresh the embedded copy from the repo and re-review"; fi
-  s=$(${VALIDATE_GIT:-git} -C "$REPO" show "$D2_PARSER_PIN:experiments/exp-008/stage-d/d2/lib-d2.sh" 2>/dev/null) || s=
-  if [ -z "$s" ]; then rec SKIP X0 "embedded parser equals git object $D2_PARSER_PIN" "commit not in this clone"
-  else
-    t=$( { grep '^D2_PROBE_DESTS=' <<<"$s"; grep '^readonly D2_WINDOW_TOL_S=' <<<"$s" | sed 's/^readonly //'
-      sed -n '/^d2_x5_verdict() {$/,/^}$/p' <<<"$s"; sed -n '/^d2_policy_verdict() {$/,/^}$/p' <<<"$s"; })
-    if [ "$t" = "$EMBED_D2_PARSER" ]; then rec PASS X0 "embedded parser equals git object $D2_PARSER_PIN" "byte-identical"; else rec FAIL X0 "embedded parser equals git object $D2_PARSER_PIN" "differs"; fi
-  fi
+  if parser_pin_ok; then rec PASS X0 "D2 parser text equals the drift pin" "sha256 ${D2_PARSER_SHA256:0:16}, taken at main ${D2_PARSER_PIN_COMMIT:0:7} (PR #68)"
+  else rec FAIL X0 "D2 parser text equals the drift pin" "drift: re-review the parser and update the pin"; fi
   f=$W/x5
   printf 'probe_key_form=absent\ndisallowed_host=blocked:gaierror:-3\nanthropic_from_python=blocked:gaierror:-3\n' >"$f"
   ok_if X1 "parser: --network=none output (absent, gaierror) passes the workload boundary" "kubectl" [ "$(d2_x5_verdict "$f" kubectl 0)" = pass ]

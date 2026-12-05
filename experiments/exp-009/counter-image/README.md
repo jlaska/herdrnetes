@@ -173,10 +173,14 @@ no capability.
 (`blocked:gaierror:<errno>`), which `d2_x5_verdict` accepts on the workload boundary and rejects on the mediated boundary
 (`fail:disallowed_host-blocked-unattributed`).
 
-**Parser source.** `d2_x5_verdict` and `d2_policy_verdict` are taken from the repo's `lib-d2.sh` when it defines them. The `main`
-this branch starts from (`65d3638`) predates PR #68, so validate.sh carries a verbatim copy from `c45def3` (PR #68). `--self-test`
-checks that copy byte for byte against the repo's `lib-d2.sh` when it has the functions, and against git object `c45def3`
-when the clone has it.
+**Parser source.** `d2_x5_verdict` and `d2_policy_verdict` are loaded **only** from the repo's `lib-d2.sh`
+(`experiments/exp-008/stage-d/d2/lib-d2.sh`); validate.sh has no embedded copy and makes no git call. If that file is missing or
+lacks either function, `--self-test` FAILs ("D2 parser loads") and so does the image run (P3); nothing is skipped. A drift pin,
+`D2_PARSER_SHA256`, is the sha256 of exactly the text validate.sh extracts (`D2_PROBE_DESTS`, `D2_WINDOW_TOL_S` without
+`readonly`, then both functions), taken from `lib-d2.sh` at main commit `c42bfe6c0ea055777050de8abd0316580b030f67` (the PR #68
+squash). `--self-test` reports `PASS X0 D2 parser text equals the drift pin` when equal and `FAIL ... drift: re-review the parser
+and update the pin` otherwise. A later change to those functions therefore needs a re-review here and a pin update. (Before the
+2026-12-05 reconciliation, validate.sh carried a verbatim copy from the PR #68 branch head `c45def3`; see Results.)
 
 **Tolerance rationale.** `counter.sh` waits `read -t 1` per loop and otherwise runs only shell builtins, so an idle interval is
 1 s plus a few ms. Below 0.95 s means the loop is not waiting; for example, stdin at EOF makes `read` return at once and the
@@ -280,6 +284,30 @@ tag check that accepts any error, and `set -eu` without pipefail in the push ste
 against `docker` and `validate.sh` stand-ins: it ends with VALIDATED only when the store is empty after the prune, the id and
 layers match and validate.sh passes.
 
+**Parser reconciliation with merged PR #68 (2026-12-05, agent-generated; the owner still reviews it).** The rounds above ran with an
+embedded copy of the parser and are kept as history. After PR #68 was squash-merged (`c42bfe6`), the embedded copy and its git-object
+comparison were removed and the parser is loaded only from the repo's `lib-d2.sh` (see "Parser source").
+- Facts checked first: the embedded copy was byte-identical to the extracted functions in the repo's `lib-d2.sh` at `c42bfe6`
+  (`--self-test` PASS), and to git object `c45def3` (PASS). The whole `lib-d2.sh` at `c45def3` equals the file at `c42bfe6`
+  (same sha256 `39b223e8...ad9`), so the squash changed none of these functions. `c45def3` is not an ancestor of main, so the
+  git-object check could only SKIP in a fresh clone of main.
+- Drift pin: `D2_PARSER_SHA256=26c9557886fb0f64278a457286e046de0ffbfbd6fb91ec0f60363bafd184495a`, from `lib-d2.sh` at `c42bfe6`.
+- Check changes (ids stable): the X0 checks "embedded parser equals repo lib-d2.sh" and "... equals git object c45def3" are replaced
+  by one, "D2 parser text equals the drift pin". The X0 "D2 parser source" INFO remains ("repo lib-d2.sh"). The "D2 parser loads"
+  check now FAILs when a function is missing (before, the embedded copy would have been used silently). Image-mode ids are unchanged.
+- Counts: `validate.sh --self-test` `PASS 41 / FAIL 0 / SKIP 0` (this worktree before the change: 42 / 0 / 0, i.e. two comparisons
+  replaced by one pin check; in this round's `main` clone the git-object check would have been a SKIP). `tests/run.sh` `PASS 86 / FAIL 0 / SKIP 0`
+  (was 79; +7: unmodified scratch lib-d2.sh passes with the pin PASS; scratch copy really differs; modified parser text gives the
+  drift FAIL; missing `d2_x5_verdict` and missing `d2_policy_verdict` each FAIL on parser load and pin with no SKIP; no embedded
+  copy, git-object comparison or `VALIDATE_GIT` remains; the pin is a sha256 naming the `c42bfe6` commit). `VALIDATE_GIT` is gone
+  from `tests/run.sh`. The scratch tests copy validate.sh and lib-d2.sh into a temporary tree; the real exp-008 file is not edited.
+- Local validation of `localhost/exp009-counter:local` (image id `f76111acaba3`, unchanged Containerfile) against the local EXP-006
+  base digest image, no pull: variant `PASS 37 / FAIL 0 / SKIP 0`, exit 0; base negative control (no `--base`) `PASS 14 / FAIL 14 / SKIP 8`, exit 1,
+  failing ids as before (E5a-E5e, E9, E10, E11, P1, P2a, P2b, P3, P4, P5). `tests/mutation-controls.sh` was not re-run: this change
+  touches only how the parser is loaded and checked in `--self-test`, and the mutants exercise image-mode FAIL ids that this change does not affect.
+- The proposed workflow is unchanged: it checks out `SOURCE_SHA`, runs `validate.sh --self-test` and validate.sh on the images, and
+  needs `experiments/exp-008/stage-d/d2/lib-d2.sh` (present on main since `c42bfe6`). Nothing there referenced the removed pin.
+
 ## Publication (owner-operated)
 
 Model: the EXP-006 workflows (`experiments/exp-006/exec-image/proposed-workflow-exp006-exec-image.yml`). The workflow's steps,
@@ -309,10 +337,10 @@ other secret. The agent token has no `workflow` scope; the owner installs and di
 in step 7 of the workflow and again locally (approval step 7 below). A digest that was pushed but failed re-validation is
 recorded as such and never pinned.
 
-**Before choosing `SOURCE_SHA` (embedded parser).** After PR #68 merges, re-sync the embedded `d2_x5_verdict` and
-`d2_policy_verdict` copy in `validate.sh` with `lib-d2.sh` (or drop it, since the repo copy is then used), and re-run
-`validate.sh --self-test`, which must report "embedded parser equals repo lib-d2.sh: byte-identical" or use the repo copy.
-Only then choose the squash commit for `SOURCE_SHA`. Per the review of PR #81, the E2 checklist requires PR #68 merged first.
+**Before choosing `SOURCE_SHA` (parser).** PR #68 is merged (`c42bfe6`) and the embedded parser copy has been dropped (2026-12-05,
+see Results): validate.sh loads the parser from the repo's `lib-d2.sh` and checks it against the drift pin. At the commit chosen
+as `SOURCE_SHA`, `validate.sh --self-test` must pass, including `PASS X0 D2 parser text equals the drift pin`. If a later change
+to `lib-d2.sh` makes it FAIL, the parser must be re-reviewed and the pin updated before that commit is used.
 
 ### Owner publication approval request (copy and paste)
 
@@ -325,8 +353,9 @@ Base:    ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6
 Adds:    python3-minimal=3.13.5-1, python3.13-minimal=3.13.5-2+deb13u5,
          libpython3.13-minimal=3.13.5-2+deb13u5, libexpat1=2.9.0-1~deb13u1 (exactly these; the build fails otherwise)
 
-0. Confirm PR #68 is merged and the embedded parser in validate.sh was re-synced or dropped, with
-   validate.sh --self-test passing, at the commit chosen as SOURCE_SHA.
+0. PR #68 is merged (c42bfe6) and the embedded parser copy was dropped by the EXP-009 parser reconciliation change (2026-12-05;
+   your review of SOURCE_SHA covers it). Confirm validate.sh --self-test passes, including "D2 parser text equals the drift
+   pin", at the commit chosen as SOURCE_SHA.
 1. Install experiments/exp-009/counter-image/proposed-workflow-exp009-counter-image.yml as
    .github/workflows/exp009-counter-image.yml in an owner-operated commit.
 2. In the installed copy, set SOURCE_SHA to the reviewed squash commit on main (full 40-hex id). The installed

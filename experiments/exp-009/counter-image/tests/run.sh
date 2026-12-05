@@ -2,7 +2,7 @@
 # EXP-009 counter image variant: offline lint of the Containerfile, the proposed workflow and validate.sh (agent-generated).
 # No container engine, no network, no registry, no cluster, no credential. The workflow's source-pin steps are executed
 # with `git` replaced by a shell function. Optional tools: shellcheck (else SKIP), pyyaml via uv offline or python3 (else
-# SKIP). validate.sh --self-test makes one read-only `git show`; VALIDATE_GIT=<wrapper> replaces `git`.
+# SKIP). validate.sh --self-test makes no git call; the parser drift and missing-function FAILs are tested on scratch copies.
 #   bash experiments/exp-009/counter-image/tests/run.sh
 # Prints PASS n / FAIL n / SKIP n; exit 0 only when FAIL is 0.
 # shellcheck disable=SC2016,SC2015,SC2126 # literal patterns in single quotes; `a && ok || bad` reporting as in the D1/D2 suites; grep -l | wc -l counts files
@@ -157,9 +157,28 @@ chk "dpkg database pins: 8 .list/.md5sums sha256 values + the conffile, 8 unhash
   "$(grep -c -E '^  \[/var/lib/dpkg/info/[a-z0-9.+:-]+\.(list|md5sums)\]=[0-9a-f]{64}$' "$V") $(grep -c -E '^  \[/etc/python3\.13/sitecustomize\.py\]=[0-9a-f]{64}$' "$V") $(sed -n "/^PIN_NOMD5='/,/'$/p" "$V" | grep -c -E $'\t(l\t[^\t-][^\t]*|f\t-|absent\t-)\t/') $(grep -o -E '\[[a-z0-9.+-]+\]=[0-9]+' <<<"$(grep '^declare -A PIN_EXCLUDED=' "$V")" | wc -l)"
 chk "no engine pull, login, push, build or load" 0 "$(grep -c -E '"\$ENGINE" +(pull|login|push|build|load|import|tag)\b|(docker|podman) +(pull|login|push)\b' <<<"$code")"
 chk "repo copies compared: exp-006 counter.sh and entrypoint.sh" 2 "$(grep -c -E 'sha256sum "\$EXP006/(counter|entrypoint)\.sh"' <<<"$code" | awk '{print $1 * 2}')"
-o=$(env -i PATH="$PATH" HOME="${HOME:-/nonexistent}" VALIDATE_GIT="${VALIDATE_GIT:-git}" bash "$V" --self-test 2>&1); r=$?
+o=$(env -i PATH="$PATH" HOME="${HOME:-/nonexistent}" bash "$V" --self-test 2>&1); r=$?
 chk "validate.sh --self-test passes" 0 "$r"
 [ "$r" = 0 ] || tail -n 25 <<<"$o"
+# Scratch tree: a copy of validate.sh beside copies of lib-d2.sh (the real exp-008 file is never edited). validate.sh derives
+# its repo root from its own location, so the scratch tree is the repo it sees.
+ST=$SC/tree; mkdir -p "$ST/experiments/exp-009/counter-image" "$ST/experiments/exp-008/stage-d/d2"
+cp "$V" "$ST/experiments/exp-009/counter-image/validate.sh"; SL=$ST/experiments/exp-008/stage-d/d2/lib-d2.sh; SV=$ST/experiments/exp-009/counter-image/validate.sh
+LIB=$R/experiments/exp-008/stage-d/d2/lib-d2.sh
+st() { env -i PATH="$PATH" HOME="${HOME:-/nonexistent}" bash "$SV" --self-test 2>&1; }
+cp "$LIB" "$SL"; o=$(st); r=$?
+chk "scratch copy of the unmodified lib-d2.sh: --self-test passes, drift pin PASS" "0 1" "$r $(grep -c '^PASS X0 D2 parser text equals the drift pin' <<<"$o")"
+cp "$LIB" "$SL"; sed -i '/^d2_x5_verdict() {$/,/^}$/s/^  local f=\$1 path=\$2 rc=\$3 k kf v$/  local f=$1 path=$2 rc=$3 k kf v w/' "$SL"
+chk "scratch lib-d2.sh differs from the real one (modified parser text)" 1 "$(cmp -s "$LIB" "$SL"; echo $?)"
+o=$(st); r=$?
+chk "modified parser text in a scratch lib-d2.sh: --self-test fails with the drift FAIL" "1 1" "$r $(grep -c '^FAIL X0 D2 parser text equals the drift pin: drift: re-review the parser and update the pin$' <<<"$o")"
+for fn in d2_x5_verdict d2_policy_verdict; do
+  cp "$LIB" "$SL"; sed -i "s/^$fn() {\$/${fn}_renamed() {/" "$SL"
+  o=$(st); r=$?
+  chk "scratch lib-d2.sh without $fn: --self-test FAILs (parser load and drift pin), no SKIP" "1 1 1 0" "$r $(grep -c '^FAIL X0 D2 parser loads' <<<"$o") $(grep -c '^FAIL X0 D2 parser text equals the drift pin' <<<"$o") $(grep -c '^SKIP' <<<"$o")"
+done
+chk "no embedded parser copy, git-object comparison or VALIDATE_GIT remains in validate.sh" 0 "$(grep -c -E 'EMBED_D2_PARSER|D2PARSER|VALIDATE_GIT|c45def3|git -C|git show' "$V")"
+chk "drift pin is a sha256 and names the PR #68 squash commit" "1 1" "$(grep -c -E '^D2_PARSER_SHA256=[0-9a-f]{64}$' "$V") $(grep -c -E '^D2_PARSER_PIN_COMMIT=c42bfe6c0ea055777050de8abd0316580b030f67$' "$V")"
 chk "validate.sh refuses to run without an image" 2 "$(bash "$V" >/dev/null 2>&1; echo $?)"
 chk "image check ids are unique: every ok_if id outside the self-test (X*) occurs once" "" "$(grep -o -E 'ok_if "?[A-WYZ][0-9]+[a-z]?\b' <<<"$code" | awk '{print $2}' | tr -d '"' | sort | uniq -d | tr '\n' ' ')"
 
