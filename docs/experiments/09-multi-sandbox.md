@@ -19,8 +19,8 @@ is PROP unless labelled.
 (called "#68+#76" below). The #76 details below were filled from its offline implementation (nothing run live); remaining open
 items are in section 8. Since 2026-12-05 the R1 details also reflect the final corrections to #68 (strict clock validation, see 2.1 item 3).
 
-**#76 sources:** `experiments/exp-008/stage-d/d2/lib-d2.sh` (`d2_x5_verdict`, `d2_policy_verdict`, `d2_agentkey_verdict`, `d2_tmo`,
-`WXS[agentkey]`), `stage-d/d2/README.md`, `stage-d/d2/reports/impl-d2.md` (6.2, 6.4) and `STAGE-D2-PROPOSAL.md` annotation A4-1, as
+**#76 sources:** `experiments/exp-008/stage-d/d2/lib-d2.sh` (`d2_x5_verdict`, `d2_policy_verdict`, `d2_clock_verdict`, `d2_window_verdict`, `d2_t8_extra`, `d2_agentkey_verdict`, `d2_tmo`,
+`WXS[agentkey]`, `WXS[clock]`), `stage-d/d2/README.md`, `stage-d/d2/reports/impl-d2.md` (6.2, 6.4) and `STAGE-D2-PROPOSAL.md` annotation A4-1 (its separate live observation was replaced by the in-run plan, owner decision 4), as
 carried on the #76 branch until merged. Names below were checked there.
 
 ## 1. Why this, and why this small
@@ -74,19 +74,23 @@ avoids a second round of owner credential work. The cost is a larger harness del
        give `fail:<dest>-blocked-unattributed`. Because EACCES is also given for identity-unavailable and invalid-destination denials
        (SRC, OpenShell v0.1.9 `network_broker.rs tcp_denial_errno`), `d2_policy_verdict` also requires exactly one python3 record
        `NET:OPEN ... DENIED ... [reason:transparent_tcp_policy_denied]` per destination in that sandbox's `openshell logs`
-       (`[sandbox] [OCSF ] [ocsf]`), with a **node-clock bracket**: `t0` and `t1` are read from the sandbox workload's own clock
-       (`WXS[clock]`, `date +%s%3N`) immediately before and after the mediated exec, and a record counts only if its timestamp lies in
+       (`[sandbox] [OCSF ] [ocsf]`), with a **node-clock bracket**: `t0` and `t1` are read from the workload container's clock
+       (`KXW clock`, i.e. `WXS[clock]`, `date +%s%3N`) immediately before and after the mediated exec, and a record counts only if its timestamp lies in
        [`t0` - 2 s, `t1` + 2 s] (`D2_WINDOW_TOL_S=2`). Any other python3 record for that destination (out-of-window, other reason,
-       ALLOWED, duplicate) fails. The logs read is a new fixed allowlist entry **C-04b**: `openshell logs --workspace <WS> <sandbox> -n 1000
+       ALLOWED, duplicate) fails: this is the **D2 rule** (#68+#76). **E1 relaxes only the out-of-window case, and only** for a record
+       inside an earlier recorded-and-passed window of the same sandbox (probe-window ledger, 3.5); everything else still fails. This
+       slightly weakens the foreign-connect check inside earlier windows and falls under the owner-accepted residual risk below, for
+       EXP-009 only. With `--since 15m` and events hours apart the ledger rule rarely fires; it matters mainly for back-to-back checks. The logs read is a new fixed allowlist entry **C-04b**: `openshell logs --workspace <WS> <sandbox> -n 1000
        --since 15m` (identity guard applies; any other form refused).
-     - **Strict clock validation** (being added to #68; offline, not live-verified): each clock read must exit 0 and print exactly one
+     - **Strict clock validation** (added in #68, 88eecc9; offline, not live-verified): each clock read must exit 0 and print exactly one
        13-digit millisecond epoch within a plausibility range (2026-01-01 to 2100-01-01); `t1 >= t0`; and `t1 - t0` no more than the
-       operator-observed elapsed time spanning both reads plus 1 s. Failures are `fail:policy-denial-window-<reason>`
-       (e.g. `-clock-malformed`, `-clock-timeout`, `-reversed`, `-implausible`) and STOP.
+       operator-observed elapsed time spanning both reads plus 1 s. Failures STOP as `fail:policy-denial-window-` plus one of
+       `clock-rc-<n>`, `clock-timeout`, `clock-empty`, `clock-multiline`, `clock-malformed`, `clock-implausible` (epoch out of range),
+       `malformed`, `operator-clock-reversed`, `reversed`, `implausible` (bracket longer than operator elapsed + 1 s).
      - **Residual attribution risk (owner accepted 2026-12-05, #74 decision 2, option (a)).** The record's pid is `(0)`, so binding is by
        binary, host, reason and window only: a foreign python3 connect to the same destination inside the bracket, combined with a
        dropped probe record, would still pass. Accepted **for the controlled EXP-009 experiment only, not as a general security
-       guarantee**. Log lag can cause a false `record-missing` STOP (no retry; the in-run plan of 3.5 reports it as *unverified*).
+       guarantee**. Log lag can cause a false `record-missing` STOP (no retry; reported as *unverified*, 3.5).
        No recorded evidence yet that `openshell logs` delivers these records live: verified inside the run, not by a separate experiment (3.5).
      - **Live agent key form.** New fixed script `WXS[agentkey]` (allowlist **C-06a**, pod identity guard) and
        `d2_agentkey_verdict <file> <rc> <expected> <baseline>`: pid comes from the launcher's identity record, `/proc/<pid>/exe`
@@ -170,7 +174,8 @@ After each event: cross-wiring check (3.4) and per-sandbox assessment (section 4
 - **Offline controls (E1):** replay of D2 `1204-0645` and Stage C/C4 fixtures; synthetic: `absent` on S-A (STOP), `placeholder` on
   S-B (STOP, role mismatch), sandbox name swapped between records, wrong `role`, REAL-KEY-SHAPE on each sandbox, unattributable
   denial (unverified, STOP), clock-read failure, reversed, implausible or over-long windows, overlapping probe windows, a record
-  reused across windows, an unexplained out-of-window record, malformed/duplicate/unknown lines, exec failure and CLI timeout on each sandbox, swapped resume argv.
+  reused across windows, an unexplained out-of-window record, each ledger case (record inside an earlier passed window of the same
+  sandbox ignored; same record in another sandbox's window not ignored), malformed/duplicate/unknown lines, exec failure and CLI timeout on each sandbox, swapped resume argv.
 
 ### 3.4 Instrumentation (all read-only, counts/classes only, no values)
 
@@ -194,29 +199,37 @@ After each event: cross-wiring check (3.4) and per-sandbox assessment (section 4
     workload-container boundary `absent` or `placeholder`, both blocked.
   - S-B: mediated `absent`, both blocked with the same attributable denial; workload-container boundary `absent`.
   - Live key-form read (ii-b) bound to process identity: S-A agent `placeholder`; S-B `absent`.
-  - STOP names: `fail:<dest>-blocked-unattributed`, `fail:policy-denial-record-*` (missing, count, out-of-window, conflicting),
+  - STOP names: `fail:<dest>-blocked-unattributed`, `fail:policy-denial-record-*` (missing, count, out-of-window, conflicting; classification in 3.5),
     `fail:policy-denial-logs-timeout` / `-rc-*`, `fail:policy-denial-window-unknown`, and the strict clock-validation names
-    `fail:policy-denial-window-clock-malformed` / `-clock-timeout` / `-reversed` / `-implausible` (#68, offline), the `fail:agent-*` family above, `fail:agent-identity-unreadable`,
+    `fail:policy-denial-window-*` (exact set in 2.1 item 3; #68, offline), the `fail:agent-*` family above, `fail:agent-identity-unreadable`,
     `fail:baseline-identity-unreadable`, `fail:agent-real-shape-count-malformed`, `fail:agent-key-form-malformed`,
     `fail:no-agent-pid`, `fail:key-count-form-mismatch`, `fail:cli-timeout`, `secret`. **Role mismatch** has
     no #76 name (#76 is single-sandbox); an EXP-009 name is an offline change and is not defined here.
-#### R1-pre and in-run log-delivery verification (PROP; implemented offline in [#79](https://github.com/jlaska/herdrnetes/issues/79) (E1), not live-verified)
+#### R1-pre and in-run log-delivery verification (PROP; to be implemented offline in E1 ([#79](https://github.com/jlaska/herdrnetes/issues/79)); not live-verified)
 
 Owner decision 4 (2026-12-05): no separate live observation experiment. Whether `openshell logs` delivers the two denial records is
 verified **inside** the authorized run:
 - **R1-pre**, per sandbox, after that sandbox's S1b scan and **before the first event**: the same mediated probe and C-04b read as D-T8,
-  fully gating. It verifies log delivery before any event spend. A `record-missing` here STOPs early and is reported as **unverified**
-  (log delivery not shown), not as a policy failure.
+  fully gating. It verifies log delivery before any event spend.
 - **D-T8 R1**, per sandbox (gating), as above.
+- **Unverified versus failure (E1).** Exactly two results are classified *unverified (log delivery not shown)*: `fail:policy-denial-record-missing`
+  (empty logs) and `fail:policy-denial-record-<dest>-count-0` with no conflicting or out-of-window record. Both STOP and are reported as
+  unverified, not as a policy failure. Everything else (conflicting, duplicate count, unexplained out-of-window record) is a
+  policy-attribution failure.
 - **Isolation rules** so earlier probe records can neither invalidate nor falsely satisfy later checks: (1) each check counts only
-  records inside its **own validated window**; (2) windows of the same sandbox must not overlap, including the 2 s tolerance, else STOP;
+  records inside its **own validated window**, placing a record by its own supervisor-stamped timestamp (SRC/INF from a `lib-d2.sh`
+  comment, not OBS); a record arriving after the read is not counted (unverified), and if read later it falls in its own window, not the next;
+  (2) windows of the same sandbox must not overlap, including the 2 s tolerance, else STOP;
   (3) a python3 record for a probe destination outside the current window is ignored only if it lies inside an earlier, **recorded and
-  passed** probe window of the **same** sandbox (per-sandbox probe-window ledger), otherwise it fails as unexplained; (4) a record can
-  satisfy at most one window; (5) logs are read with the sandbox-bound C-04b form, so one sandbox's records are never counted for the other.
+  passed** probe window of the **same** sandbox (per-sandbox probe-window ledger, storing each validated `t0_s`, `t1_s` and the 2 s
+  tolerance), otherwise it fails as unexplained; (4) a record can satisfy at most one window; (5) logs are read with the sandbox-bound
+  C-04b form, so one sandbox's records should not be counted for the other. That the sandbox-bound read returns only that sandbox's
+  records is **HYP/INF**, not evidenced. Mitigation: a **recorded-only** check at R1-pre and D-T8 that each sandbox's read contains no
+  probe-shaped record inside the **other** sandbox's window(s), and running the two sandboxes' R1 probes **sequentially with disjoint windows**.
 - **No retry on log lag** (owner kept the timeout STOP and added no deadlines): lag yields an *unverified* STOP, reported as such.
 
 - **Full M6:** S0, S1a, S1b, S2 for **both** sandboxes; D-T8 (i)-(vii) with the gateway audit from RUN start (`gw-before`) and
-  per-sandbox policy hash; D-T9 `restoration=matches-pre`; provider and profile removed; residue inventory empty; and the owner's
+  per-sandbox policy hash; original restoration verdict recorded as-is (expected `INCOMPLETE pending-owner-delete`); `matches-pre` is judged in the final accounting after owner-only cleanup (section 6); provider and profile removed; residue inventory empty; and the owner's
   credential and spend confirmations. A hit or incomplete scan on either sandbox STOPs the RUN.
 - A failure of any criterion marked "security" is a security STOP. Window-limited, unmeasured and control-inconclusive are never PASS
   and are not reclassified (D2 classes).
@@ -260,9 +273,9 @@ established: not demonstrated (window-limited)".
 
 - **STOP (all D2 rules retained):** secret hit or incomplete scan at S0/S1a/S1b/S2 on either sandbox; spend STOP at $1.60 or
   unreliable usage; capacity/Kata gate failure; identity Lost or unmeasured; cross-wiring; allowlist refusal; role/expected-key
-  mismatch; unattributable or unverified R1 result (R1-pre or D-T8, including a failed clock bracket or overlapping probe windows); an unexplained policy-denial record; a failed usable-input check at D-T4a or D-T5b; a third sandbox or unexpected provider.
+  mismatch; unattributable or unverified R1 result (R1-pre or D-T8, including a failed clock bracket or overlapping probe windows); an unexplained policy-denial record; a failed or incorrect automatic reattachment (M4) or a failed usable-input check at D-T4a or D-T5b; a third sandbox or unexpected provider.
 - A STOP writes its reason, then cleanup runs. Cleanup order (D2, extended by sandbox): sandboxes deleted first (each PVC goes with it,
-  recorded), then provider and profile, then verification of `restoration=matches-pre` and an empty residue inventory; a provider
+  recorded), then provider and profile, then the original restoration verdict and residue inventory are recorded as-is (`matches-pre` is judged in the final accounting below); a provider
   still present is `present-owner-delete-pending` until the owner confirms. No unpushed-work concern: neither sandbox holds repository data.
 - Owner confirms: Console key revoked, provider/profile deleted, Authentik app password and membership removed.
 - **Final restoration accounting** (PROP; D2 overlay in #68, inherited by E1; owner correction 4, 2026-12-05):
@@ -273,20 +286,24 @@ established: not demonstrated (window-limited)".
      the original verdict verbatim.
   3. The original verdict and post inventory are never re-run in place, overwritten or reclassified; the report shows both. E-10's
      restoration element is satisfied only by a final accounting of `matches-pre` plus the owner's confirmations.
+  4. `obs/residue-original.txt` (sealed with the original verdict) is shown alongside the final accounting, so a final `matches-pre`
+     cannot hide original residue.
+  5. The cleanup re-run is a live CLI/kubectl sequence using only the already-approved read-only inventory forms and identity-guarded
+     deletes (which find nothing). It must be explicitly covered by the live run authorization (the owner states it there) or get its own checkpoint (7).
 
 ## 7. Approval checkpoints (all owner; none granted)
 
 1. **Done 2026-12-05 (offline only):** OD-9a..e decided as recorded in section 9. This does not authorize anything live.
 2. **Still required:** live approval of the **implemented** allowlist (OD-9c, including the second mutating `create` form and second `delete`; plus C-04b and C-06a from #76), after reviewing the implemented and independently reviewed E1 ([#79](https://github.com/jlaska/herdrnetes/issues/79)). The 2026-12-05 approval covers offline implementation only.
 3. **Still required:** fresh live authorization for the RUN: credentials, provider/profile creation, model spend within $2 / $1.60 / $5.
-4. Per D2: checkpoints before `create`, before each event class as D2 scheduled them, and cleanup confirmation.
+4. Per D2: checkpoints before `create`, before each event class as D2 scheduled them, and cleanup confirmation. The final-accounting cleanup re-run (section 6) must be covered explicitly in the run authorization or have its own checkpoint.
 5. Any scope not in this document (more events, more sandboxes, `allow_driver_config`, EXP-009-W1, a thin Herdr plugin, a broker, external PVC experiments; the last three deferred by the owner) is a **new proposal** needing
    its own approval; it is not part of this one.
 
 ## 8. Remaining open items from #76
 
 - Resolved from the #76 implementation: attribution marker, live key-form format and process binding, timeout values, STOP names.
-- (a) Per-role expected binary for `agentkey` and a role-mismatch STOP name: **implemented offline in [#79](https://github.com/jlaska/herdrnetes/issues/79) (E1)**, not live-verified.
+- (a) Per-role expected binary for `agentkey` and a role-mismatch STOP name: **to be implemented offline in E1 ([#79](https://github.com/jlaska/herdrnetes/issues/79))**; not live-verified.
 - (b) Whether `openshell logs` carries the denial records live: **in-run plan** (R1-pre, 3.5), no separate experiment (owner decision 4). PROP.
 - (c) Whether any CLI timeout STOPs the run: **decided**, timeout STOPs, no retries, no new deadlines (owner, 2026-12-05).
 - (d) Final merge status of #68+#76 and #69: still **pending owner merges**; references may move.
