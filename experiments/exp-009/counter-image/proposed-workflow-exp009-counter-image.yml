@@ -18,9 +18,10 @@
 #
 # Order: anonymous pull of the public base by digest, build, validate.sh (--network=none containers, no registry
 # credentials exist yet), an anonymous check that the tag does not exist yet (tags are never overwritten), and only then
-# GHCR login and push. After the push the job logs out, pulls the pushed DIGEST anonymously, checks that its image id
-# equals the validated build's, and runs validate.sh against it. A failure before the push publishes nothing; a failure
-# after it leaves a digest that must not be pinned (the job summary says so). Auth is the repository-scoped GITHUB_TOKEN;
+# GHCR login and push. After the push the job logs out, empties the local image store and build cache, pulls the base and
+# the pushed DIGEST anonymously, checks that its image id and layers equal the validated build's, and runs validate.sh
+# against it. A failure before the push publishes nothing. The job summary is default-negative: the push step writes "DO
+# NOT PIN", and only a successful re-validation appends "VALIDATED" for that digest. Auth is the repository-scoped GITHUB_TOKEN;
 # no PAT, no other secret. Consumers pin the digest, never the tag. Package visibility is NOT changed here; the owner sets or
 # confirms it by hand in the GHCR package settings (the exp006 package `herdrnetes-exec` was set PUBLIC by the owner; this
 # tag goes to the same package).
@@ -149,7 +150,7 @@ jobs:
             echo "- Digest: \`$IMAGE@$digest\`"
             echo "- Validated local image id: \`$(cat "$RUNNER_TEMP/validated-id")\`"
             echo
-            echo "**Not yet validated as published.** Do not pin this digest unless the next section says the published digest passed."
+            echo "**DO NOT PIN: published digest not yet validated.** This stays the verdict unless a later \"VALIDATED\" line for this exact digest follows."
             echo
             echo "Added packages (manifest):"
             echo '```'
@@ -162,9 +163,10 @@ jobs:
             echo
           } >>"$GITHUB_STEP_SUMMARY"
 
-      # The registry credential is not needed after the push; the digest is pulled anonymously, which also shows that the
-      # package is readable without a login.
-      - name: Re-validate the published digest (anonymous pull by digest)
+      # The registry credential is not needed after the push. Every local image and build-cache layer is removed first, so
+      # the base and the pushed digest are both downloaded anonymously from the registry; the image id and layers are then
+      # compared with the values recorded from the validated build (saved before the prune).
+      - name: Re-validate the published digest (empty local store, anonymous pull by digest)
         env:
           VALIDATE_TABLE_FILE: ${{ runner.temp }}/validate-published.md
         run: |
@@ -172,22 +174,30 @@ jobs:
           docker logout ghcr.io
           digest=$(cat "$RUNNER_TEMP/digest")
           ref="$IMAGE@$digest"
-          docker pull "$ref"
+          vid=$(cat "$RUNNER_TEMP/validated-id"); vlayers=$(cat "$RUNNER_TEMP/validated-layers")
+          docker image rm -f "$IMAGE:$TAG" "$vid" "$BASE_IMAGE" || true
+          docker system prune -af
+          docker builder prune -af
+          left=$(docker image ls -aq | wc -l)
+          [ "$left" = 0 ] || { echo "$left local images remain after the prune; the re-validation would not be independent" >&2; exit 1; }
+          if docker image inspect "$ref" >/dev/null 2>&1; then echo "$ref is still local after the prune" >&2; exit 1; fi
+          docker pull "$BASE_IMAGE"
+          docker pull "$ref" | tee "$RUNNER_TEMP/pull.log"
           id=$(docker image inspect --format '{{.Id}}' "$ref")
           layers=$(docker image inspect --format '{{json .RootFS.Layers}}' "$ref")
-          [ "$id" = "$(cat "$RUNNER_TEMP/validated-id")" ] \
-            || { echo "published image id $id != validated id $(cat "$RUNNER_TEMP/validated-id")" >&2; exit 1; }
-          [ "$layers" = "$(cat "$RUNNER_TEMP/validated-layers")" ] \
-            || { echo "published layers differ from the validated build" >&2; exit 1; }
+          [ "$id" = "$vid" ] || { echo "published image id $id != validated id $vid" >&2; exit 1; }
+          [ "$layers" = "$vlayers" ] || { echo "published layers differ from the validated build" >&2; exit 1; }
           bash "$CONTEXT/validate.sh" --engine docker --base "$BASE_IMAGE" "$ref"
           {
             echo "### Published digest re-validated"
             echo
-            echo "- \`$ref\`: image id \`$id\` equals the validated build; layers equal."
+            echo "Local store emptied before the pull; layers reported downloaded by the pull: $(grep -c -E 'Pull complete|Download complete' "$RUNNER_TEMP/pull.log" || true)."
             echo
             echo "validate.sh on the published digest:"
             echo
             cat "$VALIDATE_TABLE_FILE"
+            echo
+            echo "**VALIDATED: \`$ref\`** (image id \`$id\` and layers equal the validated build; validate.sh passed on the digest pulled from the registry). Safe to pin after owner review."
             echo
             echo "**Owner action:** confirm the GHCR package \`herdrnetes-exec\` is PUBLIC (this workflow does not change it), record the digest and source SHA in a reviewed commit, run validate.sh against the published digest locally, and disable or remove this workflow."
           } >>"$GITHUB_STEP_SUMMARY"

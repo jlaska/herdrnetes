@@ -73,7 +73,7 @@ ORDER=('Refuse a non-main dispatch or a placeholder SOURCE_SHA' 'actions/checkou
   'Verify the checkout is the pinned source commit on main' 'Verify the Containerfile base pin equals BASE_IMAGE'
   'Pull the base image (anonymous, by digest, before any login)' 'Build' 'Validate (validate.sh)'
   'Refuse an existing tag (anonymous, before login)' 'Log in to GHCR (GITHUB_TOKEN)' 'Push and report digest'
-  'Re-validate the published digest (anonymous pull by digest)')
+  'Re-validate the published digest (empty local store, anonymous pull by digest)')
 got=; for st in "${ORDER[@]}"; do got="$got $(pos "$st")"; done
 chk "steps, in this exact order: main/placeholder refusal, checkout, verify on main, base pin, base pull, build, validate, tag-free check, login, push, re-validate" \
   " 1 2 3 4 5 6 7 8 9 10 11|11" "$got|$(grep -c . <<<"$STEPS")"
@@ -89,7 +89,7 @@ if [[ $sha =~ ^[0-9a-f]{40}$ ]]; then skip "SOURCE_SHA is set ($sha): the placeh
 # the step scripts themselves, executed with `git` and `docker` replaced by shell functions (no binary is executed)
 step_run() { awk -v n="      - name: $1" '$0 == n {f = 1; next} f && /^        run: \|$/ {r = 1; next} r && /^          / {print substr($0, 11); next} r && /^ {0,8}[^ ]/ {exit} f && /^      - / {exit}' "$WF"; }
 s0=$(step_run 'Refuse a non-main dispatch or a placeholder SOURCE_SHA'); s1=$(step_run 'Verify the checkout is the pinned source commit on main')
-s2=$(step_run 'Refuse an existing tag (anonymous, before login)'); s3=$(step_run 'Push and report digest'); s4=$(step_run 'Re-validate the published digest (anonymous pull by digest)')
+s2=$(step_run 'Refuse an existing tag (anonymous, before login)'); s3=$(step_run 'Push and report digest'); s4=$(step_run 'Re-validate the published digest (empty local store, anonymous pull by digest)')
 H=0123456789abcdef0123456789abcdef01234567
 # git: rev-parse HEAD -> FAKE_HEAD; fetch -> FAKE_FETCH rc; rev-parse --verify -> 0; merge-base --is-ancestor -> FAKE_ANC rc
 GITSHIM='git() { case "$*" in "rev-parse HEAD") echo "$FAKE_HEAD" ;; fetch\ *) return "${FAKE_FETCH:-0}" ;; "rev-parse --verify --quiet refs/remotes/exp009/main") echo x ;;
@@ -118,8 +118,29 @@ chk "tag check: the registry's not-found passes" "0 0" "$(sr "$s2" "$H" "$H" FAK
 chk "tag check: any other error fails closed" "1 1" "$(sr "$s2" "$H" "$H" FAKE_MI_RC=1 FAKE_MI_OUT='unauthorized: authentication required') $(sr "$s2" "$H" "$H" FAKE_MI_RC=1 FAKE_MI_OUT='')"
 chk "push and re-validate steps run with set -euo pipefail" "set -euo pipefail|set -euo pipefail" "$(head -n 1 <<<"$s3")|$(head -n 1 <<<"$s4")"
 chk "push step tees through pipefail and records the digest" 2 "$(grep -c -E '^docker push "\$IMAGE:\$TAG" \| tee |>"\$RUNNER_TEMP/digest"$' <<<"$s3")"
-chk "re-validate: logout, pull by digest, image id and layers equal the validated build" 5 "$(grep -c -E '^docker logout ghcr\.io$|^ref="\$IMAGE@\$digest"$|^docker pull "\$ref"$|validated-id|validated-layers' <<<"$s4" | awk '{print ($1 >= 5) ? 5 : $1}')"
-chk "summary: digest marked not validated until the re-validation step appends its result" 2 "$(grep -c -E 'Not yet validated as published|Published digest re-validated' "$WF")"
+ln4() { grep -n -x -F -e "$1" <<<"$s4" | head -n 1 | cut -d: -f1; }
+o4="$(ln4 'docker logout ghcr.io') $(ln4 'vid=$(cat "$RUNNER_TEMP/validated-id"); vlayers=$(cat "$RUNNER_TEMP/validated-layers")') $(ln4 'docker system prune -af') $(ln4 'docker builder prune -af') $(ln4 'docker pull "$BASE_IMAGE"') $(ln4 'docker pull "$ref" | tee "$RUNNER_TEMP/pull.log"') $(ln4 'bash "$CONTEXT/validate.sh" --engine docker --base "$BASE_IMAGE" "$ref"')"
+if read -r a b c d e f g <<<"$o4" && [ -n "$g" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] && [ "$c" -lt "$d" ] && [ "$d" -lt "$e" ] && [ "$e" -lt "$f" ] && [ "$f" -lt "$g" ]; then
+  ok "re-validate order: logout, recorded id/layers read, system and builder prune, base pull, digest pull, validate.sh ($o4)"
+else bad "re-validate order (lines: $o4)"; fi
+# the re-validate step, executed with docker and validate.sh stand-ins
+RT=$SC/rt; mkdir -p "$RT/ctx"; printf 'sha256:%064d\n' 7 >"$RT/digest"; echo sha256:aaa >"$RT/validated-id"; echo '["sha256:l1"]' >"$RT/validated-layers"
+printf 'printf "| PASS | stub |\\n" >"$VALIDATE_TABLE_FILE"; exit "${FAKE_VALIDATE_RC:-0}"\n' >"$RT/ctx/validate.sh"
+DOCKERSHIM4='docker() { case "$1 $2" in "logout ghcr.io"|"system prune"|"builder prune") return 0 ;; "image rm") return 0 ;;
+  "image ls") [ "${FAKE_LEFT:-0}" = 0 ] || echo leftover; return 0 ;;
+  "image inspect") case "$*" in *".Id"*) echo "${FAKE_ID:-sha256:aaa}" ;; *RootFS*) echo "${FAKE_LAYERS:-[\"sha256:l1\"]}" ;; *) return "${FAKE_STILL:-1}" ;; esac ;;
+  "pull "*) echo "x: Pull complete" ;; *) echo "docker shim: unexpected $*" >&2; return 99 ;; esac; }'
+s4r() { : >"$RT/summary"; (cd "$SC" && env -i PATH=/usr/bin:/bin RUNNER_TEMP="$RT" CONTEXT="$RT/ctx" GITHUB_STEP_SUMMARY="$RT/summary" VALIDATE_TABLE_FILE="$RT/table" \
+  IMAGE=i TAG=t BASE_IMAGE=b "$@" bash -c "$DOCKERSHIM4
+$s4" >/dev/null 2>&1); echo "$?$(grep -q '^\*\*VALIDATED: ' "$RT/summary" && echo +VALIDATED)"; }
+chk "re-validate step: clean store, equal id and layers, validate.sh passes -> exit 0 and VALIDATED appended" "0+VALIDATED" "$(s4r)"
+chk "re-validate step: images left after the prune -> fails, no VALIDATED" 1 "$(s4r FAKE_LEFT=1)"
+chk "re-validate step: the digest still local after the prune -> fails, no VALIDATED" 1 "$(s4r FAKE_STILL=0)"
+chk "re-validate step: image id or layers differ -> fails, no VALIDATED" "1 1" "$(s4r FAKE_ID=sha256:bbb) $(s4r FAKE_LAYERS='["sha256:l2"]')"
+chk "re-validate step: validate.sh fails on the digest -> fails, no VALIDATED" 1 "$(s4r FAKE_VALIDATE_RC=1)"
+chk "summary is default-negative: DO NOT PIN in the push step, VALIDATED only in the re-validate step" "1 0 0 1" \
+  "$(grep -c 'DO NOT PIN: published digest not yet validated' <<<"$s3") $(grep -c 'VALIDATED: ' <<<"$s3") $(grep -c 'DO NOT PIN' <<<"$s4") $(grep -c 'echo "\*\*VALIDATED: ' <<<"$s4")"
+
 
 echo "-- validate.sh"
 bash -n "$V" && ok "bash -n validate.sh" || bad "bash -n validate.sh"
@@ -145,7 +166,7 @@ bash -n "$M" && ok "bash -n mutation-controls.sh" || bad "bash -n mutation-contr
 chk "every build is podman build --pull=never --network=none" "$(grep -c -E '(podman|docker) build' <<<"$mc")" "$(grep -c -E 'podman build --pull=never --network=none ' <<<"$mc")"
 chk "no pull, push, login or run outside validate.sh" 0 "$(grep -c -E '(podman|docker) +(pull|push|login|run)\b' <<<"$mc")"
 chk "mutants build FROM the local variant only" 1 "$(grep -c -F "printf 'FROM %s\n%s\n' \"\$VARIANT\"" <<<"$mc")"
-chk "seven mutants, the control expecting no FAIL" "control counter-byte counter-tick extra-file user-root entrypoint extra-pkg|" "$(sed -n "s/^NAMES='\(.*\)'$/\1/p" "$M")|$(sed -n "s/^EXPECT\[control\]='\(.*\)'$/\1/p" "$M")"
+chk "thirteen mutants, the control expecting no FAIL" "control counter-byte counter-tick extra-file user-root entrypoint extra-pkg pyc-planted base-modified etc-new state-drop conffile owned-modified|" "$(sed -n "s/^NAMES='\(.*\)'$/\1/p" "$M")|$(sed -n "s/^EXPECT\[control\]='\(.*\)'$/\1/p" "$M")"
 
 echo "-- historical pins unchanged"
 chk "D1 counter pin (sandbox-counter.env)" 1 "$(grep -c -x 'COUNTER_IMG=ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16' "$R/experiments/exp-008/stage-d/k8s/sandbox-counter.env")"

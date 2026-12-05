@@ -15,8 +15,10 @@
 #      base; while counter.sh runs, /proc/<pid>/exe is /usr/bin/bash and argv[1] /usr/local/bin/counter.sh (the E1 S-B
 #      identity rule, E1_EXE_COUNTER); the image user is 1000:1000; entrypoint and cmd equal the base's; users, base
 #      layers and base package versions unchanged; the added packages are exactly the four Containerfile pins and equal
-#      the in-image manifest; every path the added layer touches is on the E8 allowlist (layer_offenders).
+#      the in-image manifest; every path the added layer touches is on the E8 allowlist (layer_offenders) and ld.so.cache
+#      gained only libexpat (E8b); the pins' files match dpkg's md5sums (E9) and their conffiles are unmodified (E10).
 #      E8 lists the filesystem as uid 0 without --read-only (see LISTSH); every other run uses HARDEN.
+#      VALIDATE_KEEP_DIR=<dir> keeps the E8 listings, the differing paths and the offenders there for review.
 #   T  tick behaviour over about 15 s of counter.log: COUNT n=1,2,3,... with no gap, tick intervals within the stated
 #      tolerance (min/median/max reported), identity file written, `mark <word>` acknowledged with the identity values.
 #   P  probe prerequisites: python3 resolves to /usr/bin/python3; its real path and /proc/self/exe match the binary field
@@ -225,43 +227,128 @@ ocsf_records() { # ocsf_records <binary path> <epoch> -> one synthetic DENIED re
 # ---------------------------------------------------------------- E8: what the added layer may touch
 # LISTSH prints one tab-separated line per path of the root filesystem: type, mode, uid:gid, size, mtime, link target, path.
 # Directories print "-" for size, mtime and target: a directory's mtime changes whenever an entry is added below it, so it is
-# not compared; an added or removed directory is. Pruned: the kernel and engine mounts (/proc, /sys, /dev), the tmpfs /tmp,
-# and the files the engine itself creates or bind-mounts per container (/etc/hosts, /etc/hostname, /etc/resolv.conf,
-# /run/.containerenv, /run/secrets, /.dockerenv). It is run as uid 0 so that root-only directories are listed too, and
-# without --read-only because podman's --read-only also mounts tmpfs over /run and /var/tmp, which would hide them.
+# not compared; an added or removed directory, or one whose type, mode or owner changed, is. Pruned: the kernel and engine
+# mounts (/proc, /sys, /dev), the tmpfs /tmp, and the files the engine itself creates or bind-mounts per container
+# (/etc/hosts, /etc/hostname, /etc/resolv.conf, /run/.containerenv, /run/secrets, /.dockerenv). It is run as uid 0 so that
+# root-only directories are listed too, and without --read-only because podman's --read-only also mounts tmpfs over /run and
+# /var/tmp, which would hide them. find's exit status and its first error lines are appended as `__exp009_find_*` lines; a
+# non-zero status fails E8 (an unreadable directory would otherwise hide changes).
 # shellcheck disable=SC2016 # expanded by the container's sh / find
-LISTSH='find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /tmp -o -path /etc/hosts -o -path /etc/hostname -o -path /etc/resolv.conf -o -path /run/.containerenv -o -path /run/secrets -o -path /.dockerenv \) -prune -o ! -type d -printf "%y\t%m\t%U:%G\t%s\t%T@\t%l\t%p\n" -o -type d -printf "%y\t%m\t%U:%G\t-\t-\t-\t%p\n" 2>/dev/null; exit 0'
-# layer_offenders <base listing> <image listing> <owned paths> -> "<type>\t<path>" for every changed path that is NOT allowed.
-# A path that differs between the two listings (added, removed or changed in type, mode, owner, size, mtime or target) is
-# allowed only when it is:
-#   - listed by dpkg for one of the four pinned packages (/var/lib/dpkg/info/<pkg>[:arch].list in the image);
-#   - bytecode that the maintainer scripts compile: a __pycache__ path under /usr/lib/python3.13/ (python3.13-minimal
-#     postinst, py_compile) or /usr/share/python3/ (python3-minimal postinst, py3compile);
-#   - one of the two empty directories python3.13-minimal's postinst creates: /usr/local/lib/python3.13 and its
-#     dist-packages (directories only, never a file below them);
-#   - /usr/share/exp009-counter-manifest.txt, written by the Containerfile's RUN;
-#   - package-manager state: /var/lib/dpkg/ (status, info, triggers), /var/lib/apt/ (lists cleared, extended_states marks
-#     the pins), /var/cache/apt/ and /var/cache/debconf/, /var/log/apt/ and /var/log/dpkg.log, and the ldconfig trigger
-#     that libexpat1 activates: /etc/ld.so.cache and /var/cache/ldconfig/;
-#   - the python3.13-minimal preinst marker: the directory /var/lib/python and the EMPTY file
-#     /var/lib/python/python3.13_installed (preinst line 9 `touch`s it; the postinst removes it only when bc=yes, which the
-#     packaged postinst hard-codes to no). Observed on the first real build (2026-12-05); a non-empty marker is an offender.
-# Everything else, including any change under /usr/local/bin, /etc (other than ld.so.cache and dpkg-listed conffiles) or
-# a file that no pinned package lists, is an offender.
+LISTSH='find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /tmp -o -path /etc/hosts -o -path /etc/hostname -o -path /etc/resolv.conf -o -path /run/.containerenv -o -path /run/secrets -o -path /.dockerenv \) -prune -o ! -type d -printf "%y\t%m\t%U:%G\t%s\t%T@\t%l\t%p\n" -o -type d -printf "%y\t%m\t%U:%G\t-\t-\t-\t%p\n" 2>/tmp/exp009-find.err; rc=$?; head -n 5 /tmp/exp009-find.err | sed "s/^/__exp009_find_err /"; echo "__exp009_find_rc $rc"'
+# layer_offenders <base listing> <image listing> <owned paths> <ld.so.cache ok: 1|0> -> one "<kind>\t<type>\t<path>" line
+# per offender (kind: added, removed, modified, malformed). Paths are compared row by row (all seven fields). Rules:
+#   - malformed: any row of either listing without exactly 7 fields;
+#   - removed: every path present in the base and absent from the image;
+#   - modified (present in both, any field different): allowed only for the exact package-manager state files below and,
+#     when the separate ldconfig check passed, /etc/ld.so.cache. A base file or directory that a pin's dpkg list also names
+#     (for example /usr/bin) is NOT allowed to change;
+#   - added (image only), allowed when it is:
+#       * listed by dpkg for one of the four pins (/var/lib/dpkg/info/<pin>[:arch].list in the image);
+#       * a directory named __pycache__ under /usr/lib/python3.13/ or /usr/share/python3/ (postinst py_compile, py3compile);
+#       * a file <dir>/__pycache__/<name>.cpython-313[.opt-1|.opt-2].pyc under those roots whose source <dir>/<name>.py is
+#         dpkg-listed by a pin or exists unchanged in both listings;
+#       * the directories /usr/local/lib/python3.13 and /usr/local/lib/python3.13/dist-packages (python3.13-minimal postinst);
+#       * the directory /var/lib/python and the EMPTY file /var/lib/python/python3.13_installed (python3.13-minimal preinst
+#         `touch`es it; the postinst removes it only when bc=yes, which the packaged postinst hard-codes to no; observed on
+#         the first real build, 2026-12-05);
+#       * /usr/share/exp009-counter-manifest.txt (the Containerfile's RUN);
+#       * an exact package-manager state file below, or /var/lib/dpkg/info/<pin>[:amd64].<ext> for the dpkg control files.
+#   Package-manager state (added or modified): /var/lib/dpkg/{status,status-old,lock,lock-frontend}, files directly in
+#   /var/lib/dpkg/triggers/, /var/lib/dpkg/info/format; /var/lib/apt/extended_states; /var/cache/apt/{archives/lock,
+#   pkgcache.bin,srcpkgcache.bin}; /var/cache/debconf/{config,templates}.dat[-old]; /var/log/dpkg.log,
+#   /var/log/apt/{history.log,term.log,eipp.log.xz}; /var/cache/ldconfig/aux-cache.
+# Anything else is an offender and is named, so a path the real build touches that this list did not foresee shows up
+# explicitly and is reviewed, never absorbed by a prefix.
+PINS_RE='^(python3-minimal|python3\.13-minimal|libpython3\.13-minimal|libexpat1)(:amd64)?\.(list|md5sums|postinst|preinst|prerm|postrm|triggers|shlibs|symbols|conffiles)$'
 layer_offenders() {
-  comm -3 <(sort "$1") <(sort "$2") | sed 's/^\t//' | awk -F'\t' 'NF >= 7 {print $1 "\t" $7 "\t" $4}' | sort -u |
-    awk -F'\t' 'NR == FNR {own[$0] = 1; next}
-      { t = $1; p = $2; s = $3
-        if (p in own) next
-        if (p == "/usr/share/exp009-counter-manifest.txt") next
-        if (index(p "/", "/__pycache__/") && (index(p, "/usr/lib/python3.13/") == 1 || index(p, "/usr/share/python3/") == 1)) next
-        if (t == "d" && (p == "/usr/local/lib/python3.13" || p == "/usr/local/lib/python3.13/dist-packages")) next
-        if (index(p, "/var/lib/dpkg/") == 1 || index(p, "/var/lib/apt/") == 1 || index(p, "/var/cache/apt/") == 1) next
-        if (index(p, "/var/cache/debconf/") == 1 || index(p, "/var/cache/ldconfig/") == 1 || index(p, "/var/log/apt/") == 1) next
-        if (p == "/var/log/dpkg.log" || p == "/etc/ld.so.cache") next
-        if ((t == "d" && p == "/var/lib/python") || (t == "f" && s == "0" && p == "/var/lib/python/python3.13_installed")) next
-        print t "\t" p }' "$3" - | sort -u
+  # PINS_RE goes through ENVIRON: awk -v would process its backslash escapes
+  PINSRE=$PINS_RE awk -F'\t' -v ldok="${4:-0}" '
+    BEGIN { pinsre = ENVIRON["PINSRE"] }
+    FILENAME == ARGV[1] { own[$0] = 1; next }
+    FILENAME == ARGV[2] || FILENAME == ARGV[3] {
+      if (NF != 7) { print "malformed\t?\t" $0; next }
+      if (FILENAME == ARGV[2]) b[$7] = $0; else i[$7] = $0
+      next }
+    function state(p,   n) {
+      if (p == "/var/lib/dpkg/status" || p == "/var/lib/dpkg/status-old" || p == "/var/lib/dpkg/lock" || p == "/var/lib/dpkg/lock-frontend") return 1
+      if (p == "/var/lib/dpkg/info/format" || p == "/var/lib/apt/extended_states") return 1
+      if (index(p, "/var/lib/dpkg/triggers/") == 1 && index(substr(p, 24), "/") == 0 && length(p) > 23) return 1
+      if (p == "/var/cache/apt/archives/lock" || p == "/var/cache/apt/pkgcache.bin" || p == "/var/cache/apt/srcpkgcache.bin") return 1
+      if (p == "/var/cache/debconf/config.dat" || p == "/var/cache/debconf/config.dat-old") return 1
+      if (p == "/var/cache/debconf/templates.dat" || p == "/var/cache/debconf/templates.dat-old") return 1
+      if (p == "/var/log/dpkg.log" || p == "/var/log/apt/history.log" || p == "/var/log/apt/term.log" || p == "/var/log/apt/eipp.log.xz") return 1
+      if (p == "/var/cache/ldconfig/aux-cache") return 1
+      return 0 }
+    function pyroot(p) { return index(p, "/usr/lib/python3.13/") == 1 || index(p, "/usr/share/python3/") == 1 }
+    function ftype(row,   a) { split(row, a, "\t"); return a[1] }
+    function fsize(row,   a) { split(row, a, "\t"); return a[4] }
+    function added_ok(p, t, row,   n, d, par, nm, src) {
+      if (p in own) return 1
+      if (p == "/usr/share/exp009-counter-manifest.txt" && t == "f") return 1
+      if (t == "d" && (p == "/usr/local/lib/python3.13" || p == "/usr/local/lib/python3.13/dist-packages" || p == "/var/lib/python")) return 1
+      if (t == "f" && p == "/var/lib/python/python3.13_installed" && fsize(row) == "0") return 1
+      if (state(p)) return 1
+      if (index(p, "/var/lib/dpkg/info/") == 1 && t == "f" && substr(p, 20) ~ pinsre) return 1
+      if (!pyroot(p)) return 0
+      if (t == "d" && p ~ /\/__pycache__$/) return 1
+      if (t != "f") return 0
+      n = split(p, a2, "/"); nm = a2[n]; d = substr(p, 1, length(p) - length(nm) - 1)
+      if (d !~ /\/__pycache__$/ || nm !~ /^[^\/]+\.cpython-313(\.opt-[12])?\.pyc$/) return 0
+      par = substr(d, 1, length(d) - 12); sub(/\.cpython-313(\.opt-[12])?\.pyc$/, "", nm); src = par "/" nm ".py"
+      return (src in own) || ((src in i) && (src in b) && i[src] == b[src])
+    }
+    END {
+      for (p in b) if (!(p in i)) print "removed\t" ftype(b[p]) "\t" p
+      for (p in i) {
+        if ((p in b) && i[p] == b[p]) continue
+        t = ftype(i[p])
+        if (p in b) { if (state(p) || (p == "/etc/ld.so.cache" && ldok == 1)) continue; print "modified\t" t "\t" p; continue }
+        if (!added_ok(p, t, i[p])) print "added\t" t "\t" p
+      }
+    }' "$3" "$1" "$2" | sort -u
 }
+# differing_paths <base listing> <image listing> -> "<kind> | <base row or -> | <image row or ->" per differing path (record only)
+differing_paths() {
+  awk -F'\t' 'FILENAME == ARGV[1] {b[$7] = $0; next} {i[$7] = $0}
+    END { for (p in b) if (!(p in i)) print "removed | " b[p] " | -"
+          for (p in i) if (!(p in b)) print "added | - | " i[p]; else if (i[p] != b[p]) print "modified | " b[p] " | " i[p] }' "$1" "$2" | sort
+}
+# ld_verdict <base `ldconfig -p`> <image `ldconfig -p`> -> pass | fail:<reason>. The first line ("N libs found") is ignored.
+# The image cache may differ from the base's only by added lines naming libexpat (the libexpat1 trigger).
+ld_verdict() {
+  local add rem
+  [ -s "$1" ] && [ -s "$2" ] || { echo fail:ldconfig-unreadable; return; }
+  add=$(comm -13 <(tail -n +2 "$1" | sort) <(tail -n +2 "$2" | sort)); rem=$(comm -23 <(tail -n +2 "$1" | sort) <(tail -n +2 "$2" | sort))
+  [ -z "$rem" ] || { echo "fail:ldconfig-entries-removed-$(grep -c . <<<"$rem")"; return; }
+  [ -n "$add" ] || { echo fail:ldconfig-no-libexpat-entry; return; }
+  grep -q -v 'libexpat' <<<"$add" && { echo "fail:ldconfig-non-libexpat-entries-$(grep -c -v libexpat <<<"$add")"; return; }
+  echo pass
+}
+# Integrity of the pins inside the image (E9, E10). Both read files that live in /var/lib/dpkg, which E8 allows the layer to
+# write: a change that rewrites a file AND its recorded hash in the dpkg database is not detected by them.
+# E9: md5sum -c of each pin's /var/lib/dpkg/info/<pin>[:arch].md5sums (dpkg's per-file hashes; conffiles are not in them),
+# restricted to the files the pin's .list says are installed: the base image's dpkg path-exclude (a slim image drops most of
+# /usr/share/doc, man pages and locales) leaves those out of the .list, so they are not on disk and are not checked.
+IFS= read -r -d '' MD5SH <<'SH' || true
+rc=0
+for p in "$@"; do
+  m=; l=
+  for c in "/var/lib/dpkg/info/$p.md5sums" /var/lib/dpkg/info/"$p":*.md5sums; do [ -f "$c" ] && m=$c; done
+  for c in "/var/lib/dpkg/info/$p.list" /var/lib/dpkg/info/"$p":*.list; do [ -f "$c" ] && l=$c; done
+  if [ -z "$m" ] || [ -z "$l" ]; then echo "$p md5sums-or-list-missing"; rc=1; continue; fi
+  awk 'NR == FNR {l[$0] = 1; next} ("/" $2) in l' "$l" "$m" >/tmp/exp009-md5
+  n=$(grep -c . "$m"); k=$(grep -c . /tmp/exp009-md5)
+  if [ "$k" -gt 0 ] && (cd / && md5sum -c --quiet /tmp/exp009-md5) >/tmp/exp009-md5.out 2>&1; then echo "$p ok $k/$n"
+  else echo "$p FAILED $k/$n $(head -n 3 /tmp/exp009-md5.out | tr '\n' ' ')"; rc=1; fi
+done
+exit $rc
+SH
+# E10: each pin's conffiles (dpkg status `Conffiles:` hashes) unmodified, checked with md5sum.
+IFS= read -r -d '' CONFSH <<'SH' || true
+for p in "$@"; do dpkg-query -W -f='${Conffiles}\n' "$p"; done | awk 'NF >= 2 {print $2 "  " $1}' >/tmp/exp009-cf
+echo "conffiles=$(grep -c . /tmp/exp009-cf) $(awk '{print $2}' /tmp/exp009-cf | tr '\n' ' ')"
+if [ -s /tmp/exp009-cf ] && md5sum -c --quiet /tmp/exp009-cf >/tmp/exp009-cf.out 2>&1; then echo conffiles_ok; else echo conffiles_bad; head -n 3 /tmp/exp009-cf.out; fi
+SH
 
 # ---------------------------------------------------------------- --self-test (no engine)
 self_test() {
@@ -313,25 +400,51 @@ self_test() {
   ok_if X2 "analyser: an unknown line fails" "1 line" [ "$(tick_verdict "$a")" = fail:malformed-lines-1 ]
   # E8 classifier on synthetic listings
   L() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@"; }
-  { L f 755 0:0 100 1.0 '' /usr/local/bin/counter.sh; L d 755 0:0 - - - /usr/local/lib; L f 644 0:0 10 1.0 '' /var/lib/dpkg/status; L f 644 0:0 5 1.0 '' /etc/ld.so.cache; } >"$W/lb"
-  { L f 755 0:0 100 1.0 '' /usr/local/bin/counter.sh; L d 755 0:0 - - - /usr/local/lib; L f 644 0:0 12 2.0 '' /var/lib/dpkg/status; L f 644 0:0 6 2.0 '' /etc/ld.so.cache
-    L f 755 0:0 9 2.0 '' /usr/bin/python3.13; L l 777 0:0 10 2.0 python3.13 /usr/bin/python3; L d 755 0:0 - - - /usr/lib/python3.13/__pycache__
-    L f 644 0:0 9 2.0 '' /usr/lib/python3.13/__pycache__/os.cpython-313.pyc; L d 755 0:0 - - - /usr/local/lib/python3.13
-    L d 755 0:0 - - - /usr/local/lib/python3.13/dist-packages; L f 644 0:0 9 2.0 '' /usr/share/exp009-counter-manifest.txt; } >"$W/li"
-  printf '%s\n' /usr/bin/python3.13 /usr/bin/python3 >"$W/own"
-  ok_if X3 "layer classifier: the expected python3 install has no offender" "$(layer_offenders "$W/lb" "$W/li" "$W/own" | wc -l) offenders" [ -z "$(layer_offenders "$W/lb" "$W/li" "$W/own")" ]
-  cp "$W/li" "$W/li2"; L f 755 0:0 9 2.0 '' /usr/bin/exp009-extra >>"$W/li2"
-  ok_if X3 "layer classifier: an unowned file in /usr/bin is an offender" "/usr/bin/exp009-extra" [ "$(layer_offenders "$W/lb" "$W/li2" "$W/own")" = "f	/usr/bin/exp009-extra" ]
-  sed 's#^\(f\t755\t0:0\t\)100\t1.0\t\t/usr/local/bin/counter.sh$#\1101\t3.0\t\t/usr/local/bin/counter.sh#' "$W/li" >"$W/li3"
-  ok_if X3 "layer classifier: a changed counter.sh is an offender" "/usr/local/bin/counter.sh" [ "$(layer_offenders "$W/lb" "$W/li3" "$W/own")" = "f	/usr/local/bin/counter.sh" ]
-  cp "$W/li" "$W/li4"; L f 644 0:0 1 2.0 '' /usr/local/lib/python3.13/dist-packages/x.pth >>"$W/li4"
-  ok_if X3 "layer classifier: a file inside the postinst's empty directories is an offender" "x.pth" [ "$(layer_offenders "$W/lb" "$W/li4" "$W/own" | wc -l)" = 1 ]
-  grep -v '/etc/ld.so.cache' "$W/li" >"$W/li5"; grep -v '/usr/local/lib$' "$W/li5" >"$W/li6"
-  ok_if X3 "layer classifier: a removed base directory is an offender" "/usr/local/lib" [ "$(layer_offenders "$W/lb" "$W/li6" "$W/own")" = "d	/usr/local/lib" ]
-  cp "$W/li" "$W/li7"; { L d 755 0:0 - - - /var/lib/python; L f 644 0:0 0 2.0 '' /var/lib/python/python3.13_installed; } >>"$W/li7"
-  ok_if X3 "layer classifier: the empty python3.13-minimal preinst marker is allowed" "/var/lib/python" [ -z "$(layer_offenders "$W/lb" "$W/li7" "$W/own")" ]
-  cp "$W/li" "$W/li8"; { L d 755 0:0 - - - /var/lib/python; L f 644 0:0 1 2.0 '' /var/lib/python/python3.13_installed; L f 644 0:0 0 2.0 '' /var/lib/python/other; } >>"$W/li8"
-  ok_if X3 "layer classifier: a non-empty marker or another file under /var/lib/python is an offender" "2 offenders" [ "$(layer_offenders "$W/lb" "$W/li8" "$W/own" | wc -l)" = 2 ]
+  lo() { layer_offenders "$W/lb" "$1" "$W/own" "${2:-1}" | tr '\t\n' ' ;' | sed 's/;$//'; }
+  { L f 755 0:0 100 1.0 '' /usr/local/bin/counter.sh; L d 755 0:0 - - - /usr/local/lib; L d 755 0:0 - - - /usr/bin
+    L f 755 0:0 900 1.0 '' /usr/bin/tmux; L f 644 0:0 10 1.0 '' /var/lib/dpkg/status; L f 644 0:0 5 1.0 '' /etc/ld.so.cache
+    L d 755 0:0 - - - /var/lib/dpkg/triggers; L d 755 0:0 - - - /var/lib/apt; } >"$W/lb"
+  { cat "$W/lb" | grep -v -e '/var/lib/dpkg/status$' -e '/etc/ld.so.cache$'
+    L f 644 0:0 12 2.0 '' /var/lib/dpkg/status; L f 644 0:0 6 2.0 '' /etc/ld.so.cache
+    L f 755 0:0 9 2.0 '' /usr/bin/python3.13; L l 777 0:0 10 2.0 python3.13 /usr/bin/python3; L f 644 0:0 9 2.0 '' /usr/lib/python3.13/os.py
+    L d 755 0:0 - - - /usr/lib/python3.13; L d 755 0:0 - - - /usr/lib/python3.13/__pycache__
+    L f 644 0:0 9 2.0 '' /usr/lib/python3.13/__pycache__/os.cpython-313.pyc; L f 644 0:0 9 2.0 '' /usr/lib/python3.13/__pycache__/os.cpython-313.opt-1.pyc
+    L d 755 0:0 - - - /usr/local/lib/python3.13; L d 755 0:0 - - - /usr/local/lib/python3.13/dist-packages
+    L d 755 0:0 - - - /var/lib/python; L f 644 0:0 0 2.0 '' /var/lib/python/python3.13_installed
+    L f 644 0:0 9 2.0 '' /usr/share/exp009-counter-manifest.txt; L f 644 0:0 9 2.0 '' /var/lib/dpkg/info/libexpat1:amd64.shlibs
+    L f 644 0:0 9 2.0 '' /var/lib/dpkg/info/python3-minimal.list; L f 644 0:0 0 2.0 '' /var/lib/dpkg/triggers/File
+    L f 644 0:0 9 2.0 '' /var/lib/apt/extended_states; } >"$W/li"
+  printf '%s\n' /usr/bin /usr/bin/python3.13 /usr/bin/python3 /usr/lib/python3.13 /usr/lib/python3.13/os.py >"$W/own"
+  ok_if X3 "layer classifier: the expected python3 install has no offender" "[$(lo "$W/li")]" [ -z "$(lo "$W/li")" ]
+  ok_if X3 "layer classifier: ld.so.cache changed while the ldconfig check failed is an offender" "$(lo "$W/li" 0)" [ "$(lo "$W/li" 0)" = "modified f /etc/ld.so.cache" ]
+  x3() { # x3 <name> <expected offenders> <lines to add...>: the clean image listing plus the given rows
+    local n=$1 want=$2; shift 2; { cat "$W/li"; printf '%s\n' "$@"; } >"$W/lx"
+    ok_if X3 "layer classifier: $n" "$want" [ "$(lo "$W/lx")" = "$want" ]
+  }
+  x3 "an unowned file in /usr/bin" "added f /usr/bin/exp009-extra" "$(L f 755 0:0 9 2.0 '' /usr/bin/exp009-extra)"
+  x3 "an orphan pyc (no source)" "added f /usr/lib/python3.13/__pycache__/evil.cpython-313.pyc" "$(L f 644 0:0 9 2.0 '' /usr/lib/python3.13/__pycache__/evil.cpython-313.pyc)"
+  x3 "a pyc with a wrong suffix" "added f /usr/lib/python3.13/__pycache__/os.cpython-312.pyc" "$(L f 644 0:0 9 2.0 '' /usr/lib/python3.13/__pycache__/os.cpython-312.pyc)"
+  x3 "a __pycache__ directory outside the python roots" "added d /usr/local/lib/__pycache__" "$(L d 755 0:0 - - - /usr/local/lib/__pycache__)"
+  x3 "a file inside the postinst's empty directories" "added f /usr/local/lib/python3.13/dist-packages/x.pth" "$(L f 644 0:0 1 2.0 '' /usr/local/lib/python3.13/dist-packages/x.pth)"
+  x3 "an unknown dpkg control file" "added f /var/lib/dpkg/info/evil.postinst" "$(L f 755 0:0 9 2.0 '' /var/lib/dpkg/info/evil.postinst)"
+  x3 "a file below a triggers subdirectory and an unknown apt file" "added f /var/lib/apt/evil;added f /var/lib/dpkg/triggers/sub/x" \
+    "$(L f 644 0:0 1 2.0 '' /var/lib/dpkg/triggers/sub/x)" "$(L f 644 0:0 1 2.0 '' /var/lib/apt/evil)"
+  x3 "a non-empty preinst marker, another file under /var/lib/python" "added f /var/lib/python/other" "$(L f 644 0:0 0 2.0 '' /var/lib/python/other)"
+  x3 "a malformed row" "malformed ? f 644 0:0 1 2.0" "$(printf 'f\t644\t0:0\t1\t2.0')"
+  grep -v -e '/usr/local/bin/counter.sh$' -e '^d.*/usr/bin$' -e '/usr/bin/tmux$' -e 'python3.13_installed$' "$W/li" >"$W/lm"
+  { cat "$W/lm"; L f 755 0:0 101 3.0 '' /usr/local/bin/counter.sh; L d 775 0:0 - - - /usr/bin; L f 755 0:0 900 3.0 '' /usr/bin/tmux; L f 644 0:0 1 2.0 '' /var/lib/python/python3.13_installed; } >"$W/lm2"
+  ok_if X3 "layer classifier: changed base files and a chmod of a dpkg-listed base directory are offenders; a non-empty marker too" "$(lo "$W/lm2")" \
+    [ "$(lo "$W/lm2")" = "added f /var/lib/python/python3.13_installed;modified d /usr/bin;modified f /usr/bin/tmux;modified f /usr/local/bin/counter.sh" ]
+  grep -v '/usr/local/lib$' "$W/li" >"$W/lr"
+  ok_if X3 "layer classifier: a removed base directory is an offender" "$(lo "$W/lr")" [ "$(lo "$W/lr")" = "removed d /usr/local/lib" ]
+  # ldconfig comparison
+  printf '3 libs found in cache\n\tlibc.so.6 (libc6,x86-64) => /lib/x86_64-linux-gnu/libc.so.6\n\tlibz.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libz.so.1\n' >"$W/ldb"
+  { printf '4 libs found in cache\n'; tail -n +2 "$W/ldb"; printf '\tlibexpat.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libexpat.so.1\n'; } >"$W/ldi"
+  ok_if X3 "ldconfig: only an added libexpat entry passes" "$(ld_verdict "$W/ldb" "$W/ldi")" [ "$(ld_verdict "$W/ldb" "$W/ldi")" = pass ]
+  { cat "$W/ldi"; printf '\tlibevil.so.1 (libc6,x86-64) => /usr/lib/libevil.so.1\n'; } >"$W/ldi2"
+  ok_if X3 "ldconfig: another added library fails" "$(ld_verdict "$W/ldb" "$W/ldi2")" [ "$(ld_verdict "$W/ldb" "$W/ldi2")" = fail:ldconfig-non-libexpat-entries-1 ]
+  grep -v libz "$W/ldi" >"$W/ldi3"
+  ok_if X3 "ldconfig: a removed library fails" "$(ld_verdict "$W/ldb" "$W/ldi3")" [ "$(ld_verdict "$W/ldb" "$W/ldi3")" = fail:ldconfig-entries-removed-1 ]
   finish
 }
 
@@ -458,18 +571,37 @@ ok_if E7 "image ENV is present and names no key, token or secret" "$ev" \
 if [ -n "$BASE" ]; then
   # E8: every path the added layer adds, removes or changes is allowed (layer_offenders, above)
   lsrun() { timeout "$RUN_TIMEOUT_S" "$ENGINE" run --rm --name "$TAG-ls-$2" "${LISTFLAGS[@]}" --entrypoint /bin/sh "$1" -c "$LISTSH" 2>/dev/null; }
-  lsrun "$BASE" base >"$W/list-base"; lsrun "$IMG" img >"$W/list-img"
+  lsrun "$BASE" base >"$W/list-base.raw"; lsrun "$IMG" img >"$W/list-img.raw"
+  frc=$(sed -n 's/^__exp009_find_rc //p' "$W/list-base.raw")/$(sed -n 's/^__exp009_find_rc //p' "$W/list-img.raw")
+  ferr=$(sed -n 's/^__exp009_find_err //p' "$W/list-base.raw" "$W/list-img.raw" | head -n 3 | tr '\n' ';')
+  grep -v '^__exp009_find_' "$W/list-base.raw" >"$W/list-base"; grep -v '^__exp009_find_' "$W/list-img.raw" >"$W/list-img"
   # shellcheck disable=SC2016,SC2086 # expanded by the container's sh; EXPECT_NAMES is split into one argument per package
   xrun own "$IMG" /bin/sh -c 'for p in "$@"; do cat "/var/lib/dpkg/info/$p.list" /var/lib/dpkg/info/"$p":*.list 2>/dev/null; done; exit 0' sh $EXPECT_NAMES >"$W/owned" 2>/dev/null
+  xrun ldb "$BASE" /usr/sbin/ldconfig -p >"$W/ld-base" 2>/dev/null; xrun ldi "$IMG" /usr/sbin/ldconfig -p >"$W/ld-img" 2>/dev/null
+  ldv=$(ld_verdict "$W/ld-base" "$W/ld-img")
+  ok_if E8b "ld.so.cache differs from the base only by added libexpat entries (ldconfig -p)" "$ldv; $(comm -13 <(tail -n +2 "$W/ld-base" | sort) <(tail -n +2 "$W/ld-img" | sort) | sed 's/^[[:space:]]*//' | tr '\n' ';')" [ "$ldv" = pass ]
+  ldok=0; [ "$ldv" = pass ] && ldok=1
   nlb=$(wc -l <"$W/list-base"); nli=$(wc -l <"$W/list-img"); nown=$(wc -l <"$W/owned")
-  nch=$(comm -3 <(sort "$W/list-base") <(sort "$W/list-img") | wc -l)
-  off=$(layer_offenders "$W/list-base" "$W/list-img" "$W/owned")
+  differing_paths "$W/list-base" "$W/list-img" >"$W/e8-differing.txt"
+  layer_offenders "$W/list-base" "$W/list-img" "$W/owned" "$ldok" >"$W/e8-offenders.tsv"
+  nch=$(wc -l <"$W/e8-differing.txt"); noff=$(wc -l <"$W/e8-offenders.tsv")
+  if [ -n "${VALIDATE_KEEP_DIR:-}" ] && mkdir -p "$VALIDATE_KEEP_DIR"; then
+    cp "$W/list-base" "$W/list-img" "$W/owned" "$W/e8-differing.txt" "$W/e8-offenders.tsv" "$W/ld-base" "$W/ld-img" "$VALIDATE_KEEP_DIR/" 2>/dev/null
+  fi
   # shellcheck disable=SC2016 # awk program
-  sane=$(yn [ "$nlb" -gt 1000 ])$(yn [ "$nli" -gt "$nlb" ])$(yn [ "$nown" -gt 100 ])$(yn awk -F'\t' '$7 == "/usr/local/bin/counter.sh" {f = 1} END {exit !f}' "$W/list-img")
-  ok_if E8 "every path the added layer touches is dpkg-owned by a pin, py3compile bytecode, the manifest or package-manager state" \
-    "listings: base $nlb, image $nli paths; $nch differing lines; $nown dpkg-listed paths; offenders $(grep -c . <<<"$off")$( [ -z "$off" ] || printf ': %s' "$(head -n 5 <<<"$off" | tr '\t\n' ' ;')")" \
-    [ "$sane|$off" = "yyyy|" ]
-else rec SKIP E8 "added-layer path allowlist" "no --base"; fi
+  sane=$(yn [ "$nlb" -gt 1000 ])$(yn [ "$nli" -gt "$nlb" ])$(yn [ "$nown" -gt 100 ])$(yn awk -F'\t' '$7 == "/usr/local/bin/counter.sh" {f = 1} END {exit !f}' "$W/list-img")$(yn [ "$frc" = 0/0 ])
+  ok_if E8 "every path the added layer touches is allowed (dpkg-listed and new, pyc with its source, named state files; nothing pre-existing changed)" \
+    "listings: base $nlb, image $nli paths (find rc $frc${ferr:+; $ferr}); $nch differing paths; $nown dpkg-listed paths; offenders $noff$( [ "$noff" = 0 ] || printf ': %s' "$(head -n 12 "$W/e8-offenders.tsv" | tr '\t\n' ' ;')")${VALIDATE_KEEP_DIR:+; listings and offenders saved in $VALIDATE_KEEP_DIR}" \
+    [ "$sane|$noff" = "yyyyy|0" ]
+else rec SKIP E8b "ld.so.cache comparison" "no --base"; rec SKIP E8 "added-layer path allowlist" "no --base"; fi
+# shellcheck disable=SC2086 # EXPECT_NAMES is split into one argument per package
+md5o=$(xrun md5 "$IMG" /bin/sh -c "$MD5SH" sh $EXPECT_NAMES 2>&1); r=$?
+ok_if E9 "md5sum -c of the four pins' installed files against dpkg md5sums (checked/listed; limit: the hashes live in /var/lib/dpkg, which the layer may write)" "rc=$r $(tr '\n' ';' <<<"$md5o")" \
+  [ "$r|$(grep -c -E '^[a-z0-9.+-]+ ok [1-9][0-9]*/[1-9][0-9]*$' <<<"$md5o")" = "0|4" ]
+# shellcheck disable=SC2086 # EXPECT_NAMES is split into one argument per package
+cfo=$(xrun conf "$IMG" /bin/sh -c "$CONFSH" sh $EXPECT_NAMES 2>&1)
+ok_if E10 "the pins' conffiles are unmodified (dpkg Conffiles hashes; same limit as E9)" "$(tr '\n' ';' <<<"$cfo")" \
+  [ "$(yn grep -q -x conffiles_ok <<<"$cfo")$(yn grep -q -F ' /etc/python3.13/sitecustomize.py ' <<<"$cfo ")" = yy ]
 
 # ---------------------------------------------------------------- T: counter.sh as S-B runs it (`counter.sh <outdir>`), stdin held open
 WORD=exp009v$$

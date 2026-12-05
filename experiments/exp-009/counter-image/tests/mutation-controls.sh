@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# EXP-009 counter image: negative controls for validate.sh's identity and integrity checks (agent-generated; review item 5).
+# shellcheck disable=SC2016 # the mutant bodies are Containerfile text, expanded by the build container's sh
+# EXP-009 counter image: negative controls for validate.sh's identity and integrity checks (agent-generated; PR #81 review).
 #
 #   tests/mutation-controls.sh [--variant <ref>] [--base <ref>]
 #     --variant  the locally built variant (default localhost/exp009-counter:local)
 #     --base     the base by digest (default: ARG BASE_IMAGE of ../Containerfile)
-#   OUT_DIR=<dir>   where the generated Containerfiles and validate.sh outputs are kept (default: a new mktemp -d)
+#   OUT_DIR=<dir>   where the generated Containerfiles, validate.sh outputs and E8 files are kept (default: a new mktemp -d)
 #   KEEP_IMAGES=1   keep the scratch mutant images (default: removed at the end)
 #
 # podman only. Each mutant is built FROM the locally present variant with `podman build --pull=never --network=none`, so
@@ -12,15 +13,24 @@
 # container runs with --network=none --pull=never (validate.sh's own flags). Nothing is pushed, tagged for a registry or
 # logged in; mutant tags are localhost/exp009-mut-<name>:local.
 #
-# Mutants and the FAIL ids each must produce (a mutant passes this control when validate.sh exits 1 and every listed id
-# FAILs; the control mutant must exit 0 with no FAIL). Other ids may FAIL as well; the full list is recorded.
-#   control      LABEL only (no layer)                                   -> exit 0, no FAIL (the scaffold itself is clean)
-#   counter-byte one byte appended to a comment line of counter.sh      -> E3a E3c E8
-#   counter-tick `read -r -t 1` -> `read -r -t 2` in counter.sh          -> E3a E3c E8 T4
-#   extra-file   an unowned executable /usr/bin/exp009-extra             -> E8
-#   user-root    USER 0                                                  -> E1a E1b E2b
-#   entrypoint   ENTRYPOINT ["/usr/local/bin/counter.sh","/tmp/out"]     -> E2a E2b E6a
-#   extra-pkg    a locally built package exp009-extra (dpkg-deb, dpkg -i; no network) -> E5g E8
+# A mutant passes when validate.sh's set of FAIL ids EQUALS the expected set (exit 1; the control: no FAIL, exit 0) and, for
+# E8 mutants, every expected offender path is named in validate.sh's E8 offender list (VALIDATE_KEEP_DIR/e8-offenders.tsv).
+#   mutant          change                                                         FAIL ids        E8 offender paths
+#   control         LABEL only (no layer)                                          none            -
+#   counter-byte    a space appended to a comment line of counter.sh               E3a E3c E8      counter.sh
+#   counter-tick    `read -r -t 1` -> `read -r -t 2` in counter.sh                 E3a E3c E8 T3 T4  counter.sh
+#   extra-file      unowned executable /usr/bin/exp009-extra                       E8              that file
+#   user-root       USER 0                                                         E1a E1b E2b T2b -
+#   entrypoint      ENTRYPOINT ["/usr/local/bin/counter.sh","/tmp/out"]            E2a E2b E6a E6b -
+#   extra-pkg       a locally built package exp009-extra (dpkg-deb, dpkg -i)       E5g E8          its data file and info/.list
+#                   (its README under /usr/share/doc is dropped by the slim image's dpkg path-exclude, as observed)
+#   pyc-planted     a pyc with no source and a pyc with a wrong suffix             E8              both pyc files
+#   base-modified   chmod g+w /usr/bin; touch /usr/bin/tmux                        E8              /usr/bin, /usr/bin/tmux
+#   etc-new         a new file /etc/exp009-extra                                   E8              that file
+#   state-drop      /var/lib/dpkg/info/evil.postinst and /var/lib/apt/evil         E8              both files
+#   conffile        a line appended to the pinned conffile sitecustomize.py        E10             -
+#   owned-modified  a byte appended to a pinned, installed file (libexpat1 copyright)  E9          -
+# Not covered: a pin at another Debian version (E5a-E5d) needs another .deb version, which cannot be built offline.
 # Prints one line per mutant and "PASS n / FAIL n"; exit 0 only when every mutant behaves as listed.
 set -uo pipefail
 export LC_ALL=C KUBECONFIG=/dev/null
@@ -42,33 +52,45 @@ done
 OUT=${OUT_DIR:-$(mktemp -d)}; mkdir -p "$OUT"
 echo "mutation-controls.sh: variant $VARIANT; base $BASE; outputs in $OUT; $(podman --version)"
 
-declare -A BODY EXPECT
-NAMES='control counter-byte counter-tick extra-file user-root entrypoint extra-pkg'
+declare -A BODY EXPECT E8PATHS
+NAMES='control counter-byte counter-tick extra-file user-root entrypoint extra-pkg pyc-planted base-modified etc-new state-drop conffile owned-modified'
+root() { printf 'USER 0\nRUN %s\nUSER 1000:1000' "$1"; }   # a RUN as root, then the variant's user again
+# shellcheck disable=SC2016 # Containerfile text; expanded by the build container's sh
 BODY[control]='LABEL io.herdrnetes.exp009.mutation=control'
-BODY[counter-byte]='USER 0
-RUN sed -i "2s/\$/ /" /usr/local/bin/counter.sh
-USER 1000:1000'
-BODY[counter-tick]='USER 0
-RUN sed -i "s/read -r -t 1 chunk/read -r -t 2 chunk/" /usr/local/bin/counter.sh && grep -q "read -r -t 2 chunk" /usr/local/bin/counter.sh
-USER 1000:1000'
-BODY[extra-file]='USER 0
-RUN printf "#!/bin/sh\nexit 0\n" >/usr/bin/exp009-extra && chmod 0755 /usr/bin/exp009-extra
-USER 1000:1000'
+BODY[counter-byte]=$(root 'sed -i "2s/\$/ /" /usr/local/bin/counter.sh')
+BODY[counter-tick]=$(root 'sed -i "s/read -r -t 1 chunk/read -r -t 2 chunk/" /usr/local/bin/counter.sh && grep -q "read -r -t 2 chunk" /usr/local/bin/counter.sh')
+BODY[extra-file]=$(root 'printf "#!/bin/sh\nexit 0\n" >/usr/bin/exp009-extra && chmod 0755 /usr/bin/exp009-extra')
 BODY[user-root]='USER 0'
 BODY[entrypoint]='ENTRYPOINT ["/usr/local/bin/counter.sh","/tmp/out"]'
 # shellcheck disable=SC2016 # Containerfile text; expanded by the build container's sh
-BODY[extra-pkg]='USER 0
-RUN set -eu; d=/tmp/exp009-extra; mkdir -p "$d/DEBIAN" "$d/usr/share/doc/exp009-extra"; \
-    printf "Package: exp009-extra\nVersion: 1.0\nArchitecture: all\nMaintainer: mutation control <none@invalid>\nDescription: EXP-009 mutation control\n" >"$d/DEBIAN/control"; \
-    echo x >"$d/usr/share/doc/exp009-extra/README"; dpkg-deb --build "$d" /tmp/exp009-extra.deb; dpkg -i /tmp/exp009-extra.deb; rm -rf "$d" /tmp/exp009-extra.deb
-USER 1000:1000'
+BODY[extra-pkg]=$(root 'set -eu; d=/tmp/exp009-extra; mkdir -p "$d/DEBIAN" "$d/usr/share/doc/exp009-extra" "$d/usr/lib/exp009-extra"; printf "Package: exp009-extra\nVersion: 1.0\nArchitecture: all\nMaintainer: mutation control <none@invalid>\nDescription: EXP-009 mutation control\n" >"$d/DEBIAN/control"; echo x >"$d/usr/share/doc/exp009-extra/README"; echo x >"$d/usr/lib/exp009-extra/data"; dpkg-deb --build "$d" /tmp/exp009-extra.deb; dpkg -i /tmp/exp009-extra.deb; rm -rf "$d" /tmp/exp009-extra.deb')
+BODY[pyc-planted]=$(root 'mkdir -p /usr/lib/python3.13/__pycache__ && echo x >/usr/lib/python3.13/__pycache__/exp009evil.cpython-313.pyc && echo x >/usr/lib/python3.13/__pycache__/os.cpython-312.pyc')
+BODY[base-modified]=$(root 'chmod g+w /usr/bin && touch /usr/bin/tmux')
+BODY[etc-new]=$(root 'echo x >/etc/exp009-extra')
+BODY[state-drop]=$(root 'printf "#!/bin/sh\nexit 0\n" >/var/lib/dpkg/info/evil.postinst && echo x >/var/lib/apt/evil')
+BODY[conffile]=$(root 'test -f /etc/python3.13/sitecustomize.py && echo "# exp009 mutation" >>/etc/python3.13/sitecustomize.py')
+BODY[owned-modified]=$(root 'f=/usr/share/doc/libexpat1/copyright; grep -q -x -F "$f" /var/lib/dpkg/info/libexpat1:amd64.list && printf x >>"$f"')
 EXPECT[control]=''
 EXPECT[counter-byte]='E3a E3c E8'
-EXPECT[counter-tick]='E3a E3c E8 T4'
+EXPECT[counter-tick]='E3a E3c E8 T3 T4'
 EXPECT[extra-file]='E8'
-EXPECT[user-root]='E1a E1b E2b'
-EXPECT[entrypoint]='E2a E2b E6a'
+EXPECT[user-root]='E1a E1b E2b T2b'
+EXPECT[entrypoint]='E2a E2b E6a E6b'
 EXPECT[extra-pkg]='E5g E8'
+EXPECT[pyc-planted]='E8'
+EXPECT[base-modified]='E8'
+EXPECT[etc-new]='E8'
+EXPECT[state-drop]='E8'
+EXPECT[conffile]='E10'
+EXPECT[owned-modified]='E9'
+E8PATHS[counter-byte]='/usr/local/bin/counter.sh'
+E8PATHS[counter-tick]='/usr/local/bin/counter.sh'
+E8PATHS[extra-file]='/usr/bin/exp009-extra'
+E8PATHS[extra-pkg]='/usr/lib/exp009-extra/data /var/lib/dpkg/info/exp009-extra.list'
+E8PATHS[pyc-planted]='/usr/lib/python3.13/__pycache__/exp009evil.cpython-313.pyc /usr/lib/python3.13/__pycache__/os.cpython-312.pyc'
+E8PATHS[base-modified]='/usr/bin /usr/bin/tmux'
+E8PATHS[etc-new]='/etc/exp009-extra'
+E8PATHS[state-drop]='/var/lib/dpkg/info/evil.postinst /var/lib/apt/evil'
 
 PASS=0 FAIL=0 BUILT=()
 cleanup() { [ "${KEEP_IMAGES:-0}" = 1 ] || for i in "${BUILT[@]}"; do podman rmi -f "$i" >/dev/null 2>&1; done; }
@@ -80,13 +102,16 @@ for n in $NAMES; do
     FAIL=$((FAIL + 1)); echo "FAIL $n: build failed (see $ctx/build.log)"; continue
   fi
   BUILT+=("$tag")
-  bash "$V" --engine podman --base "$BASE" "$tag" >"$ctx/validate.txt" 2>&1; rc=$?
+  VALIDATE_KEEP_DIR=$ctx/e8 bash "$V" --engine podman --base "$BASE" "$tag" >"$ctx/validate.txt" 2>&1; rc=$?
   fails=$(sed -n 's/^FAIL \([A-Z][0-9a-z]*\) .*/\1/p' "$ctx/validate.txt" | sort -u | tr '\n' ' ' | sed 's/ $//')
-  miss=
-  for id in ${EXPECT[$n]}; do grep -q -w -e "$id" <<<"$fails" || miss="$miss $id"; done
-  if [ -z "${EXPECT[$n]}" ]; then ok=$([ "$rc" = 0 ] && [ -z "$fails" ] && echo y); else ok=$([ "$rc" = 1 ] && [ -z "$miss" ] && echo y); fi
+  want=$(tr ' ' '\n' <<<"${EXPECT[$n]}" | grep . | sort -u | tr '\n' ' ' | sed 's/ $//')
+  nopath=
+  for pth in ${E8PATHS[$n]:-}; do
+    awk -F'\t' -v p="$pth" '$3 == p {f = 1} END {exit !f}' "$ctx/e8/e8-offenders.tsv" 2>/dev/null || nopath="$nopath $pth"
+  done
+  if [ -z "$want" ]; then ok=$([ "$rc" = 0 ] && [ -z "$fails" ] && echo y); else ok=$([ "$rc" = 1 ] && [ "$fails" = "$want" ] && [ -z "$nopath" ] && echo y); fi
   if [ "$ok" = y ]; then PASS=$((PASS + 1)); r=PASS; else FAIL=$((FAIL + 1)); r=FAIL; fi
-  echo "$r $n: validate.sh rc=$rc; expected FAIL ids [${EXPECT[$n]:-none}]; observed FAIL ids [${fails:-none}]${miss:+; missing$miss}; $(tail -n 1 "$ctx/validate.txt")"
+  echo "$r $n: validate.sh rc=$rc; expected FAIL ids [${want:-none}]; observed [${fails:-none}]${E8PATHS[$n]:+; E8 paths [${E8PATHS[$n]}]}${nopath:+ NOT named:$nopath}; $(tail -n 1 "$ctx/validate.txt")"
 done
 echo
 echo "PASS $PASS / FAIL $FAIL"
