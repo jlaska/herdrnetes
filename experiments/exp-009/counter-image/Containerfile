@@ -1,0 +1,75 @@
+# EXP-009 counter image variant: the pinned EXP-006 stage-2 counter image plus python3-minimal, nothing else.
+# Owner decision OD-9f (issues #79, #70). PROPOSED for owner review; agent-generated; not built, not pushed, not run.
+# See README.md in this directory for the design, the validation and the owner-operated publication procedure.
+#
+# Why: the EXP-009 E1 harness runs the Stage C X5 probe (`python3 -I -c ...`, experiments/exp-008/stage-d/d2/lib-d2.sh
+# WXS[probe]) and a `command -v python3` preflight in the counter sandbox (S-B). The pinned counter image has no python3
+# (experiments/exp-006/exec-image/Containerfile installs tmux, openssh-server, tini and procps only).
+#
+# What stays identical: this file has ONE filesystem-changing instruction (the RUN below) on top of the base, by digest.
+# It has no COPY, ADD, ENTRYPOINT, CMD, EXPOSE or ENV, so counter.sh, the entrypoint, tini, the herdr user (uid/gid 1000)
+# and every base layer are inherited unchanged. The RUN fails the build if any package that is already in the base would
+# be upgraded, downgraded or removed. validate.sh checks all of this against the built image.
+#
+# Base: ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d0...7a16, the published, public EXP-006 stage-2 counter image (tag
+# exp006-s1, build source 35369c2, CI run 45033107115; experiments/exp-006/k8s/RUNBOOK.md). It is the image pinned by
+# experiments/exp-008/stage-d/k8s/sandbox-counter.env (D1) and is the same base that exec-image-agent uses.
+#
+# Debian packages are pinned to exact amd64 binary versions read from the live indexes on 2026-12-05 16:45 UTC. Each
+# Packages.xz sha256 matched the SHA256 list of its suite's InRelease file (the InRelease OpenPGP signature itself was not
+# verified). Index Release dates: trixie 13.8 of 2026-11-21 09:15:44 UTC, trixie-updates of 2026-12-05 14:14:26 UTC,
+# trixie-security of 2026-12-05 15:23:53 UTC.
+#   python3-minimal        3.13.5-1           suite trixie (source python3-defaults; trixie-updates and trixie-security
+#                                             carry no python3-minimal). Same version as exec-image-agent's 2026-11-22 pin.
+#   python3.13-minimal     3.13.5-2+deb13u5   suite trixie (the interpreter, /usr/bin/python3.13; not in trixie-security)
+#   libpython3.13-minimal  3.13.5-2+deb13u5   suite trixie (python3.13-minimal Depends on exactly this version)
+# The interpreter packages are pinned as well as python3-minimal, so a python3.13 point release cannot change the binary
+# that the X5 probe runs. Not pinned here, resolved by apt from the same suites if the base lacks them: libexpat1
+# (2.9.0-1~deb13u1 in trixie and trixie-security) and any other dependency the base does not already satisfy. Every added
+# package and version is written to /usr/share/exp009-counter-manifest.txt.
+# Sources:
+#   https://deb.debian.org/debian/dists/trixie/main/binary-amd64/Packages.xz
+#   https://deb.debian.org/debian/dists/trixie-updates/main/binary-amd64/Packages.xz
+#   https://security.debian.org/debian-security/dists/trixie-security/main/binary-amd64/Packages.xz
+# `apt-get update` reads the LIVE archive (as for the base image), so a pin goes stale when a point release or a security
+# update replaces it. A stale pin fails the build: re-verify the pin and re-review; do not float to latest. The RUN prints
+# `apt-cache policy` first, so a mismatch is diagnosable from the build log. The published digest, not this file, is what
+# consumers pin.
+ARG BASE_IMAGE=ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16
+
+FROM ${BASE_IMAGE}
+ARG BASE_IMAGE
+ARG PYTHON3_MINIMAL_VERSION=3.13.5-1
+ARG PYTHON3_13_VERSION=3.13.5-2+deb13u5
+
+# Root only for the package install; the runtime user is restored below.
+USER 0
+
+# 1. record the base's package set; 2. apt-get update and print the candidate versions; 3. install the exact pins;
+# 4. clear the apt lists; 5. fail if any base package changed or disappeared; 6. write the manifest of ADDED packages.
+RUN set -eu \
+ && dpkg-query -W -f='${Package}=${Version}\n' | LC_ALL=C sort >/tmp/exp009-pkgs-before \
+ && apt-get update \
+ && apt-cache policy python3-minimal python3.13-minimal libpython3.13-minimal libexpat1 \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      "python3-minimal=${PYTHON3_MINIMAL_VERSION}" \
+      "python3.13-minimal=${PYTHON3_13_VERSION}" \
+      "libpython3.13-minimal=${PYTHON3_13_VERSION}" \
+ && rm -rf /var/lib/apt/lists/* \
+ && dpkg-query -W -f='${Package}=${Version}\n' | LC_ALL=C sort >/tmp/exp009-pkgs-after \
+ && changed=$(LC_ALL=C comm -23 /tmp/exp009-pkgs-before /tmp/exp009-pkgs-after) \
+ && { [ -z "$changed" ] || { echo "base packages changed or removed: $changed" >&2; exit 1; }; } \
+ && { echo "# EXP-009 counter image: packages added on top of ${BASE_IMAGE}"; \
+      echo "# pins: python3-minimal=${PYTHON3_MINIMAL_VERSION} python3.13-minimal=${PYTHON3_13_VERSION} libpython3.13-minimal=${PYTHON3_13_VERSION}"; \
+      LC_ALL=C comm -13 /tmp/exp009-pkgs-before /tmp/exp009-pkgs-after | sed 's/^/deb /'; \
+    } >/usr/share/exp009-counter-manifest.txt \
+ && rm -f /tmp/exp009-pkgs-before /tmp/exp009-pkgs-after \
+ && grep -q -x "deb python3-minimal=${PYTHON3_MINIMAL_VERSION}" /usr/share/exp009-counter-manifest.txt \
+ && python3 --version \
+ && cat /usr/share/exp009-counter-manifest.txt
+
+LABEL org.opencontainers.image.source="https://github.com/jlaska/herdrnetes" \
+      org.opencontainers.image.description="EXP-009 counter image: EXP-006 stage-2 counter image + python3-minimal (experiment, not production)" \
+      io.herdrnetes.exp009.counter-image.base="${BASE_IMAGE}"
+
+USER 1000:1000

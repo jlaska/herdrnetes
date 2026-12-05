@@ -1,0 +1,127 @@
+# Proposed for owner review; not yet authorized to run. Agent-generated. INACTIVE COPY: the owner installs it as
+# .github/workflows/exp009-counter-image.yml in an owner-operated commit and the owner dispatches it. The agent token has no
+# `workflow` scope, so an agent cannot install, change or dispatch it.
+#
+# EXP-009 counter image variant (owner decision OD-9f, issues #79 and #70): build the EXP-006 stage-2 counter image plus
+# python3-minimal, validate it with validate.sh, then push it to GHCR. Inert until this file is on the default branch AND
+# the owner dispatches it (workflow_dispatch only: no push, pull_request, schedule or other trigger).
+#
+# Source pinning: a workflow_dispatch run executes the workflow file from main, but this job builds from the pinned,
+# reviewed SOURCE_SHA, not from main or any branch. That commit contains experiments/exp-009/counter-image/
+# (Containerfile, validate.sh) and the files validate.sh compares against (experiments/exp-006/exec-image/counter.sh and
+# entrypoint.sh, experiments/exp-008/stage-d/d2/lib-d2.sh). Before installing, the owner replaces the placeholder with the
+# reviewed squash commit on main. The job refuses a SOURCE_SHA that is not a 40-hex commit (so the placeholder fails
+# closed) and fails unless the checked-out HEAD equals SOURCE_SHA.
+#
+# Order: anonymous pull of the public base by digest, build, validate.sh (--network=none containers, no registry
+# credentials exist yet), and only then GHCR login and push. A validation failure stops the job and nothing is
+# published. Auth is the repository-scoped GITHUB_TOKEN; no PAT, no other secret. The pushed digest, not the tag, is what
+# consumers pin. Package visibility is NOT changed here; the owner checks it by hand in the GHCR package settings (the
+# exp006 package `herdrnetes-exec` was set PUBLIC by the owner; this tag goes to the same package).
+name: exp009-counter-image
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: exp009-counter-image
+  cancel-in-progress: false
+
+env:
+  SOURCE_SHA: REPLACE-WITH-REVIEWED-SQUASH-COMMIT-ON-MAIN
+  IMAGE: ghcr.io/jlaska/herdrnetes-exec
+  TAG: exp009-counter-py1
+  CONTEXT: experiments/exp-009/counter-image
+  # The current counter pin (experiments/exp-008/stage-d/k8s/sandbox-counter.env). Public; pulled anonymously.
+  BASE_IMAGE: ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # Fail closed before anything else while SOURCE_SHA is still the placeholder (or anything but a full commit id).
+      - name: Refuse a placeholder SOURCE_SHA
+        run: |
+          set -eu
+          printf '%s' "$SOURCE_SHA" | grep -Eq '^[0-9a-f]{40}$' \
+            || { echo "SOURCE_SHA is not a 40-hex commit (placeholder not substituted?)" >&2; exit 1; }
+
+      # actions/checkout v7.0.1 (release 2026-07-20); SHA is the commit the tag points to (same pin as the exp006 workflows).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+
+      - name: Verify the checkout is the pinned source commit
+        run: |
+          set -eu
+          printf '%s' "$SOURCE_SHA" | grep -Eq '^[0-9a-f]{40}$' \
+            || { echo "SOURCE_SHA is not a 40-hex commit (placeholder not substituted?)" >&2; exit 1; }
+          head=$(git rev-parse HEAD)
+          [ "$head" = "$SOURCE_SHA" ] \
+            || { echo "HEAD $head != SOURCE_SHA $SOURCE_SHA" >&2; exit 1; }
+          echo "building from $head"
+
+      - name: Verify the Containerfile base pin equals BASE_IMAGE
+        run: |
+          set -eu
+          grep -q -x -F "ARG BASE_IMAGE=$BASE_IMAGE" "$CONTEXT/Containerfile" \
+            || { echo "Containerfile base pin differs from BASE_IMAGE" >&2; exit 1; }
+
+      # Public package; no registry credentials exist at this point. validate.sh never pulls, so the base must be local.
+      - name: Pull the base image (anonymous, by digest, before any login)
+        run: docker pull "$BASE_IMAGE"
+
+      - name: Build
+        run: docker build --file "$CONTEXT/Containerfile" --tag "$IMAGE:$TAG" "$CONTEXT"
+
+      # All containers run with --network=none and --pull=never. A failure stops the job, so nothing is published.
+      - name: Validate (validate.sh)
+        env:
+          VALIDATE_TABLE_FILE: ${{ runner.temp }}/validate-table.md
+        run: |
+          set -eu
+          bash "$CONTEXT/validate.sh" --self-test
+          bash "$CONTEXT/validate.sh" --engine docker --base "$BASE_IMAGE" "$IMAGE:$TAG"
+
+      - name: Log in to GHCR (GITHUB_TOKEN)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+
+      - name: Push and report digest
+        env:
+          VALIDATE_TABLE_FILE: ${{ runner.temp }}/validate-table.md
+          WORKFLOW_COMMIT: ${{ github.sha }}
+        run: |
+          set -eu
+          docker push "$IMAGE:$TAG" | tee push.log
+          digest=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' push.log | tail -1)
+          [ -n "$digest" ] || { echo "could not read digest from docker push output" >&2; exit 1; }
+          echo "pushed $IMAGE@$digest"
+          {
+            echo "### EXP-009 counter image (python3-minimal)"
+            echo
+            echo "- Source SHA (built from): \`$SOURCE_SHA\`"
+            echo "- Workflow commit (\`GITHUB_SHA\`, the workflow file's own commit, not the build source): \`$WORKFLOW_COMMIT\`"
+            echo "- Base: \`$BASE_IMAGE\`"
+            echo "- Tag: \`$IMAGE:$TAG\`"
+            echo "- Digest: \`$IMAGE@$digest\`"
+            echo
+            echo "Added packages (manifest):"
+            echo '```'
+            docker run --rm --network=none --pull=never --entrypoint /bin/cat "$IMAGE:$TAG" /usr/share/exp009-counter-manifest.txt
+            echo '```'
+            echo
+            echo "validate.sh (run before the push):"
+            echo
+            cat "$VALIDATE_TABLE_FILE"
+            echo
+            echo "**Owner action:** confirm the GHCR package \`herdrnetes-exec\` is PUBLIC (this workflow does not change it), record the digest and source SHA in a reviewed commit, and run validate.sh against the published digest."
+          } >>"$GITHUB_STEP_SUMMARY"

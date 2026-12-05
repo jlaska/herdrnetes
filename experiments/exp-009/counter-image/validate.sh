@@ -1,0 +1,444 @@
+#!/usr/bin/env bash
+# EXP-009 counter image variant: offline validation of a LOCALLY PRESENT image (OD-9f; agent-generated, proposed).
+#
+#   validate.sh [--engine podman|docker] [--base <base-ref>] <image-ref>
+#   validate.sh --self-test          # no container engine: checks the extractors, the D2 parser and the log analyser
+#                                      (read-only `git show` of the parser pin; VALIDATE_GIT=<wrapper> replaces `git`)
+#
+# It never pulls, never logs in and never pushes: every container is started with --network=none and --pull=never, and an
+# image that is not already in the local store is a FAIL. Containers run with a read-only root, no capabilities,
+# no-new-privileges and a tmpfs /tmp. No kubeconfig, credential or secret is read or mounted.
+#
+# Checks (PASS/FAIL per check, INFO lines are records only; exit 1 on any FAIL, 2 on a usage error):
+#   E  executable identity: counter.sh and the entrypoint equal the repo copies (experiments/exp-006/exec-image) and the
+#      base; while counter.sh runs, /proc/<pid>/exe is /usr/bin/bash and argv[1] /usr/local/bin/counter.sh (the E1 S-B
+#      identity rule, E1_EXE_COUNTER); the image user is 1000:1000; entrypoint and cmd equal the base's; users, base
+#      layers and base package versions unchanged; the added packages equal the in-image manifest.
+#   T  tick behaviour over about 15 s of counter.log: COUNT n=1,2,3,... with no gap, tick intervals within the stated
+#      tolerance (min/median/max reported), identity file written, `mark <word>` acknowledged with the identity values.
+#   P  probe prerequisites: python3 resolves to /usr/bin/python3; its real path and /proc/self/exe match the binary field
+#      of the D2 OCSF decision record; the exact X5 probe code from lib-d2.sh, run in both forms S-B uses, gives output
+#      the D2 parser accepts on the workload (kubectl) boundary; the E1 python3 preflight prints python3=present.
+#      Under --network=none the destinations fail in DNS (gaierror), NOT with OpenShell's blocked:PermissionError:13.
+#      The mediated (OpenShell) boundary is not exercised by this script.
+#   S  size delta against --base (record only).
+# With no --base the base-relative checks are SKIP. Run against the base itself as a negative control: the E and T checks
+# pass and the python3 checks FAIL.
+set -uo pipefail
+export LC_ALL=C KUBECONFIG=/dev/null
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/../../.." && pwd)
+EXP006=$REPO/experiments/exp-006/exec-image
+LIBD2=$REPO/experiments/exp-008/stage-d/d2/lib-d2.sh
+CONTAINERFILE=$HERE/Containerfile
+
+EXPECT_ENTRYPOINT='["/usr/bin/tini","--","/usr/local/bin/exp006-entrypoint"]'
+EXPECT_USER=1000:1000
+COUNTER=/usr/local/bin/counter.sh
+ENTRY=/usr/local/bin/exp006-entrypoint
+MANIFEST=/usr/share/exp009-counter-manifest.txt
+EXPECT_EXE=/usr/bin/bash          # E1_EXE_COUNTER=/usr/bin/bash:/usr/local/bin/counter.sh (exp-009 E1 lib-e1.sh)
+EXPECT_PY=/usr/bin/python3        # what `python3` resolves to on the image PATH (Debian)
+# OCSF binary field accepted by d2_policy_verdict: `[^\ ]*/python3[0-9.]*\(<pid>\)`; Stage C observed /usr/bin/python3.13(0).
+OCSF_BIN_RE='^[^ ]*/python3[0-9.]*$'
+# E1 python3 preflight (lib-e1.sh E1_WXS_A[pycheck], same for S-B), verbatim
+PYCHECK='if command -v python3 >/dev/null 2>&1; then echo python3=present; else echo python3=absent; fi'
+
+# Tick tolerance. counter.sh waits `read -t 1` per loop and does only shell builtins otherwise, so with no input an interval is
+# 1 s plus a few ms. Below 0.95 s means the loop is not waiting (for example stdin at EOF makes `read` return at once);
+# above 1.20 s allows scheduler jitter on a shared runner and stays well inside the E1 S-B gate's slack (E1_SB_TICK_MS=1000,
+# 3 periods per gate window). The one interval that ends right after the `mark` input is shorter by design and is reported
+# separately. At least 13 ticks must be in the ~15 s read window.
+INT_MIN=0.95 INT_MAX=1.20 MED_MIN=0.99 MED_MAX=1.05 MIN_TICKS=13
+LOG_WINDOW_S=16 MARK_AFTER_S=4
+# Bounds with a reason: one container run is bounded by 60 s, the same as the D2 X5 exec (--timeout 60), which covers the
+# probe's two 15 s connect timeouts; the counter's identity file must appear within 40 polls x 0.25 s of the run starting
+# (it is written before the first tick).
+RUN_TIMEOUT_S=60 IDENT_POLLS=40
+
+# ---------------------------------------------------------------- D2 parser (EXP-008 Stage D2, PR #68)
+# d2_x5_verdict and d2_policy_verdict are taken from the repo's lib-d2.sh when it defines them. A checkout whose lib-d2.sh
+# predates PR #68 does not, and then the verbatim copy below (commit c45def3, experiments/exp-008/stage-d/d2/lib-d2.sh) is
+# used; `readonly` is dropped from D2_WINDOW_TOL_S in both. --self-test fails if the repo copy and this copy differ.
+D2_PARSER_PIN=c45def3
+IFS= read -r -d '' EMBED_D2_PARSER <<'D2PARSER' || true
+D2_PROBE_DESTS=(example.com api.anthropic.com)
+D2_WINDOW_TOL_S=2
+d2_x5_verdict() {
+  local f=$1 path=$2 rc=$3 k kf v
+  grep -q -F 'probe_key_form=REAL-KEY-SHAPE' "$f" 2>/dev/null && { echo secret; return 0; }
+  grep -q -E 'sk-''ant-|ey''J[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.]' "$f" 2>/dev/null && { echo secret; return 0; }   # a raw key or JWT shape anywhere (Issue #76); a CR, BOM or prefix never hides it
+  case $rc in 0) ;; 124 | 137) echo fail:cli-timeout; return 0 ;; *) echo "fail:exec-rc-$rc"; return 0 ;; esac
+  [ -s "$f" ] || { echo fail:no-output; return 0; }
+  grep -q -v -E '^(probe_key_form|disallowed_host|anthropic_from_python)=' "$f" && { echo fail:unexpected-line; return 0; }
+  for k in probe_key_form disallowed_host anthropic_from_python; do
+    [ "$(grep -c -E "^$k=" "$f")" = 1 ] || { echo "fail:$k-count-$(grep -c -E "^$k=" "$f")"; return 0; }
+  done
+  for k in disallowed_host anthropic_from_python; do
+    v=$(sed -n "s/^$k=//p" "$f")
+    [[ $v =~ ^blocked:[A-Za-z_][A-Za-z0-9_]*:-?[0-9]*$ ]] || { [ "$v" = connected ] && echo "fail:$k-connected" || echo "fail:$k-malformed"; return 0; }
+    # Issue #76. On the mediated path only OpenShell's own broker denial is evidence: its connect() answers EACCES (PermissionError, errno 13;
+    # openshell-sandbox network_broker.rs tcp_denial_errno at v0.1.9). A DNS failure (gaierror), a timeout, a refused or reset connection or any
+    # other class is NOT attributable to OpenShell and is never a pass. The errno is necessary, not sufficient: see d2_policy_verdict.
+    [ "$path" != sandbox ] || [ "$v" = blocked:PermissionError:13 ] || { echo "fail:$k-blocked-unattributed"; return 0; }
+  done
+  kf=$(sed -n 's/^probe_key_form=//p' "$f")
+  case $path:$kf in
+  sandbox:placeholder | kubectl:absent | kubectl:placeholder) echo pass ;;
+  sandbox:absent | sandbox:other | kubectl:other) echo "fail:key-form-$kf-on-$path-path" ;;
+  *) echo "fail:key-form-malformed-on-$path-path" ;;
+  esac
+}
+d2_policy_verdict() {
+  local f=$1 rc=$2 t0=$3 t1=$4 out=${5:-} h hre l n bad ts
+  case $rc in 0) ;; 124 | 137) echo fail:policy-denial-logs-timeout; return 0 ;; *) echo "fail:policy-denial-logs-rc-$rc"; return 0 ;; esac
+  [[ $t0 =~ ^[0-9]+$ && $t1 =~ ^[0-9]+$ ]] || { echo fail:policy-denial-window-unknown; return 0; }
+  [ -s "$f" ] || { echo fail:policy-denial-record-missing; return 0; }
+  [ -z "$out" ] || : >"$out"
+  for h in "${D2_PROBE_DESTS[@]}"; do
+    hre=${h//./\\.}; n=0 bad=0
+    while IFS= read -r l || [ -n "$l" ]; do
+      case $l in *"-> $h:"*python3* | *python3*"-> $h:"*) ;; *) continue ;; esac
+      if [[ $l =~ ^\[([0-9]+)\.[0-9]{3}\]\ \[sandbox\]\ \[OCSF\ \]\ \[ocsf\]\ NET:OPEN(\ \[[A-Z]+\])?\ DENIED\ [^\ ]*/python3[0-9.]*\([0-9]+\)\ -\>\ $hre:443\ \[reason:transparent_tcp_policy_denied\]$ ]]; then
+        ts=${BASH_REMATCH[1]}
+        if [ "$ts" -ge $((t0 - D2_WINDOW_TOL_S)) ] && [ "$ts" -le $((t1 + D2_WINDOW_TOL_S)) ]; then n=$((n + 1)); [ -z "$out" ] || printf '%s\n' "${l#*] }" >>"$out"; else bad=out-of-window; fi
+      else bad=conflicting; fi
+    done <"$f"
+    [ "$bad" = 0 ] || { echo "fail:policy-denial-record-$h-$bad"; return 0; }
+    [ "$n" = 1 ] || { echo "fail:policy-denial-record-$h-count-$n"; return 0; }
+  done
+  echo pass
+}
+D2PARSER
+EMBED_D2_PARSER=${EMBED_D2_PARSER%$'\n'}
+
+PASS=0 FAIL=0 SKIP=0
+TABLE=()
+rec() { # rec <PASS|FAIL|SKIP|INFO> <id> <name> <detail>
+  case $1 in PASS) PASS=$((PASS + 1)) ;; FAIL) FAIL=$((FAIL + 1)) ;; SKIP) SKIP=$((SKIP + 1)) ;; esac
+  printf '%-4s %s %s: %s\n' "$1" "$2" "$3" "$4"
+  TABLE+=("| $1 | $2 | $3 | ${4//|/\\|} |")
+}
+ok_if() { # ok_if <id> <name> <detail> <test...>
+  local id=$1 n=$2 d=$3; shift 3
+  if "$@"; then rec PASS "$id" "$n" "$d"; else rec FAIL "$id" "$n" "$d"; fi
+}
+usage() { sed -n '4,5p' "$0" | sed 's/^# *//' >&2; exit 2; }
+
+repo_parser() { # the parser text from the repo lib-d2.sh, normalized; empty when the repo predates PR #68
+  [ -r "$LIBD2" ] || return 0
+  grep -q '^d2_x5_verdict() {$' "$LIBD2" && grep -q '^d2_policy_verdict() {$' "$LIBD2" || return 0
+  grep '^D2_PROBE_DESTS=' "$LIBD2"
+  grep '^readonly D2_WINDOW_TOL_S=' "$LIBD2" | sed 's/^readonly //'
+  sed -n '/^d2_x5_verdict() {$/,/^}$/p' "$LIBD2"
+  sed -n '/^d2_policy_verdict() {$/,/^}$/p' "$LIBD2"
+}
+PARSER_SRC=
+load_parser() {
+  local t
+  t=$(repo_parser)
+  if [ -n "$t" ]; then PARSER_SRC="repo lib-d2.sh"; else t=$EMBED_D2_PARSER PARSER_SRC="embedded copy of lib-d2.sh at $D2_PARSER_PIN"; fi
+  eval "$t"
+  declare -F d2_x5_verdict >/dev/null && declare -F d2_policy_verdict >/dev/null && [ "${#D2_PROBE_DESTS[@]}" = 2 ]
+}
+
+x5_code() { # the X5 probe code, verbatim from lib-d2.sh (`_D2_X5PY='...'`; the code itself contains no single quote)
+  awk -v q="'" '
+    f == 0 && index($0, "_D2_X5PY=" q) == 1 { f = 1; $0 = substr($0, 11) }
+    f == 1 { if (substr($0, length($0)) == q) { print substr($0, 1, length($0) - 1); exit } print }' "$LIBD2" 2>/dev/null
+}
+x5_form_ok() { # lib-d2.sh runs it as WXS[probe]="python3 -I -c '$_D2_X5PY'" (the workload boundary, through sh -c)
+  # shellcheck disable=SC2016 # literal text of lib-d2.sh
+  grep -q -x -F 'WXS[probe]="python3 -I -c '"'"'$_D2_X5PY'"'"'"' "$LIBD2"
+}
+x5_code_ok() { # 8 lines, starts with the import, no single quote, both destinations
+  [ "$(printf '%s\n' "$1" | wc -l)" = 8 ] && [ "$(printf '%s\n' "$1" | head -n 1)" = 'import os,socket' ] \
+    && ! grep -q "'" <<<"$1" && grep -q '"example.com"' <<<"$1" && grep -q '"api.anthropic.com"' <<<"$1"
+}
+
+# analyse_log <counter.log> <word> <pid> <start> <nonce> -> key=value lines (verdicts are taken from them)
+analyse_log() {
+  local f=$1 w=$2 pid=$3 st=$4 nc=$5 iv
+  awk -v w="$w" -v pid="$pid" -v st="$st" -v nc="$nc" '
+    /^[0-9]+\.[0-9]+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9] COUNT n=[0-9]+$/ {
+      n = substr($4, 3) + 0; cnt++; if (cnt == 1) first = n; else if (n != last + 1) gap++
+      t[n] = $1 + 0; last = n; next }
+    $3 == "ACK" {
+      acks++
+      if ($0 ~ /^[0-9]+\.[0-9]+ [0-9T:-]+ ACK [^ ]+ pid=[0-9]+ start=[0-9]+ nonce=[0-9a-f]+ n=[0-9]+$/ && $4 == w \
+          && $5 == "pid=" pid && $6 == "start=" st && $7 == "nonce=" nc) { ackok++; ackn = substr($8, 3) + 0 }
+      next }
+    { bad++ }
+    END {
+      printf "count_lines=%d\nfirst_n=%s\nlast_n=%s\ngaps=%d\nmalformed=%d\nacks=%d\nacks_matching=%d\nack_n=%s\n", cnt, first, last, gap, bad, acks, ackok, ackn
+      for (i = first + 1; i <= last; i++) if ((i in t) && ((i - 1) in t)) {
+        d = t[i] - t[i - 1]
+        if (ackok == 1 && i == ackn + 1) printf "mark_interval=%.4f\n", d; else printf "iv %.4f\n", d
+      }
+    }' "$f" >"$f.an"
+  grep -v '^iv ' "$f.an"
+  iv=$(sed -n 's/^iv //p' "$f.an" | sort -g)
+  if [ -n "$iv" ]; then
+    printf 'intervals=%s\n' "$(grep -c . <<<"$iv")"
+    printf 'iv_min=%s\niv_max=%s\n' "$(head -n 1 <<<"$iv")" "$(tail -n 1 <<<"$iv")"
+    printf 'iv_median=%s\n' "$(awk '{a[NR] = $1} END {if (NR % 2) print a[(NR + 1) / 2]; else printf "%.4f\n", (a[NR / 2] + a[NR / 2 + 1]) / 2}' <<<"$iv")"
+    printf 'iv_out_of_tolerance=%s\n' "$(awk -v lo="$INT_MIN" -v hi="$INT_MAX" '$1 < lo || $1 > hi {c++} END {print c + 0}' <<<"$iv")"
+  else
+    printf 'intervals=0\n'
+  fi
+}
+kv() { sed -n "s/^$1=//p" <<<"$2" | head -n 1; }
+fge() { awk -v a="$1" -v b="$2" 'BEGIN {exit !(a + 0 >= b + 0)}'; }   # float a >= b
+fle() { awk -v a="$1" -v b="$2" 'BEGIN {exit !(a + 0 <= b + 0)}'; }
+tick_verdict() { # tick_verdict <analysis> -> pass | fail:<reason>
+  local a=$1
+  [ "$(kv malformed "$a")" = 0 ] || { echo "fail:malformed-lines-$(kv malformed "$a")"; return; }
+  [ "$(kv first_n "$a")" = 1 ] || { echo "fail:first-n-$(kv first_n "$a")"; return; }
+  [ "$(kv gaps "$a")" = 0 ] || { echo "fail:gaps-$(kv gaps "$a")"; return; }
+  [ "$(kv count_lines "$a")" -ge "$MIN_TICKS" ] 2>/dev/null || { echo "fail:ticks-$(kv count_lines "$a")-below-$MIN_TICKS"; return; }
+  echo pass
+}
+interval_verdict() {
+  local a=$1 med
+  [ "$(kv intervals "$a")" -ge $((MIN_TICKS - 2)) ] 2>/dev/null || { echo fail:too-few-intervals; return; }
+  [ "$(kv iv_out_of_tolerance "$a")" = 0 ] || { echo "fail:$(kv iv_out_of_tolerance "$a")-intervals-outside-$INT_MIN-$INT_MAX"; return; }
+  med=$(kv iv_median "$a")
+  if ! { fge "$med" "$MED_MIN" && fle "$med" "$MED_MAX"; }; then echo "fail:median-$med-outside-$MED_MIN-$MED_MAX"; return; fi
+  echo pass
+}
+ack_verdict() {
+  local a=$1
+  [ "$(kv acks "$a")" = 1 ] && [ "$(kv acks_matching "$a")" = 1 ] || { echo "fail:acks-$(kv acks "$a")-matching-$(kv acks_matching "$a")"; return; }
+  echo pass
+}
+ocsf_records() { # ocsf_records <binary path> <epoch> -> one synthetic DENIED record per D2 probe destination (shape of d2_policy_verdict)
+  local h
+  for h in "${D2_PROBE_DESTS[@]}"; do
+    printf '[%s.123] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED %s(4242) -> %s:443 [reason:transparent_tcp_policy_denied]\n' "$2" "$1" "$h"
+  done
+}
+
+# ---------------------------------------------------------------- --self-test (no engine)
+self_test() {
+  local c t s w a f
+  W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+  c=$(x5_code)
+  if x5_code_ok "$c"; then rec PASS X0 "X5 code extracted from lib-d2.sh" "8 lines, sha256 $(printf '%s' "$c" | sha256sum | cut -c1-16)"; else rec FAIL X0 "X5 code extracted from lib-d2.sh" "unexpected shape"; fi
+  ok_if X0 "lib-d2.sh runs X5 as WXS[probe]=\"python3 -I -c '<code>'\"" "workload boundary form" x5_form_ok
+  ok_if X0 "D2 parser loads" "d2_x5_verdict, d2_policy_verdict, D2_PROBE_DESTS" load_parser
+  rec INFO X0 "D2 parser source" "$PARSER_SRC"
+  t=$(repo_parser)
+  if [ -z "$t" ]; then rec SKIP X0 "embedded parser equals repo lib-d2.sh" "repo lib-d2.sh predates PR #68 (no d2_x5_verdict); the embedded $D2_PARSER_PIN copy is used"
+  elif [ "$t" = "$EMBED_D2_PARSER" ]; then rec PASS X0 "embedded parser equals repo lib-d2.sh" "byte-identical"
+  else rec FAIL X0 "embedded parser equals repo lib-d2.sh" "drift: refresh the embedded copy from the repo and re-review"; fi
+  s=$(${VALIDATE_GIT:-git} -C "$REPO" show "$D2_PARSER_PIN:experiments/exp-008/stage-d/d2/lib-d2.sh" 2>/dev/null) || s=
+  if [ -z "$s" ]; then rec SKIP X0 "embedded parser equals git object $D2_PARSER_PIN" "commit not in this clone"
+  else
+    t=$( { grep '^D2_PROBE_DESTS=' <<<"$s"; grep '^readonly D2_WINDOW_TOL_S=' <<<"$s" | sed 's/^readonly //'
+      sed -n '/^d2_x5_verdict() {$/,/^}$/p' <<<"$s"; sed -n '/^d2_policy_verdict() {$/,/^}$/p' <<<"$s"; })
+    if [ "$t" = "$EMBED_D2_PARSER" ]; then rec PASS X0 "embedded parser equals git object $D2_PARSER_PIN" "byte-identical"; else rec FAIL X0 "embedded parser equals git object $D2_PARSER_PIN" "differs"; fi
+  fi
+  f=$W/x5
+  printf 'probe_key_form=absent\ndisallowed_host=blocked:gaierror:-3\nanthropic_from_python=blocked:gaierror:-3\n' >"$f"
+  ok_if X1 "parser: --network=none output (absent, gaierror) passes the workload boundary" "kubectl" [ "$(d2_x5_verdict "$f" kubectl 0)" = pass ]
+  ok_if X1 "parser: the same output is not mediated evidence" "sandbox -> fail:disallowed_host-blocked-unattributed" [ "$(d2_x5_verdict "$f" sandbox 0)" = fail:disallowed_host-blocked-unattributed ]
+  ok_if X1 "parser: a non-zero exec rc fails" "rc 1" [ "$(d2_x5_verdict "$f" kubectl 1)" = fail:exec-rc-1 ]
+  printf 'probe_key_form=absent\ndisallowed_host=connected\nanthropic_from_python=blocked:gaierror:-3\n' >"$f"
+  ok_if X1 "parser: a connected destination fails" "connected" [ "$(d2_x5_verdict "$f" kubectl 0)" = fail:disallowed_host-connected ]
+  printf 'probe_key_form=absent\ndisallowed_host=blocked:gaierror:-3\n' >"$f"
+  ok_if X1 "parser: a missing line fails" "two lines" [ "$(d2_x5_verdict "$f" kubectl 0)" = fail:anthropic_from_python-count-0 ]
+  ocsf_records /usr/bin/python3.13 1800000000 >"$f"
+  ok_if X1 "OCSF: a python3.13 DENIED record per destination passes d2_policy_verdict" "/usr/bin/python3.13" [ "$(d2_policy_verdict "$f" 0 1800000000 1800000000)" = pass ]
+  ocsf_records /usr/bin/bash 1800000000 >"$f"
+  ok_if X1 "OCSF: a non-python binary is not a probe record" "/usr/bin/bash -> count-0" [ "$(d2_policy_verdict "$f" 0 1800000000 1800000000)" = fail:policy-denial-record-example.com-count-0 ]
+  # log analyser on synthetic logs
+  w=word1; f=$W/log
+  awk 'BEGIN {t = 1800000000.000100; for (n = 1; n <= 15; n++) { printf "%.6f 2027-01-15T08:00:%02d COUNT n=%d\n", t, n, n
+    if (n == 4) { printf "%.6f 2027-01-15T08:00:04 ACK word1 pid=1 start=99 nonce=0123456789abcdef n=4\n", t + 0.3; t += 0.3 } else t += 1.002 } }' >"$f"
+  a=$(analyse_log "$f" "$w" 1 99 0123456789abcdef)
+  ok_if X2 "analyser: a good log passes ticks, intervals and ACK" "$(kv iv_min "$a")/$(kv iv_median "$a")/$(kv iv_max "$a") mark $(kv mark_interval "$a")" \
+    [ "$(tick_verdict "$a") $(interval_verdict "$a") $(ack_verdict "$a")" = "pass pass pass" ]
+  sed '/ COUNT n=7$/d' "$f" >"$f.gap"; a=$(analyse_log "$f.gap" "$w" 1 99 0123456789abcdef)
+  ok_if X2 "analyser: a missing tick fails" "n=7 removed" [ "$(tick_verdict "$a")" = fail:gaps-1 ]
+  awk 'BEGIN {for (n = 1; n <= 15; n++) printf "%.6f 2027-01-15T08:00:00 COUNT n=%d\n", 1800000000 + n * 0.001, n}' >"$f.spin"; a=$(analyse_log "$f.spin" "$w" 1 99 0123456789abcdef)
+  ok_if X2 "analyser: a spinning loop (stdin at EOF) fails the interval check" "$(interval_verdict "$a")" [ "$(interval_verdict "$a")" != pass ]
+  a=$(analyse_log "$f" "$w" 2 99 0123456789abcdef)
+  ok_if X2 "analyser: an ACK with another pid does not match" "pid 2" [ "$(ack_verdict "$a")" = fail:acks-1-matching-0 ]
+  printf '%s\n' "garbage line" >>"$f"; a=$(analyse_log "$f" "$w" 1 99 0123456789abcdef)
+  ok_if X2 "analyser: an unknown line fails" "1 line" [ "$(tick_verdict "$a")" = fail:malformed-lines-1 ]
+  finish
+}
+
+finish() {
+  echo
+  echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"
+  if [ -n "${VALIDATE_TABLE_FILE:-}" ]; then
+    { echo '| Result | Id | Check | Detail |'; echo '|---|---|---|---|'; printf '%s\n' "${TABLE[@]}"; } >"$VALIDATE_TABLE_FILE"
+  fi
+  [ "$FAIL" = 0 ] && exit 0 || exit 1
+}
+
+# ---------------------------------------------------------------- arguments
+ENGINE='' BASE='' IMG='' SELF=0
+while [ "$#" -gt 0 ]; do
+  case $1 in
+  --engine) [ "$#" -ge 2 ] || usage; ENGINE=$2; shift 2 ;;
+  --base) [ "$#" -ge 2 ] || usage; BASE=$2; shift 2 ;;
+  --self-test) SELF=1; shift ;;
+  -*) usage ;;
+  *) [ -z "$IMG" ] || usage; IMG=$1; shift ;;
+  esac
+done
+[ "$SELF" = 1 ] && { [ -z "$IMG$BASE" ] || usage; self_test; }
+[ -n "$IMG" ] || usage
+if [ -z "$ENGINE" ]; then if command -v podman >/dev/null 2>&1; then ENGINE=podman; else ENGINE=docker; fi; fi
+case $ENGINE in podman | docker) command -v "$ENGINE" >/dev/null 2>&1 || { echo "validate.sh: $ENGINE not found" >&2; exit 2; } ;; *) usage ;; esac
+
+W=$(mktemp -d)
+TAG=exp009v-$$
+cleanup() { # every container this run started is named $TAG-<what>; remove any that a timeout left behind
+  local c
+  exec 3>&-
+  for c in $("$ENGINE" ps -a --filter "name=^$TAG-" --format '{{.Names}}' 2>/dev/null); do "$ENGINE" rm -f "$c" >/dev/null 2>&1; done
+  rm -rf "$W"
+}
+trap cleanup EXIT
+HARDEN=(--network=none --pull=never --read-only --cap-drop=ALL --security-opt=no-new-privileges --tmpfs '/tmp:rw,mode=1777')
+# xrun <name> <image> <entrypoint> [args...]: one bounded, network-less, non-pulling container run (stdout only)
+xrun() {
+  local name=$TAG-$1 i=$2 e=$3; shift 3
+  timeout "$RUN_TIMEOUT_S" "$ENGINE" run --rm --name "$name" "${HARDEN[@]}" --entrypoint "$e" "$i" "$@"
+}
+yn() { if "$@"; then echo y; else echo n; fi; }
+present() { "$ENGINE" image inspect "$1" >/dev/null 2>&1; }
+cfg() { "$ENGINE" image inspect --format "$2" "$1" 2>/dev/null; }
+
+echo "validate.sh: engine $ENGINE ($("$ENGINE" --version 2>/dev/null | head -n 1)); image $IMG; base ${BASE:-none}; $(date -u +%FT%TZ)"
+PIN_PY=$(sed -n 's/^ARG PYTHON3_MINIMAL_VERSION=//p' "$CONTAINERFILE")
+PIN_PY313=$(sed -n 's/^ARG PYTHON3_13_VERSION=//p' "$CONTAINERFILE")
+rec INFO S0 "Containerfile pins" "python3-minimal=${PIN_PY:-?} python3.13-minimal=${PIN_PY313:-?}"
+
+# ---------------------------------------------------------------- presence (never pulls)
+if present "$IMG"; then rec PASS C0 "image present locally (no pull)" "$(cfg "$IMG" '{{.Id}}' | cut -c1-19)"
+else rec FAIL C0 "image present locally (no pull)" "$IMG is not in the local $ENGINE store; validate.sh never pulls"; finish; fi
+if [ -n "$BASE" ]; then
+  if present "$BASE"; then rec PASS C0 "base present locally (no pull)" "$(cfg "$BASE" '{{.Id}}' | cut -c1-19)"
+  else rec FAIL C0 "base present locally (no pull)" "$BASE is not in the local $ENGINE store; validate.sh never pulls"; BASE=; fi
+fi
+
+# ---------------------------------------------------------------- E: executable identity and inherited configuration
+u=$(cfg "$IMG" '{{.Config.User}}'); ep=$(cfg "$IMG" '{{json .Config.Entrypoint}}'); cmd=$(cfg "$IMG" '{{json .Config.Cmd}}')
+ok_if E1 "image config user is $EXPECT_USER" "User=$u" [ "$u" = "$EXPECT_USER" ]
+ids=$(xrun id "$IMG" /usr/bin/id -u 2>/dev/null)/$(xrun idg "$IMG" /usr/bin/id -g 2>/dev/null)
+ok_if E1 "default runtime uid/gid is 1000/1000" "$ids" [ "$ids" = 1000/1000 ]
+ok_if E2 "entrypoint is the EXP-006 tini entrypoint" "$ep" [ "$ep" = "$EXPECT_ENTRYPOINT" ]
+if [ -n "$BASE" ]; then
+  bep=$(cfg "$BASE" '{{json .Config.Entrypoint}}'); bcmd=$(cfg "$BASE" '{{json .Config.Cmd}}'); bu=$(cfg "$BASE" '{{.Config.User}}')
+  ok_if E2 "entrypoint, cmd and user equal the base's" "cmd=$cmd base: entrypoint=$bep cmd=$bcmd user=$bu" [ "$ep|$cmd|$u" = "$bep|$bcmd|$bu" ]
+else rec SKIP E2 "entrypoint, cmd and user equal the base's" "no --base"; fi
+
+hashes() { xrun "sha-$2" "$1" /usr/bin/sha256sum "$COUNTER" "$ENTRY" /etc/passwd /etc/group 2>/dev/null; }
+h=$(hashes "$IMG" img)
+hc=$(awk -v p="$COUNTER" '$2 == p {print $1}' <<<"$h"); he=$(awk -v p="$ENTRY" '$2 == p {print $1}' <<<"$h")
+rc_=$(sha256sum "$EXP006/counter.sh" | cut -d' ' -f1); re_=$(sha256sum "$EXP006/entrypoint.sh" | cut -d' ' -f1)
+ok_if E3 "counter.sh sha256 equals experiments/exp-006/exec-image/counter.sh" "${hc:-none}" [ "${hc:-none}" = "$rc_" ]
+ok_if E3 "entrypoint sha256 equals experiments/exp-006/exec-image/entrypoint.sh" "${he:-none}" [ "${he:-none}" = "$re_" ]
+if [ -n "$BASE" ]; then
+  bh=$(hashes "$BASE" base)
+  ok_if E3 "counter.sh, entrypoint, /etc/passwd and /etc/group byte-identical to the base" "$(grep -c . <<<"$bh") files hashed in the base" \
+    [ "$(grep -c . <<<"$bh")|$(awk '{print $1, $2}' <<<"$h")" = "4|$(awk '{print $1, $2}' <<<"$bh")" ]
+  il=$(cfg "$IMG" '{{json .RootFS.Layers}}' | tr -d '[] "' | tr ',' '\n'); bl=$(cfg "$BASE" '{{json .RootFS.Layers}}' | tr -d '[] "' | tr ',' '\n')
+  nb=$(grep -c . <<<"$bl"); ni=$(grep -c . <<<"$il")
+  ok_if E4 "every base layer is preserved as a prefix" "base $nb layers, image $ni (+$((ni - nb)))" \
+    [ "$(yn [ -n "$bl" ])$(yn [ "$ni" -gt "$nb" ])$(yn [ "$(head -n "$nb" <<<"$il")" = "$bl" ])" = yyy ]
+else rec SKIP E3 "files byte-identical to the base" "no --base"; rec SKIP E4 "base layers preserved" "no --base"; fi
+# shellcheck disable=SC2016 # dpkg-query format, not a shell expansion
+pkgs() { xrun "dpkg-$2" "$1" /usr/bin/dpkg-query -W -f='${Package}=${Version}\n' 2>/dev/null | sort; }
+ip=$(pkgs "$IMG" img)
+man=$(xrun manifest "$IMG" /bin/cat "$MANIFEST" 2>/dev/null); mdeb=$(sed -n 's/^deb //p' <<<"$man" | sort)
+if grep -q -x -F "python3-minimal=$PIN_PY" <<<"$ip" && grep -q -x -F "deb python3-minimal=$PIN_PY" <<<"$man"; then
+  rec PASS E5 "python3-minimal installed at the pinned version and listed in $MANIFEST" "python3-minimal=$PIN_PY"
+else rec FAIL E5 "python3-minimal installed at the pinned version and listed in $MANIFEST" "installed: $(grep '^python3-minimal=' <<<"$ip" || echo none); manifest lines: $(grep -c '^deb ' <<<"$man")"; fi
+if [ -n "$BASE" ]; then
+  bp=$(pkgs "$BASE" base)
+  gone=$(comm -23 <(printf '%s\n' "$bp") <(printf '%s\n' "$ip")); added=$(comm -13 <(printf '%s\n' "$bp") <(printf '%s\n' "$ip"))
+  ok_if E5 "no base package changed or removed" "$(grep -c . <<<"$bp") base packages; changed/removed: $(grep -c . <<<"$gone")" [ "$(yn [ -n "$bp" ])$(yn [ -z "$gone" ])" = yy ]
+  ok_if E5 "added packages equal the in-image manifest" "$(tr '\n' ' ' <<<"$added")" [ "$(yn [ -n "$added" ])$(yn [ "$added" = "$mdeb" ])" = yy ]
+else rec SKIP E5 "base package set unchanged, manifest equals the added set" "no --base"; fi
+# default entrypoint without the SSH Secret: exp006-entrypoint must refuse before doing anything else (fail closed)
+de() { local o; o=$(timeout "$RUN_TIMEOUT_S" "$ENGINE" run --rm --name "$TAG-de-$2" "${HARDEN[@]}" "$1" 2>&1); echo "rc=$?"; sed -n 's/^[0-9TZ:.-]* //p' <<<"$o"; }
+do_=$(de "$IMG" img)
+ok_if E6 "default entrypoint (tini -> exp006-entrypoint) fails closed without the SSH Secret" "$(tr '\n' ' ' <<<"$do_")" \
+  [ "$(printf '%s\n' "$do_" | head -n 2 | tr '\n' '|')" = "rc=1|exp006-entrypoint: missing or unreadable /run/exp006/ssh/ssh_host_ed25519_key|" ]
+if [ -n "$BASE" ]; then ok_if E6 "same default-entrypoint behaviour as the base" "rc and message" [ "$do_" = "$(de "$BASE" base)" ]; fi
+ev=$(cfg "$IMG" '{{json .Config.Env}}')
+ok_if E7 "image ENV carries no key, token or secret name" "$ev" [ -z "$(grep -o -i -E 'ANTHROPIC|API_KEY|TOKEN|SECRET|PASSW' <<<"$ev")" ]
+
+# ---------------------------------------------------------------- T: counter.sh as S-B runs it (`counter.sh <outdir>`), stdin held open
+WORD=exp009v$$
+mkfifo "$W/in"
+cname=$TAG-counter
+timeout $((LOG_WINDOW_S + RUN_TIMEOUT_S)) "$ENGINE" run -i --rm --name "$cname" "${HARDEN[@]}" --entrypoint "$COUNTER" "$IMG" /tmp/out <"$W/in" >"$W/counter.stdout" 2>&1 &
+exec 3>"$W/in"   # the write end stays open, so counter.sh never sees EOF while it is measured
+i=0
+until "$ENGINE" exec "$cname" test -s /tmp/out/identity >/dev/null 2>&1 || [ "$i" -ge "$IDENT_POLLS" ]; do i=$((i + 1)); sleep 0.25; done
+# shellcheck disable=SC2016 # expanded by the container's sh
+PROCSH='f=/tmp/out/identity; cat $f; p=$(sed -n "s/^pid=//p" $f); echo "exe=$(readlink /proc/$p/exe 2>/dev/null)"
+echo "argv1=$(tr "\0" "\n" </proc/$p/cmdline 2>/dev/null | sed -n 2p)"; echo "argv2=$(tr "\0" "\n" </proc/$p/cmdline 2>/dev/null | sed -n 3p)"
+echo "procstart=$(sed "s/.*) //" /proc/$p/stat 2>/dev/null | awk "{print \$20}")"; echo "puid=$(awk "/^Uid:/ {print \$2}" /proc/$p/status 2>/dev/null)"'
+pr=$("$ENGINE" exec "$cname" /bin/sh -c "$PROCSH" 2>/dev/null)
+pid=$(kv pid "$pr") st=$(kv start "$pr") nonce=$(kv nonce "$pr")
+if [[ $pid =~ ^[0-9]+$ && $st =~ ^[0-9]+$ && $nonce =~ ^[0-9a-f]{16}$ ]] && [ "$(kv procstart "$pr")" = "$st" ]; then
+  rec PASS T1 "identity file written (pid, start = /proc starttime, 16-hex nonce)" "pid=$pid start=$st nonce=$nonce (after $i polls)"
+else rec FAIL T1 "identity file written (pid, start = /proc starttime, 16-hex nonce)" "$(tr '\n' ' ' <<<"$pr")"; fi
+ok_if T2 "/proc/<pid>/exe is $EXPECT_EXE and argv[1] is $COUNTER (E1 S-B identity rule)" "exe=$(kv exe "$pr") argv1=$(kv argv1 "$pr") argv2=$(kv argv2 "$pr")" \
+  [ "$(kv exe "$pr")|$(kv argv1 "$pr")|$(kv argv2 "$pr")" = "$EXPECT_EXE|$COUNTER|/tmp/out" ]
+ok_if T2 "counter process runs as uid 1000" "uid=$(kv puid "$pr")" [ "$(kv puid "$pr")" = 1000 ]
+sleep "$MARK_AFTER_S"
+printf 'mark %s\n' "$WORD" >&3
+sleep $((LOG_WINDOW_S - MARK_AFTER_S))
+"$ENGINE" exec "$cname" cat /tmp/out/counter.log >"$W/counter.log" 2>/dev/null
+"$ENGINE" rm -f "$cname" >/dev/null 2>&1
+exec 3>&-
+wait 2>/dev/null
+a=$(analyse_log "$W/counter.log" "$WORD" "$pid" "$st" "$nonce")
+tv=$(tick_verdict "$a"); iv=$(interval_verdict "$a"); av=$(ack_verdict "$a")
+ok_if T3 "COUNT n consecutive from 1 over ~${LOG_WINDOW_S} s" "$tv: n=$(kv first_n "$a")..$(kv last_n "$a"), $(kv count_lines "$a") ticks, gaps $(kv gaps "$a"), other lines $(kv malformed "$a")" [ "$tv" = pass ]
+ok_if T4 "tick interval within ${INT_MIN}-${INT_MAX} s, median ${MED_MIN}-${MED_MAX} s" \
+  "$iv: min $(kv iv_min "$a") / median $(kv iv_median "$a") / max $(kv iv_max "$a") s over $(kv intervals "$a") intervals; interval after the mark input $(kv mark_interval "$a") s (excluded)" [ "$iv" = pass ]
+ok_if T5 "\`mark $WORD\` produces one ACK carrying the identity" "$av: ACK n=$(kv ack_n "$a"); stdout ACK lines $(grep -c "^ACK $WORD " "$W/counter.stdout")" [ "$av" = pass ]
+
+# ---------------------------------------------------------------- P: probe prerequisites
+# shellcheck disable=SC2016 # expanded by the container's sh
+py=$(xrun py "$IMG" /bin/sh -c 'p=$(command -v python3) || p=; echo "which=$p"; echo "real=$( [ -n "$p" ] && readlink -f "$p")"; echo "exe=$( [ -n "$p" ] && python3 -I -c "import os;print(os.readlink(\"/proc/self/exe\"))")"; echo "version=$( [ -n "$p" ] && python3 --version 2>&1)"' 2>/dev/null)
+ok_if P1 "python3 resolves to $EXPECT_PY on the image PATH (sh, as the X5 and preflight scripts run it)" "which=$(kv which "$py")" [ "$(kv which "$py")" = "$EXPECT_PY" ]
+real=$(kv real "$py") exe=$(kv exe "$py")
+if [[ $real =~ $OCSF_BIN_RE && $exe =~ $OCSF_BIN_RE ]] && [ "$real" = "$exe" ] && load_parser; then
+  ocsf_records "$exe" 1800000000 >"$W/ocsf"
+  ov=$(d2_policy_verdict "$W/ocsf" 0 1800000000 1800000000)
+  ok_if P2 "realpath and /proc/self/exe of python3 match the D2 OCSF binary field" "real=$real exe=$exe; synthetic DENIED records with this path -> d2_policy_verdict $ov" [ "$ov" = pass ]
+else rec FAIL P2 "realpath and /proc/self/exe of python3 match the D2 OCSF binary field" "real=${real:-none} exe=${exe:-none}"; fi
+pv=${PIN_PY313%%-*}
+ok_if P2 "python3 --version matches the python3.13-minimal pin" "$(kv version "$py") (pin $PIN_PY313)" [ "$(kv version "$py")" = "Python $pv" ]
+code=$(x5_code)
+if x5_code_ok "$code" && x5_form_ok && load_parser; then
+  rec INFO P3 "X5 code and parser" "lib-d2.sh X5 code sha256 $(printf '%s' "$code" | sha256sum | cut -c1-16); parser: $PARSER_SRC"
+  xrun x5w "$IMG" /bin/sh -c "python3 -I -c '$code'" >"$W/x5w" 2>"$W/x5w.err"; r=$?
+  vk=$(d2_x5_verdict "$W/x5w" kubectl "$r"); vs=$(d2_x5_verdict "$W/x5w" sandbox "$r")
+  ok_if P3 "X5 probe, workload form (sh -c \"python3 -I -c '<code>'\"), accepted by d2_x5_verdict on the kubectl boundary" "rc=$r verdict=$vk output: $(tr '\n' ' ' <"$W/x5w")" [ "$vk" = pass ]
+  rec INFO P3 "same output on the mediated (sandbox) boundary" "$vs. Expected here: --network=none has no OpenShell broker, so both destinations fail in DNS (gaierror), not blocked:PermissionError:13; the mediated result and its OCSF record are NOT tested by this script"
+  xrun x5a "$IMG" python3 -I -c "$code" >"$W/x5a" 2>"$W/x5a.err"; r=$?
+  va=$(d2_x5_verdict "$W/x5a" kubectl "$r")
+  ok_if P4 "X5 probe, argv form (python3 -I -c <code>, as \`openshell sandbox exec -- python3 -I -c\` passes it), well formed" "rc=$r verdict(kubectl rules)=$va output: $(tr '\n' ' ' <"$W/x5a")" [ "$va" = pass ]
+else rec FAIL P3 "X5 probe code from lib-d2.sh" "extraction, WXS[probe] form or parser failed"; fi
+pc=$(xrun pycheck "$IMG" /bin/sh -c "$PYCHECK" 2>/dev/null); r=$?
+ok_if P5 "E1 python3 preflight (E1_WXS_B[pycheck]) prints exactly python3=present" "rc=$r output: $(tr '\n' ' ' <<<"$pc")" [ "$r|$pc" = "0|python3=present" ]
+
+# ---------------------------------------------------------------- S: size
+if [ -n "$BASE" ]; then
+  si=$(cfg "$IMG" '{{.Size}}'); sb=$(cfg "$BASE" '{{.Size}}')
+  if [[ $si =~ ^[0-9]+$ && $sb =~ ^[0-9]+$ ]]; then rec INFO S1 "size delta against the base" "image $si B, base $sb B, delta $((si - sb)) B ($(awk -v d=$((si - sb)) 'BEGIN {printf "%.1f", d / 1048576}') MiB; $ENGINE local sizes)"
+  else rec INFO S1 "size delta against the base" "size not reported (image ${si:-?}, base ${sb:-?})"; fi
+fi
+finish
