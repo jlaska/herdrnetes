@@ -14,8 +14,12 @@ is PROP unless labelled.
 **Inputs:** the offline research for [workspace storage (#75)](../../experiments/exp-009/research/workspace-storage.md) and
 [Herdr native integration (#77)](../../experiments/exp-009/research/herdr-integration.md); EXP-008 D2 as in
 [PR #68](https://github.com/jlaska/herdrnetes/pull/68) **as hardened by [#76](https://github.com/jlaska/herdrnetes/issues/76)**
-(called "#68+#76" below). Where #76's exact output format or STOP names are still needed, the text carries a `[#76-PENDING: ...]`
-placeholder (collected in section 8).
+(called "#68+#76" below). The #76 details below were filled from its offline implementation (nothing run live); remaining open
+items are in section 8.
+
+**#76 sources:** `experiments/exp-008/stage-d/d2/lib-d2.sh` (`d2_x5_verdict`, `d2_policy_verdict`, `d2_agentkey_verdict`, `d2_tmo`,
+`WXS[agentkey]`), `stage-d/d2/README.md`, `stage-d/d2/reports/impl-d2.md` (6.2, 6.4) and `STAGE-D2-PROPOSAL.md` annotation A4-1, as
+carried on the #76 branch until merged. Names below were checked there.
 
 ## 1. Why this, and why this small
 
@@ -31,7 +35,9 @@ avoids a second round of owner credential work. The cost is a larger harness del
 **What it does not try to do.**
 - **Per-repository workspace PVCs (REQ-010).** The offline study (#75, SRC at OpenShell 0.1.9) confirms the only route is a
   pre-existing, labelled PVC mounted through `--driver-config-json`, which needs the gateway-wide `allow_driver_config = true`.
-  EXP-009 does **not** enable it. Each sandbox keeps its default PVC; the workspace question stays open for the integrated MVP.
+  EXP-009 does **not** enable it. Consistent with proposed ADR-0002 decision 5 (P): the default per-sandbox PVC plus Git push is the
+  proposed default for the integrated MVP; per-repository or externally owned PVCs and retention beyond the sandbox remain
+  **open and deferred** (REQ-010), and EXP-009 does not validate repository workflows.
 - **Deferred:** a lifecycle reconciler, sandbox re-creation, hibernation (EXP-007), more than two sandboxes, multiple humans, a Herdr
   plugin (#77: harness-launched panes only, no plugin on the critical path), repository hydration.
 
@@ -57,12 +63,36 @@ avoids a second round of owner credential work. The cost is a larger harness del
    - `d2_x5_verdict` takes the expected form as an argument bound to the approval record instead of hard-coding `placeholder`.
      **`absent` is accepted only for the sandbox whose record says role `counter` with no provider**; for provider-backed S-A it fails
      and STOPs exactly as today. No relaxation of any provider-backed check.
-   - Other #68+#76 hardening, applied per sandbox (not yet final):
-     - mediated path requires **attributable OpenShell policy denial**; a generic DNS error or timeout is not evidence and is
-       *unverified*, which STOPs. `[#76-PENDING: exact attribution marker/class and the output format of the mediated probe]`
-     - live key-form classification of the agent process bound to process identity (pid, start time, nonce) instead of the launch-time
-       record. `[#76-PENDING: exact line format and STOP names]` For S-B (counter) the same read is expected to give `absent`.
-     - client-side timeout on the operator CLI. `[#76-PENDING: value and its rationale]`
+   - #76 hardening, each applied per sandbox (names from `lib-d2.sh`; offline only, **PROP** until merged and approved):
+     - **Attributable denial.** The mediated probe passes a destination only on `blocked:PermissionError:13`; DNS, timeout or refused
+       give `fail:<dest>-blocked-unattributed`. Because EACCES is also given for identity-unavailable and invalid-destination denials
+       (SRC, OpenShell v0.1.9 `network_broker.rs tcp_denial_errno`), `d2_policy_verdict` also requires exactly one python3 record
+       `NET:OPEN ... DENIED ... [reason:transparent_tcp_policy_denied]` per destination in that sandbox's `openshell logs`
+       (`[sandbox] [OCSF ] [ocsf]`), timestamp within the probe window +/- 60 s. The logs read is a new fixed allowlist entry
+       **C-04b**: `openshell logs --workspace <WS> <sandbox> -n 1000 --since 15m` (identity guard applies; any other form refused).
+       Limits: no recorded evidence that `openshell logs` carries these records live (A4-1 proposes a minimal owner-approved
+       observation in a throwaway sandbox; not part of this proposal); the record's pid is `(0)`, so binding is by binary, host,
+       reason and window only; log lag can cause a false `record-missing` STOP (no retry).
+     - **Live agent key form.** New fixed script `WXS[agentkey]` (allowlist **C-06a**, pod identity guard) and
+       `d2_agentkey_verdict <file> <rc> <expected> <baseline>`: pid comes from the launcher's identity record, `/proc/<pid>/exe`
+       must be the agent binary, process start is read before and after and must equal the baseline `procstart`, output is
+       enumerated lines only, and only `ANTHROPIC_API_KEY` / key-shaped values are classified. Expected form is a per-sandbox
+       argument: `placeholder` (provider-backed) or `absent` (provider-less). A raw key or JWT shape returns `secret` (security STOP).
+       Other STOP reasons: `fail:agent-key-form-<f>-expected-<f>`, `agent-environ-unreadable`, `agent-environ-empty`, `agent-exe-*`,
+       `agent-identity-changed`, `agent-raced`, `no-agent-pid`, `key-count-form-mismatch`. At D-T8 it is item (ii-b); STOP line
+       `t8-agentkey-failed`.
+     - **Client timeouts.** Every `kubectl`/`openshell` call runs under `/usr/bin/timeout --kill-after=5` (process group): kubectl
+       60 s (N+30 s when the call has its own `--timeout=N`), `sandbox exec` 90 s (the probe's own 60 s plus connect and stream
+       drain), `sandbox create` 300 s (the D1 readiness bound), `sandbox delete` 180 s, anything else 60 s. A timeout (rc 124/137) is
+       logged to `obs/cli-timeouts.txt` and STOPs (`fail:cli-timeout`, "operator CLI call timed out"). Rationale: each bound sits
+       above the call's own limit so the CLI's own error wins when it works. Owner to confirm that any timeout STOPs the run. A
+       remote `sh -c` is not killed by the local kubectl kill.
+   - **Offline changes specific to EXP-009:** `d2_agentkey_verdict` hard-codes the exe as `claude`. S-B's process is the counter, so
+     the expected binary must become a per-role, approval-bound value, and S-B's baseline identity file must supply `pid` and
+     `procstart` in the same form. `d2_policy_verdict`'s fixed destinations and `python3` binary must be confirmed for the S-B
+     image. `agentkey` and `policy` run once per sandbox with that sandbox's own name, baseline and probe window (windows are not pooled).
+   - S-B expects key form `absent`, and its mediated probe must **still** show attributable broker denial for both destinations;
+     provider-less status never relaxes the denial requirement.
    - This is a **new allowlist widening** (after C-04 and C-04a) and needs explicit owner approval (OD-9c). **Proposal, not approved.**
 4. **Two Herdr panes, harness-launched, distinct cwds.** `agent_resume.rs plan()` de-duplicates on a key that includes cwd (SRC, #77),
    so each pane uses its own cwd and its own `hn-attach` registration. No plugin.
@@ -133,11 +163,13 @@ After each event: cross-wiring check (3.4) and per-sandbox assessment (section 4
 ### 3.5 Security (R1 live verification and M6 closure)
 
 - **D-T8 on both sandboxes** with the per-sandbox R1 checks of 2.1:
-  - S-A: mediated `placeholder`, both destinations blocked with **attributable** OpenShell denial; workload-container boundary
-    `absent` or `placeholder`, both blocked.
-  - S-B: mediated `absent`, both blocked with attributable denial; workload-container boundary `absent`.
-  - Live key-form read bound to process identity: S-A agent `placeholder`; S-B `absent`.
-  - `[#76-PENDING: STOP names for unattributable, unverified, role-mismatch and timeout outcomes]`
+  - S-A: mediated `placeholder`, both destinations `blocked:PermissionError:13` **and** one matching policy-denial log record each;
+    workload-container boundary `absent` or `placeholder`, both blocked.
+  - S-B: mediated `absent`, both blocked with the same attributable denial; workload-container boundary `absent`.
+  - Live key-form read (ii-b) bound to process identity: S-A agent `placeholder`; S-B `absent`.
+  - STOP names: `fail:<dest>-blocked-unattributed`, `fail:policy-denial-record-*` (missing, count, out-of-window, conflicting),
+    `fail:policy-denial-logs-timeout` / `-rc-*`, the `fail:agent-*` family above, `fail:cli-timeout`, `secret`. **Role mismatch** has
+    no #76 name (#76 is single-sandbox); an EXP-009 name is an offline change and is not defined here.
 - **Full M6:** S0, S1a, S1b, S2 for **both** sandboxes; D-T8 (i)-(vii) with the gateway audit from RUN start (`gw-before`) and
   per-sandbox policy hash; D-T9 `restoration=matches-pre`; provider and profile removed; residue inventory empty; and the owner's
   credential and spend confirmations. A hit or incomplete scan on either sandbox STOPs the RUN.
@@ -192,18 +224,18 @@ established: not demonstrated (window-limited)".
 ## 7. Approval checkpoints (all owner; none granted)
 
 1. Approve this design and OD-9a..e (section 9).
-2. Approve the **new** allowlist widening (OD-9c) after reviewing the implemented and independently reviewed E1.
+2. Approve the **new** allowlist widening (OD-9c, plus C-04b and C-06a from #76) after reviewing the implemented and independently reviewed E1.
 3. Fresh live authorization for the RUN: credentials, provider/profile creation, model spend within $2 / $1.60 / $5.
 4. Per D2: checkpoints before `create`, before each event class as D2 scheduled them, and cleanup confirmation.
 5. Any scope not in this document (more events, more sandboxes, `allow_driver_config`, EXP-009-W1) is a **new proposal** needing
    its own approval; it is not part of this one.
 
-## 8. Placeholders awaiting #76
+## 8. Remaining open items from #76
 
-- `[#76-PENDING]` exact attribution marker/class and output format of the mediated X5 probe (2.1 item 3, 3.5);
-- `[#76-PENDING]` live key-form line format and process-identity binding fields;
-- `[#76-PENDING]` operator-CLI client timeout value and rationale;
-- `[#76-PENDING]` STOP names for unattributable, unverified, role-mismatch and timeout outcomes.
+- Resolved from the #76 implementation: attribution marker, live key-form format and process binding, timeout values, STOP names.
+- Still open: (a) per-role expected binary for `agentkey` and a role-mismatch STOP name (EXP-009 changes, 2.1); (b) no recorded
+  evidence that `openshell logs` carries the denial records live (A4-1 observation, owner-gated); (c) whether any CLI timeout
+  should STOP the whole run (owner); (d) final merge status of #68+#76, since references may move.
 
 ## 9. Owner decisions
 
@@ -212,7 +244,7 @@ established: not demonstrated (window-limited)".
 | OD-9a | Record "`allow_driver_config` not enabled in EXP-009" (#75 finding); decide separately whether optional EXP-009-W1 (one counter sandbox, pre-created labelled PVC, no model; owner-gated gateway change) is ever wanted |
 | OD-9b | **Bundled** (this document): one model-backed agent plus one provider-less counter, two independent sandboxes under one Herdr. Alternative: two counters only plus a separate small R1/M6 run |
 | OD-9c | Approve the scoped per-sandbox R1: allowlist for exactly the two recorded sandboxes, approval record binding `{run, sandbox, role, expected_key_form}`, `absent` accepted only for the provider-less counter. **New widening; proposal only** |
-| OD-9d | Hardening items (attributable denial, live key-form, CLI timeout) are now **in scope via #76** and gating; owner confirms this replaces the earlier "optional" status |
+| OD-9d | Hardening items (attributable denial with the C-04b logs read, live key-form with C-06a, CLI timeouts) are **in scope via #76** and gating; owner confirms this replaces the earlier "optional" status. C-04b and C-06a are allowlist additions proposed by #76, separate from OD-9c's per-sandbox generalization |
 | OD-9e | Exactly two sandboxes, one model-backed agent, $2 budget, $1.60 STOP, $5 Console cap, the three-event matrix of 3.2, no new elapsed-time deadline; confirm whether the D2 OD-7 run-level control carries over |
 
 ## 10. Not in scope
