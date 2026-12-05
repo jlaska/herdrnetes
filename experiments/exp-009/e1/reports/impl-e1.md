@@ -32,7 +32,7 @@ env -i ... bash tests/d1/scan.sh
 
 | Suite | Result | Note |
 |---|---|---|
-| E1 (`tests/e1/run.sh`) | PASS 626 / FAIL 0 / SKIP 0 | after the third review round (617/0/0 at `64f1a94`, 541/0/0 at `92f0bca`); about 14 minutes; the E1 golden is unchanged |
+| E1 (`tests/e1/run.sh`) | PASS 703 / FAIL 0 / SKIP 0 | after round 4 (626 at `b653275`, 617 at `64f1a94`, 541 at `92f0bca`); about 15 minutes; the E1 golden changes by one line in round 4 (see below) |
 | D2 (`tests/d2/run.sh`) | PASS 685 / FAIL 0 / SKIP 0 | at `c45def3` + E1; the D2 golden is byte-identical to `b984e8b` |
 | D1 (`tests/d1/run.sh`) | PASS 1739 / FAIL 0 / SKIP 2 | the two SKIPs are opt-in (kubeconform schema download, existing Stage C/C4 suites); D1 golden byte-identical |
 | Scanner (`tests/d1/scan.sh`) | PASS 80 / FAIL 0 / SKIP 0 | |
@@ -118,4 +118,24 @@ No finding is disputed. The E1 golden is unchanged by this round (the dry-run ar
 | 6 (NIT) other sandbox's M5 reason asserted by prefix only | Fixed: pinned to `NOT-RUN stop-condition:gating-fail:D-T5b/<other>` in both directions | the two M4-failure cases |
 | 7 (NIT) SC2254 on the allowlist-glob `case` | Fixed: `# shellcheck disable=SC2254` with the reason | n/a |
 
+No finding is disputed.
+
+## Round 4 (owner decisions of 2026-12-05 on #79 and three corrections)
+
+| Item | Disposition | Regression test (tests/e1/run.sh) |
+|---|---|---|
+| OD-9f counter image variant | S-B image from `e1/k8s/sandbox-counter-e1.env` (marked placeholder until publication); placeholder, tag-only, EXP-006 digest and agent image refused before any create (create-b precondition and the create form itself; dry-run only notes it); the approval record binds the digest and refuses an unpublishable one; tests inject a fake digest; live python3 check kept | section 1 (env file, verdicts), section 3 (record), section 9b (each refusal end to end, no create sent; the create form itself) |
+| OD-9g (a) clean baseline | `e1_baseline_check` at `pre`, read-only from the D1/D2 `pre` inventory; STOP before any create; create-b requires `baseline=clean` | section 9b: leftover sandbox (exp008d, exp009e), Sandbox CR, run namespace, workspace PVC, run provider, D2 profile, failed listing; clean baseline; create-b without the record |
+| OD-9g (b) D2 owner checklist attestation | approval key `d2_owner_checklist_complete` with an exact value | section 3: missing, partial |
+| Owner-accepted items | marked owner-accepted in README; no code change was pending | n/a |
+| Separate read-only final accounting | new step `final` (deletes nothing); refused before cleanup | section 8: completes, no delete call, restoration PASS; refused before cleanup |
+| Correction 1, four verdicts | `e1_verdict_{continuity,security,restoration,overall}` replace the run-level line; overall `PASS-PENDING-OWNER (outstanding: ...)` until the final accounting and the owner confirmations (`$HX/owner-confirmation-e1`) are recorded; spend over the Console cap or any FAIL is FAIL; a STOP is FAIL or UNVERIFIED | section 8 (each stage of outstanding items, spend over cap, partial and group-writable confirmation), section 9 (each STOP condition, wall clock, scans, items, real-key shape through `report`) |
+| Correction 2, ambiguous attribution | same-sandbox window overlap and an unexplained record inside the other sandbox's window are R1 class `ambiguous`; cross-sandbox log flags, an hn-attach instance without a pane and a registration without a sandbox are security UNVERIFIED with named reasons; STOPs kept; never window-limited | section 7/9: window overlap at D-T8 per sandbox, record in the other sandbox's window (and the no-window case stays an attribution failure), cross-sandbox flag verdicts, pane-less instance, null argv |
+| Correction 3, S-B assumptions | read from `exp-006/exec-image/counter.sh` (bash + `/usr/local/bin/counter.sh`, `read -t 1` cadence, `python3` from PATH, `/usr/bin/python3` from python3-minimal); pointer to `experiments/exp-009/counter-image/validate.sh` (on `agent/exp009-counter-image`) | n/a (documentation; offline evidence is validate.sh) |
+| E2 authorization and checklist | `reports/e2-authorization.md`: copy-paste owner text (grants nothing until posted) and the ordered owner/agent checklist with stage names and evidence files | n/a |
+
+E1 golden: one line changes, the S-B `sandbox create` (`--from ...@sha256:9c8fc9d0...` becomes the committed placeholder
+`...@sha256:0000...0000`), because S-B's image now comes from `e1/k8s/sandbox-counter-e1.env` (OD-9f). No other dry-run argv changes: the
+baseline check reads the `pre` inventory files, and the verdicts, owner-confirmation reading and the `final` step add no dry-run call.
+`d2_report` is not used by E1 (it is one of the unreached D2 definitions the loader unsets); the E1 report carries the equivalent lines.
 No finding is disputed.

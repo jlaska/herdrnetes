@@ -31,6 +31,54 @@ Why a separate driver and not `--stage e1` hooks in staged1.sh: zero edits under
 untouched by construction, and #68 could change underneath without merge conflicts), the dependency points from EXP-009 to EXP-008 only,
 and every reused piece is either sourced unchanged or changed by an asserted, counted delta that fails loudly on drift.
 
+## Owner decisions (owner instruction of 2026-12-05 on [#79](https://github.com/jlaska/herdrnetes/issues/79))
+
+- **OD-9f, counter image.** S-B uses a minimal EXP-009 counter image variant that adds `python3-minimal`; `counter.sh` and its behaviour are
+  preserved and historical pins are unchanged. It is built on branch `agent/exp009-counter-image` (`experiments/exp-009/counter-image/`),
+  image `ghcr.io/jlaska/herdrnetes-exec`, tag `exp009-counter-py1`, published only after owner approval. E1 reads the S-B image from its own
+  `e1/k8s/sandbox-counter-e1.env` (exp-008's `sandbox-counter.env` is untouched); the file holds a marked placeholder digest until
+  publication. The harness refuses a placeholder, a tag-only reference, the EXP-006 digest `9c8fc9d0...` and the agent image for S-B before
+  any create (stub-exec and live; a dry run executes nothing and only notes it); the approval record binds the digest; tests inject a fake
+  well-formed digest (`E1_COUNTER_IMG_TEST`, honoured only with `D1_TESTING=1`, `KUBECONFIG=/dev/null` and never in live). The live create-b
+  python3 check stays as defence in depth.
+- **OD-9g, workspace.** Reuse workspace `exp008d`, subject to (a) a clean baseline verification and (b) completion of the outstanding D2
+  credential cleanup. (a) is `e1_baseline_check` at `pre`: read-only, from the D1/D2 `pre` inventory (sandbox list, Sandbox CRs, namespaces,
+  PVs, providers, profiles; no new cluster call); a leftover exp008d/exp009e sandbox or CR, run namespace (Herdr pods), workspace or run PVC,
+  run provider or the D2 profile, or a failed listing, STOPs before any create. (b) is the approval-record key `d2_owner_checklist_complete`,
+  which must read exactly `key-revoked,spend-confirmed,authentik-app-password-removed,membership-removed,gateway-generation-checked,t8-vii-counts-recorded,cli-logged-out`.
+- **Owner-accepted (no longer proposals):** the sandbox names `exp009e-<RUN>-{agent,counter}`; the Herdr 0.9.4 -> 0.9.5 upgrade (H_A
+  baseline, D-T5b); the role-bound create and delete forms; the late duplicate denial STOP; the 5 s probe separation; the counter executable
+  binding (bash running `/usr/local/bin/counter.sh`).
+- All existing spending and operational safety controls are retained. The proposed live authorization includes a separate read-only final
+  accounting after the owner's cleanup (`final`). Proposed authorization text and checklist: [reports/e2-authorization.md](reports/e2-authorization.md).
+
+## Verdicts (correction 1, owner 2026-12-05)
+
+The report gives four verdicts separately; this is reporting structure only (every STOP and gating rule is unchanged). Vocabulary, worst
+first: FAIL, UNVERIFIED, INCOMPLETE, NOT-DEMONSTRATED, PENDING-OWNER, PASS.
+
+- **continuity:** M1 to M5 and progress, per sandbox and per event (the event, M4 and M5 gate lines; window-limited is NOT-DEMONSTRATED,
+  unmeasured is UNVERIFIED, not run is INCOMPLETE).
+- **security:** R1 (R1-pre and D-T8), cross-wiring and input ownership, M6 scans S0/S1a/S1b/S2 and the D-T8 items, per sandbox; ambiguous
+  attribution (correction 2) is UNVERIFIED with a named `security-unverified:ambiguous-attribution:*` reason.
+- **restoration:** the write-once original verdict plus the latest final accounting (PENDING-OWNER until the final accounting shows
+  `matches-pre`).
+- **overall:** FAIL when any verdict is FAIL, the owner-confirmed spend exceeds the $5 Console cap, or the run STOPped (UNVERIFIED when the worst
+  verdict is UNVERIFIED). It is never an unqualified PASS while the final accounting or the owner's confirmations (`$HX/owner-confirmation-e1`:
+  cleanup, credentials, spend) are outstanding: it then reads `PASS-PENDING-OWNER (outstanding: ...)`, naming each item.
+
+## S-B assumptions and the counter image variant (correction 3)
+
+E1's S-B assumptions are read from `experiments/exp-006/exec-image/counter.sh`, which the variant preserves:
+- executable binding: `#!/usr/bin/env bash`, so `/proc/<pid>/exe` is `/usr/bin/bash` and argv[1] is `/usr/local/bin/counter.sh` (the
+  identity record `pid`/`start`/`nonce` is written to `<outdir>/identity` = `/sandbox/out/identity`);
+- tick cadence: one `COUNT n=<n>` per loop, each loop waiting at most 1 s for input (`read -r -t 1`), which `E1_SB_TICK_MS`,
+  `E1_SB_GATE_MS` and `E1_SB_EDGE_WAIT_MS` rest on;
+- python3: the X5 probe runs `python3 -I` from PATH in both boundaries, and the supervisor's denial record must name a `.../python3[0-9.]*`
+  binary (D2 regex); `python3-minimal` on Debian trixie provides `/usr/bin/python3` (-> `python3.13`). The C-06a variant does not use python.
+The offline evidence that the variant keeps these is `experiments/exp-009/counter-image/validate.sh` (being written on
+`agent/exp009-counter-image`; not part of this branch). The live create-b python3 preflight remains.
+
 ## Change map
 
 | Id | Where (`lib-e1.sh` unless named) | What | Design |
@@ -47,7 +95,7 @@ and every reused piece is either sourced unchanged or changed by an asserted, co
 | E1-10 | `e1_step_create` | Create order **create-b (counter) before create-a (agent)**: the provider-less sandbox's prerequisites (Kata capacity, python3) are established before the model-backed one exists. Per sandbox: Kata gate, baseline identity, PTY size, python3 preflight, S1a scan, distinct ids and pods, third-sandbox check; second-provider check before create-a | 3.1, 6 |
 | E1-11 | `KXW`, `e1_kxw` | Workload scripts bound to the selected sandbox's own pod and script set; a script of one role against the other role's pod, a mixed set or a shared pod is refused | 2.1 item 3 |
 | E1-12 | `E1_WXS_B[agentkey]` | **C-06a-type widening:** the counter variant of the live key-form script, derived from the D2 script by two asserted substitutions (identity record `/sandbox/out/identity`; executable class `counter` = `/proc/<pid>/exe` is `/usr/bin/bash` and argv[1] is `/usr/local/bin/counter.sh`). The counter's identity record has `pid`/`start`/`nonce`; the D1 identity capture adds `procstart`, which is what the D2 verdict binds | 2.1 item 3 |
-| E1-13 | `e1_python3_preflight`, `WXS[pycheck]` | Read-only `python3` presence check in both workload pods after the Kata gate; absent or unreadable STOPs. **Repo sources show the pinned counter image has no python3** (see owner decisions) | 2.1 item 6 |
+| E1-13 | `e1_python3_preflight`, `WXS[pycheck]` | Read-only `python3` presence check in both workload pods after the Kata gate; absent or unreadable STOPs. Repo sources show the EXP-006 counter image has no python3; S-B therefore uses the EXP-009 counter variant (OD-9f), and this live check stays as defence in depth | 2.1 item 6 |
 | E1-14 | `e1_x5_verdict`, `e1_agentkey_verdict`, `e1_t8_role` | Per-sandbox R1 on the unchanged D2 verdicts with the approval-bound expected key form and executable; S-B workload path must be `absent`; D-T8 (ii) for S-B requires no placeholder anywhere; (iii) applies to S-A only | 2.1 item 3, 3.5 |
 | E1-15 | `e1_window_policy`, `e1_policy_ledger_verdict`, `e1_r1_class`, `e1_r1_foreign`, `e1_r1` | Strict node-clock window from each sandbox's own workload clock (`d2_clock_verdict`, `d2_window_verdict` of #68); per-sandbox probe-window ledger; unverified vs attribution-failure labels; sequential probes with a separation; recorded cross-sandbox check | 2.1 item 9, 3.5 |
 | E1-16 | `e1_step_attach`, `e1_step_r1pre` | One harness-launched pane per sandbox (root pane for S-A, a split for S-B); S1b per sandbox before its first typed input; a baseline token per pane (positive controls); R1-pre per sandbox before the first event, gating | 3.3, 3.5 |
@@ -57,7 +105,11 @@ and every reused piece is either sourced unchanged or changed by an asserted, co
 | E1-20 | `e1_record_create`, `e1_pvc_gone`, `$ev-sidebar.json` | Recorded only: default PVC name/owner/class per sandbox and its disappearance, inferred workspace mode, `allowDriverConfig` (unmeasured), CreateSshSession counts (owner-gated), sidebar status, lease basis | 3.4, E-7, E-11 |
 | E1-21 | `stop_rules` | E1 STOPs first, then every D1 and D2 rule (refusals, OD-7 wall clock, identity, scans, policy hash, credential, gating FAIL lines, spend, M3, CLI timeout) | 6 |
 | E1-22 | `e1_cleanup_all`, `e1_residue_inventory`, `e1_step_cleanup` | Both sandboxes deleted through the guarded form after discovery (agent first); PVC must disappear (else residue); namespace only when both are confirmed gone; the D2 write-once restoration verdict and `restoration-final-<k>` (inherited from #68, not duplicated) | 6 |
-| E1-23 | `e1_step_report`, `e1_run_level`, `e1_restoration_report` | Per sandbox first, then the aggregate; run-level PASS only when every gating row of both sandboxes passed; the original restoration verdict, its residue and the latest final accounting side by side | 4 rules, 2.1 item 7 |
+| E1-23 | `e1_step_report`, `e1_verdict_{continuity,security,restoration,overall}`, `e1_restoration_report` | Per sandbox first, then the aggregate gate lines, then four separately reported verdicts (below); the original restoration verdict, its residue and the latest final accounting side by side | 4 rules, 2.1 item 7 |
+| E1-25 | `e1_counter_img_load`, `e1_counter_img_verdict`, `k8s/sandbox-counter-e1.env` | OD-9f: the S-B image comes from E1's own env file (digest-pinned; a marked placeholder until publication); placeholder, tag-only, EXP-006 digest and agent image are refused before any create; the approval record binds the digest | OD-9f |
+| E1-26 | `e1_baseline_check` (step `pre`), `d2_owner_checklist_complete` | OD-9g: workspace exp008d is reused only from a clean baseline (read-only, from the D1/D2 `pre` inventory; STOP before any create) and with the owner's attestation of the D2 owner checklist in the approval record | OD-9g |
+| E1-27 | `e1_step_final` (step `final`) | The separate, read-only final accounting after the owner's cleanup: residue, `inv/final-<k>`, `restoration-final-<k>`; deletes nothing | 6 |
+| E1-28 | `e1_r1_class` (`ambiguous`), `e1_crosswire`, `e1_resume_pair_check`, `e1_verdict_security` | Correction 2: a record or instance that cannot be attributed to exactly one sandbox is security UNVERIFIED with a named `security-unverified:ambiguous-attribution:*` reason (STOPs kept), never window-limited | 3.5, E-6 |
 | E1-24 | `tests/e1/` | Runner, stubs, dry-run golden | 2.1 item 8 |
 
 ## Allowlist: what is new compared with D2 (all need owner approval before any live use)
@@ -94,6 +146,9 @@ profile listings (C-05), no `--driver-config*` for either sandbox (`allow_driver
   `fail:crosswire-<role>-attached-in-an-unrecorded-pane`, `fail:crosswire-unmeasured-<role>-not-attached-in-own-pane` (positive binding: at
   every check each sandbox must have a connected instance in its own recorded pane and none in any other pane),
   `fail:crosswire-token-counter-reached-agent-transcript`, `fail:crosswire-token-agent-reached-counter-log`, `fail:crosswire-token-<role>-rendered-in-<other>-pane`.
+- Round 4: `fail:baseline-not-clean:<leftover-*|unverifiable:*>` (OD-9g), `fail:counter-image-{placeholder,tag-only,exp006-digest-without-python3,is-the-agent-image,malformed}`
+  (OD-9f), `record:missing|mismatch-d2_owner_checklist_complete`, and security UNVERIFIED `security-unverified:ambiguous-attribution:{window-overlap-<role>-<check>,record-in-<other>-window-<check>,cross-sandbox:*}`,
+  `unverified:ambiguous-attribution:{hn-attach-instance-without-pane-<role>,registration-without-sandbox}`.
 - Other: `fail:third-sandbox`, `fail:unexpected-provider`, `fail:sandbox-ids-not-distinct`, `fail:workload-pods-not-distinct`,
   `fail:python3-absent`, `fail:python3-check-{timeout,rc-<n>,malformed}`, gating `-M4 FAIL` lines, S-B progress unmeasured (`COUNTER-UNMEASURED`;
   also when no tick precedes the window or none follows it). No M5 input is typed into either pane after any recorded STOP condition

@@ -128,7 +128,7 @@ ES=/nonexistent/e1-no-sandbox-selected   # e1_use sets it; any per-sandbox write
 
 # ---------------------------------------------------------------- 7. E1 parameters (E1-01, E1-05); fixed, not overridable
 readonly E1_HDR=E1-approved-by-owner E1_NAME_PREFIX=exp009e E1_ROLES='agent counter'
-readonly E1_SCOPE='pre,apply,net,idp,herdr,scan0,create-b,create-a,attach,r1pre,t4a,t5b,t4b,t8,cleanup,report' E1_EVENTS='D-T4a,D-T5b,D-T4b'
+readonly E1_SCOPE='pre,apply,net,idp,herdr,scan0,create-b,create-a,attach,r1pre,t4a,t5b,t4b,t8,cleanup,final,report' E1_EVENTS='D-T4a,D-T5b,D-T4b'
 readonly E1_EXE_AGENT=/usr/local/bin/claude E1_EXE_COUNTER=/usr/bin/bash:/usr/local/bin/counter.sh
 # S-B progress (E-5): gating only when the Herdr-absent window can hold >= 2 counter ticks. counter.sh (exp-006/exec-image) logs one COUNT
 # per loop, each loop waiting at most 1 s for input (`read -t 1`), so ticks are <= ~1 s apart; any interval longer than 3 periods holds at
@@ -176,12 +176,42 @@ e1_use() {
 e1_unuse() { E1_ROLE='' E1_WXS_ROLE='' SBX=e1-no-sandbox-selected ES=/nonexistent/e1-no-sandbox-selected; WXS=(); }
 e1_as() { local _r=${E1_ROLE:-} _rc; e1_use "$1"; shift; "$@"; _rc=$?; if [ -n "$_r" ]; then e1_use "$_r"; else e1_unuse; fi; return "$_rc"; }
 e1_hdr() { printf 'run=%s sandbox=%s role=%s\n' "$RUN" "$SBX" "$E1_ROLE"; }   # every per-sandbox E1 record starts with this line
+# ---- OD-9f (owner, 2026-12-05, #79): S-B runs the EXP-009 counter image variant (EXP-006 counter + python3-minimal), read from E1's OWN env
+# file; exp-008's sandbox-counter.env (the historical pin) is untouched. A placeholder, a tag-only reference, the EXP-006 digest and the agent
+# image are refused before any create (stub-exec and live); dry-run executes nothing and only notes it. The approval record binds the digest.
+readonly E1_COUNTER_ENV=$E1_HERE/k8s/sandbox-counter-e1.env
+readonly E1_EXP006_COUNTER_DIGEST=9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16
+readonly E1_COUNTER_PLACEHOLDER_DIGEST=0000000000000000000000000000000000000000000000000000000000000000
+e1_counter_img_load() { # strict KEY=VALUE parse (never sourced); under the offline tests only, E1_COUNTER_IMG_TEST may inject a fake digest
+  local l n=0 v=
+  [ -f "$E1_COUNTER_ENV" ] && [ ! -L "$E1_COUNTER_ENV" ] || { echo "lib-e1.sh: $E1_COUNTER_ENV missing" >&2; return 2; }
+  while IFS= read -r l; do
+    [[ $l =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    [[ $l =~ ^E1_COUNTER_IMG=([A-Za-z0-9._:/@-]+)$ ]] || { echo "lib-e1.sh: $E1_COUNTER_ENV: unexpected line" >&2; return 2; }
+    v=${BASH_REMATCH[1]}; n=$((n + 1))
+  done <"$E1_COUNTER_ENV"
+  [ "$n" = 1 ] || { echo "lib-e1.sh: $E1_COUNTER_ENV must set E1_COUNTER_IMG exactly once" >&2; return 2; }
+  if [ "$D1_MODE" != live ] && [ "${D1_TESTING:-}" = 1 ] && [ "${KUBECONFIG:-}" = /dev/null ] && [ -n "${E1_COUNTER_IMG_TEST:-}" ]; then v=$E1_COUNTER_IMG_TEST; fi
+  COUNTER_IMG=$v   # replaces the D1 counter pin for E1 only (d1_init sourced exp-008 sandbox-counter.env); COUNTER_CMD1/2 stay the D1 argv
+}
+# e1_counter_img_verdict <ref> -> ok | fail:counter-image-<reason>
+e1_counter_img_verdict() {
+  local d
+  if [[ ${1:-} =~ ^ghcr\.io/jlaska/herdrnetes-exec@sha256:([0-9a-f]{64})$ ]]; then d=${BASH_REMATCH[1]}
+  elif [[ ${1:-} =~ ^[^@]+:[A-Za-z0-9._-]+$ ]]; then echo fail:counter-image-tag-only; return 0
+  else echo fail:counter-image-malformed; return 0; fi
+  [ "$d" != "$E1_COUNTER_PLACEHOLDER_DIGEST" ] || { echo fail:counter-image-placeholder; return 0; }
+  [ "$d" != "$E1_EXP006_COUNTER_DIGEST" ] || { echo fail:counter-image-exp006-digest-without-python3; return 0; }
+  [ "$1" != "$AGENT_IMG" ] || { echo fail:counter-image-is-the-agent-image; return 0; }
+  echo ok
+}
 e1_init() {
   local r
   for r in $E1_ROLES; do E1_SBXN[$r]=$(e1_sbx_name "$r"); [[ ${E1_SBXN[$r]} =~ ^exp009e-[0-9]{4}-[0-9]{4}-(agent|counter)$ ]] || { echo "lib-e1.sh: bad sandbox name" >&2; return 2; }; done
   readonly -A E1_SBXN
   for r in $E1_ROLES; do mkdir -p "$E/sbx/$r/obs" && chmod 700 "$E/sbx" "$E/sbx/$r" "$E/sbx/$r/obs" || return 2; printf 'run=%s\nsandbox=%s\nrole=%s\n' "$RUN" "${E1_SBXN[$r]}" "$r" >"$E/sbx/$r/meta"; done
   e1_as agent d2_init || return 2
+  e1_counter_img_load || return 2
   e1_unuse
 }
 
@@ -280,7 +310,8 @@ _e1_O_create() {
   case $role in
   agent) [ "$np" = 1 ] && [ "${7:-}" = --from ] && [ "${8:-}" = "$AGENT_IMG" ] && [ "${9:-}" = --provider ] && [ "${10:-}" = "$D2_PROVIDER" ] \
       && [[ ${10} =~ ^exp008d-[0-9]{4}-[0-9]{4}-anthropic$ ]] || { refuse "O sandbox create (agent: exactly one run-bound --provider $D2_PROVIDER right after --from <agent image>)"; return 97; } ;;
-  counter) [ "$np" = 0 ] && [ "${7:-}" = --from ] && [ "${8:-}" = "$COUNTER_IMG" ] || { refuse "O sandbox create (counter: --from <counter image> and no --provider)"; return 97; } ;;
+  counter) [ "$np" = 0 ] && [ "${7:-}" = --from ] && [ "${8:-}" = "$COUNTER_IMG" ] || { refuse "O sandbox create (counter: --from <counter image> and no --provider)"; return 97; }
+    dry || [ "$(e1_counter_img_verdict "$8")" = ok ] || { refuse "O sandbox create (counter: $(e1_counter_img_verdict "$8"); OD-9f needs the published EXP-009 counter digest)"; return 97; } ;;
   esac
   want=(sandbox create --workspace "$WS" --name "$SBX" "${CREATE_OPTS[@]}" -- "${LAUNCH_ARGV[@]}")
   [ "$#" -eq "${#want[@]}" ] || { refuse "O sandbox create ($role: not the exact recorded argv; got $# arguments, want ${#want[@]})"; return 97; }
@@ -299,7 +330,10 @@ _e1_O_create() {
 # nothing else. Never falls back to owner-approval-d2 or owner-approval-d1.
 D1_APPROVAL_NAME=owner-approval-e1 D1_APPROVAL_HDR="$E1_HDR (and run=<RUN>)"
 readonly E1_BIND_KEYS='sa_sandbox sa_role sa_expected_key_form sa_expected_exe sb_sandbox sb_role sb_expected_key_form sb_expected_exe'
-readonly E1_KEYS="run revision context kube_system_uid site_sha256 workspace scope events img_ha img_hb img_hb2 agent_img counter_img provider profile budget_usd stop_usd console_cap_usd step_sleep steps_max wall_max_s h_a_approved $E1_BIND_KEYS"
+# OD-9g (b) (owner, 2026-12-05, #79): reuse of workspace exp008d requires the owner's attestation that the outstanding D2 owner checklist
+# items are complete; the record must carry exactly this value.
+readonly E1_D2_OWNER_CHECKLIST='key-revoked,spend-confirmed,authentik-app-password-removed,membership-removed,gateway-generation-checked,t8-vii-counts-recorded,cli-logged-out'
+readonly E1_KEYS="run revision context kube_system_uid site_sha256 workspace scope events img_ha img_hb img_hb2 agent_img counter_img provider profile budget_usd stop_usd console_cap_usd step_sleep steps_max wall_max_s h_a_approved d2_owner_checklist_complete $E1_BIND_KEYS"
 d1_full_approval_ok() { local f=$HX/owner-approval-e1; [ -s "$f" ] && [ "$(head -n 1 "$f")" = "$E1_HDR" ] && grep -q -x -F "run=$RUN" "$f"; }
 # e1_bind_want <key>: the only value a record may carry for a per-sandbox binding key
 e1_bind_want() {
@@ -327,7 +361,8 @@ e1_approval_check() {
     case $k in
     run) want=$RUN ;; revision) want=$rev ;; context) want=${CTX:-} ;; kube_system_uid) want=${PIN_KUBE_SYSTEM_UID:-} ;; site_sha256) want=$sh ;;
     workspace) want=$WS ;; scope) want=$E1_SCOPE ;; events) want=$E1_EVENTS ;; img_ha) want=${IMG_HA:-} ;; img_hb) want=${IMG_HB:-} ;; img_hb2) want=${IMG_HB2:-} ;;
-    agent_img) want=$AGENT_IMG ;; counter_img) want=$COUNTER_IMG ;; provider) want=$D2_PROVIDER ;; profile) want=$D2_PROFILE ;;
+    agent_img) want=$AGENT_IMG ;; counter_img) want=$COUNTER_IMG; [ "$(e1_counter_img_verdict "$COUNTER_IMG")" = ok ] || { echo "record:$(e1_counter_img_verdict "$COUNTER_IMG" | sed 's/^fail://')"; return 1; } ;;
+    d2_owner_checklist_complete) want=$E1_D2_OWNER_CHECKLIST ;; provider) want=$D2_PROVIDER ;; profile) want=$D2_PROFILE ;;
     budget_usd) want=$D2_BUDGET_USD ;; stop_usd) want=$D2_STOP_USD ;; console_cap_usd) want=$D2_CONSOLE_CAP_USD ;; step_sleep) want=$D2_STEP_SLEEP ;;
     steps_max) want=$D2_STEPS_MAX ;; wall_max_s) want=$D2_WALL_MAX ;;
     h_a_approved) want=1 ;;   # E1 always runs D-T5b from the H_A baseline (design 3.2)
@@ -483,6 +518,7 @@ e1_policy_ledger_verdict() {
           elif [ "${used[$pc|$l]:-0}" -lt "$(grep -c -x -F -e "$l" "$ES/r1-records-$pc.txt" 2>/dev/null)" ]; then used[$pc|$l]=$(( ${used[$pc|$l]:-0} + 1 )); continue; fi
         fi
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ck" "$t0" "$t1" "$tol" "$lo" "$hi" "fail:policy-denial-record-$hit-$why" >>"$led"
+        printf '%s\n' "$l" >"$ES/obs/r1-$ck-offending.txt"   # the record e1_r1_class tests for ambiguous attribution
         echo "fail:policy-denial-record-$hit-$why"; return 0
       fi
     fi
@@ -506,11 +542,23 @@ e1_policy_ledger_verdict() {
 _e1_policy_one() { local -a D2_PROBE_DESTS=("$1"); d2_policy_verdict "$2" 0 "$3" "$4"; }   # one destination alone (dynamic scope)
 # _e1_is_denial <line> <dest> <ts>: the line is, by itself, exactly one D2 policy-denial record for <dest> (the unchanged D2 regex decides)
 _e1_is_denial() { local t r; t=$(mktemp "${TMPDIR:-/tmp}/e1den.XXXXXX") || return 1; printf '%s\n' "$1" >"$t"; r=$(_e1_policy_one "$2" "$t" "$3" "$3"); rm -f "$t"; [ "$r" = pass ]; }
+#   ambiguous            (correction 2, owner 2026-12-05) the record cannot be attributed to exactly one sandbox's own probe: this sandbox's windows
+#                        overlap (fail:policy-denial-window-overlap), or an unexplained record lies inside a recorded window of the OTHER
+#                        sandbox (the pid is (0), so binary, host and window are the only binding). Security UNVERIFIED with a named reason
+#                        written to $ES/obs/r1-<check>-ambiguity.txt; it STOPs like every R1 failure.
 e1_r1_class() {
-  local ck=$1 vs=$2 vp=$3 h v t0 t1 flt=$ES/obs/r1-$1-filtered.txt
+  local ck=$1 vs=$2 vp=$3 h v t0 t1 flt=$ES/obs/r1-$1-filtered.txt amb=$ES/obs/r1-$1-ambiguity.txt o ts
+  rm -f "$amb"
   [ "$vs" != secret ] || { echo secret; return 0; }
   [ "$vs" = pass ] || { echo probe-failure; return 0; }
   [ "$vp" != pass ] || { echo pass; return 0; }
+  case $vp in
+  fail:policy-denial-window-overlap) echo "security-unverified:ambiguous-attribution:window-overlap-$E1_ROLE-$ck" >"$amb"; echo ambiguous; return 0 ;;
+  fail:policy-denial-record-*-unexplained)
+    o=$(e1_other "$E1_ROLE"); ts=$(sed -n 's/^\[\([0-9]*\)\.[0-9]\{3\}\].*/\1/p' "$ES/obs/r1-$ck-offending.txt" 2>/dev/null | head -n 1)
+    if [[ $ts =~ ^[0-9]+$ ]] && awk -F'\t' -v t="$ts" 'NF >= 7 && t >= $5 && t <= $6 {f = 1} END {exit !f}' "$E/sbx/$o/r1-windows.tsv" 2>/dev/null; then
+      echo "security-unverified:ambiguous-attribution:record-in-$o-window-$ck" >"$amb"; echo ambiguous; return 0; fi ;;
+  esac
   case $vp in
   fail:policy-denial-record-missing | fail:policy-denial-logs-timeout | fail:policy-denial-logs-rc-*) echo unverified ;;   # log delivery not shown
   fail:policy-denial-record-*-count-0)
@@ -580,6 +628,7 @@ e1_r1() {
   [ "$cls" != secret ] || echo "R1 $ck $E1_ROLE ($SBX): REAL-KEY-SHAPE on the mediated path (see $ps)" >"$E/obs/secret-hit"
   case $cls in
   unverified) cls="UNVERIFIED (log delivery not shown; no retry)" ;;
+  ambiguous) cls="UNVERIFIED ($(cat "$ES/obs/r1-$ck-ambiguity.txt" 2>/dev/null))" ;;
   attribution-failure) cls="ATTRIBUTION FAILURE (the denial is not attributable to an OpenShell policy decision in this sandbox's own window)" ;;
   probe-failure) cls="PROBE FAILURE (mediated X5 output)" ;;
   secret) cls="SECRET (REAL-KEY-SHAPE)" ;;
@@ -632,12 +681,42 @@ e1_provider_check() { # STOP when the mid listing holds a provider of this run o
 }
 e1_kata_passed() { dry || grep -qx 'verdict=pass' "$E/sbx/$1/obs/kata-gate.txt" 2>/dev/null; }
 
+# e1_baseline_check: OD-9g (a) (owner, 2026-12-05, #79): workspace exp008d is reused only from a clean baseline. Read-only; it evaluates the
+# `pre` inventory files that the D1/D2 inventory already collected (no new cluster call) and STOPs before any create when it finds a leftover
+# exp008d/exp009e sandbox or Sandbox CR, run namespace (Herdr pods), workspace or run PVC, run provider or the D2 profile, or when a listing
+# is missing or failed (unverifiable is not clean).
+e1_baseline_check() {
+  local d=$E/inv/pre f=$E/obs/baseline-check.txt why='' x
+  if dry; then echo "baseline=dry-run-not-measured" >"$f"; return 0; fi
+  for x in sandboxes sandbox-crs namespaces pvs providers profiles; do [ -r "$d/$x.txt" ] || why="$why unverifiable:$x-listing-missing"; done
+  if [ -z "$why" ]; then
+    grep -q '^ERROR ' "$d/providers.txt" "$d/profiles.txt" && why="$why unverifiable:provider-or-profile-listing-failed"
+    grep -q -E 'exp008d-[0-9]{4}-[0-9]{4}|exp009e-' "$d/sandboxes.txt" && why="$why leftover-sandbox"
+    grep -q -E 'exp008d--|/exp008d-[0-9]{4}-[0-9]{4}|exp009e-' "$d/sandbox-crs.txt" && why="$why leftover-sandbox-cr"
+    grep -q -E 'herdrnetes-exp008d-' "$d/namespaces.txt" && why="$why leftover-run-namespace"
+    grep -q -E 'herdrnetes-exp008d-|workspace-exp008d--' "$d/pvs.txt" && why="$why leftover-pvc"
+    grep -q -E '^exp008d-[0-9]{4}-[0-9]{4}-anthropic$' "$d/providers.txt" && why="$why leftover-run-provider"
+    awk -v n="$D2_PROFILE" '{for (i = 1; i <= NF; i++) if ($i == n) f = 1} END {exit !f}' "$d/profiles.txt" && why="$why leftover-profile"
+  fi
+  { echo "run=$RUN workspace=$WS basis=inv/pre (D1/D2 inventory; read-only)"; echo "findings=${why:-none}"; echo "baseline=$([ -z "$why" ] && echo clean || echo not-clean)"; } >"$f"
+  [ -z "$why" ] || stop "pre: fail:baseline-not-clean:${why# } (OD-9g: workspace $WS is reused only from a clean baseline; owner inspection, nothing was created)"
+}
+# e1_step_final: the SEPARATE, read-only final accounting after the owner's cleanup (owner, 2026-12-05). It deletes nothing: residue
+# inventory, a fresh inventory (inv/final-<k>) and the D2 final accounting record obs/restoration-final-<k>.txt; the sealed original
+# verdict and inv/post are never touched. Refused until a measured original verdict exists (run cleanup first).
+e1_step_final() {
+  STEP=final
+  d2_sealed || fail "final accounting needs the sealed original restoration verdict (run cleanup first)"
+  e1_residue_inventory >/dev/null
+  restoration_verdict
+}
+
 # ---------------------------------------------------------------- create, attach, R1-pre (E1-07, E1-10, E1-16)
 # e1_step_create <role>: create-b (counter) runs BEFORE create-a (agent): the provider-less counter's prerequisites (Kata capacity, python3)
 # are established before the model-backed, provider-attached sandbox exists. Each create is single-attempt, S0-gated, and followed by its own
 # Kata gate, baseline identity, PTY size, python3 preflight and S1a scan; any failure STOPs with the created sandbox tracked for cleanup.
 e1_step_create() {
-  local role=$1 id kwhy prc other w u c cwhy
+  local role=$1 id kwhy prc other w u c cwhy v
   once "create-$role"
   e1_use "$role"; other=$(e1_other "$role")
   if [ "$role" = agent ]; then
@@ -646,7 +725,12 @@ e1_step_create() {
     : >"$E/done-create"   # the D2 spend rule starts at the agent's create (C-13)
     d2_create_preflight   # S0 clean, mid listings, the run's provider and profile listed (owner step OC-3b)
     e1_provider_check "$E/inv/mid/providers.txt"
-  else d2_scan_clean S0 || stop "create-b refused: the S0 baseline scan is not clean in this run (run 'scan0' first)"; fi
+  else
+    d2_scan_clean S0 || stop "create-b refused: the S0 baseline scan is not clean in this run (run 'scan0' first)"
+    dry || grep -q -x 'baseline=clean' "$E/obs/baseline-check.txt" 2>/dev/null || stop "create-b refused: the OD-9g clean-baseline verification (pre) did not pass in this run"
+    v=$(e1_counter_img_verdict "$COUNTER_IMG")
+    if [ "$v" != ok ]; then dry && log "DRY-RUN: S-B counter image $v (stub-exec and live refuse it before create; OD-9f)" || stop "create-b refused: $v ($E1_COUNTER_ENV; OD-9f needs the published EXP-009 counter digest)"; fi
+  fi
   e1_build_create "$role" || stop "create ($role): argv failed the per-element byte preflight or the launch check"
   KXH credws >"$ES/obs/cred-workspace-create.txt" 2>&1
   if ! dry; then cwhy=$(credws_ok "$ES/obs/cred-workspace-create.txt") || stop "create ($role): Herdr workspace re-check failed: $cwhy"; fi
@@ -728,10 +812,12 @@ e1_crosswire() {
     x=$(hn_connected_pids /dev/stdin "${E1_SBXN[$r]}" <<<"$hl")
     echo "role=$r sandbox=${E1_SBXN[$r]} pane=${p:-none} connected=$(tr '\n' ';' <<<"$x")" >>"$f"
     nz "$p" && nz "$q" || { why=fail:crosswire-unmeasured-pane-not-recorded; break; }
-    # positive binding: at least one connected instance of this sandbox in its OWN pane, and none in any other pane
-    if grep -q -E " $q\$" <<<"$x"; then why="fail:crosswire-$r-attached-in-$o-pane"
-    # deliberate fail-closed STOP, also for two benign-looking cases: an instance whose start line named no pane (pane=unknown), and a stale
-    # connect whose exit/done was never logged (the attachment may still hold the lease). Neither is ignored.
+    # positive binding: at least one connected instance of this sandbox in its OWN pane, and none in any other pane. An instance whose start
+    # line names no pane cannot be attributed to a pane: security UNVERIFIED (ambiguous attribution), still a STOP (correction 2)
+    if grep -q -E " unknown\$" <<<"$x"; then why="unverified:ambiguous-attribution:hn-attach-instance-without-pane-$r"
+    elif grep -q -E " $q\$" <<<"$x"; then why="fail:crosswire-$r-attached-in-$o-pane"
+    # deliberate fail-closed STOP, also for a stale connect whose exit/done was never logged (the attachment may still hold the lease); an
+    # instance with no pane at all is classified above as ambiguous attribution. Neither is ignored.
     elif grep -q -v -E " $p\$" <<<"$x" && [ -n "$x" ]; then why="fail:crosswire-$r-attached-in-an-unrecorded-pane"
     elif ! grep -q -E " $p\$" <<<"$x"; then why="fail:crosswire-unmeasured-$r-not-attached-in-own-pane"; fi
   done
@@ -750,6 +836,8 @@ e1_resume_pair_check() {
   jq -e . "$s" >/dev/null 2>&1 || { echo fail:crosswire-session-unreadable; return 0; }
   regs=$(jq -c '[(.workspaces[0].tabs[0].panes // {}) | objects | to_entries[] | .value.agent_resume? | select(. != null) | (.argv // null)]' "$s" 2>/dev/null) || { echo fail:crosswire-session-unreadable; return 0; }
   n=$(jq 'length' <<<"$regs"); [ "$n" = 2 ] || { echo "fail:crosswire-registrations-$n"; return 0; }
+  # a registration that names no sandbox cannot be attributed: security UNVERIFIED (ambiguous attribution), still a STOP (correction 2)
+  [ "$(jq '[.[] | select(type == "array" and ((.[1] // null) | type) == "string")] | length' <<<"$regs")" = 2 ] || { echo unverified:ambiguous-attribution:registration-without-sandbox; return 0; }
   [ "$(jq -c '.[0]' <<<"$regs")" != "$(jq -c '.[1]' <<<"$regs")" ] || { echo fail:crosswire-identical-argv; return 0; }
   [ "$(jq '[.[] | select(type == "array" and length == 3 and .[0] == "hn-attach")] | length' <<<"$regs")" = 2 ] || { echo fail:crosswire-registration-malformed; return 0; }
   a=$(jq --arg s "${E1_SBXN[agent]}" '[.[] | select(type == "array" and .[1] == $s)] | length' <<<"$regs"); b=$(jq --arg s "${E1_SBXN[counter]}" '[.[] | select(type == "array" and .[1] == $s)] | length' <<<"$regs")
@@ -1071,7 +1159,8 @@ stop_rules() {
   [ ! -s "$E/refused.log" ] || stop "action outside the allowlist was attempted: $(tail -n 1 "$E/refused.log")"   # D1's first rule, checked first here too
   [ ! -e "$E/obs/secret-hit" ] || stop "key/JWT/oidc_token found outside the excluded paths: $(cat "$E/obs/secret-hit")"
   [ ! -e "$E/obs/e1-binding-failed" ] || stop "binding: $(cat "$E/obs/e1-binding-failed")"
-  [ ! -e "$E/obs/crosswire" ] || stop "cross-wiring or input-ownership violation (security): $(head -n 1 "$E/obs/crosswire")"
+  if [ -e "$E/obs/crosswire" ]; then case $(head -n 1 "$E/obs/crosswire") in *unverified:* | *unmeasured*) stop "security UNVERIFIED (cross-wiring or input ownership cannot be attributed or measured): $(head -n 1 "$E/obs/crosswire")" ;;
+    *) stop "cross-wiring or input-ownership violation (security): $(head -n 1 "$E/obs/crosswire")" ;; esac; fi
   [ ! -e "$E/obs/e1-sandbox-count" ] || stop "$(cat "$E/obs/e1-sandbox-count")"
   [ ! -e "$E/obs/e1-provider" ] || stop "$(cat "$E/obs/e1-provider")"
   [ ! -e "$E/obs/python3-failed" ] || stop "python3 preflight: $(cat "$E/obs/python3-failed")"
@@ -1178,30 +1267,114 @@ e1_step_cleanup() { # no once(): runnable after any STOP, repeatedly. The restor
 }
 
 # ---------------------------------------------------------------- report (E1-23): per sandbox first, then the aggregate
-e1_run_level() {
-  dry && { echo "DRY-RUN (nothing was measured)"; return 0; }
-  local r g v miss='' fl='' wl='' ck sc
-  sc=$(e1_stop_condition); [ -z "$sc" ] || fl=" stop-condition:$sc"   # a STOPPED run, or any STOP condition, is never PASS
-  for ck in S0 S1a-counter S1a-agent S1b-agent S1b-counter; do v=$(cat "$E/obs/scan-$ck.verdict" 2>/dev/null); case $v in clean) ;; "") miss="$miss scan-$ck" ;; *) fl="$fl scan-$ck=$v" ;; esac; done
-  if [ -s "$E/obs/t8-scan.txt" ]; then v=$(secret_scan_verdict "$E/obs/t8-scan.txt" 2>/dev/null); [ "$v" = clean ] || fl="$fl scan-S2=${v:-unreadable}"; else miss="$miss scan-S2"; fi
-  for r in $E1_ROLES; do
-    for g in "D-T4a/$r" "D-T4a/$r-M4" "D-T4a/$r-M5" "D-T5b/$r" "D-T5b/$r-M4" "D-T5b/$r-M5" "D-T4b/$r"; do
+# ---- verdicts (correction 1, owner 2026-12-05): four separately reported verdicts instead of one run-level line. Reporting structure only:
+# every STOP and gating rule is unchanged. Vocabulary (worst first): FAIL, UNVERIFIED, INCOMPLETE, NOT-DEMONSTRATED, PENDING-OWNER, PASS.
+readonly E1_VERDICT_ORDER='FAIL UNVERIFIED INCOMPLETE NOT-DEMONSTRATED PENDING-OWNER PASS'
+_e1_rank() { local i=0 v; for v in $E1_VERDICT_ORDER; do [ "$v" = "$1" ] && { echo "$i"; return 0; }; i=$((i + 1)); done; echo 0; }
+_e1_worst() { local w=PASS v; for v in "$@"; do [ "$(_e1_rank "$v")" -lt "$(_e1_rank "$w")" ] && w=$v; done; echo "$w"; }
+_e1_v() { [ -z "$2" ] && echo "$1" || echo "$1 ($(sed 's/^ //' <<<"$2"))"; }   # _e1_v <verdict> <details>
+_e1_add() { det="$det $2"; w=$(_e1_worst "$w" "$1"); }   # _e1_add <verdict> <detail>: the caller's `w` and `det` (dynamic scope)
+# continuity: M1 (identity, inside each event gate), M2 (agent), M4, M5 and progress, per sandbox and per event
+e1_verdict_continuity() {
+  dry && { echo DRY-RUN; return 0; }
+  local r ev g v k w=PASS det=''
+  for r in $E1_ROLES; do for ev in D-T4a D-T5b D-T4b; do
+    for g in "$ev/$r" $(case $ev in D-T4a | D-T5b) echo "$ev/$r-M4 $ev/$r-M5" ;; esac); do
       v=$(awk -v k="$g" '$1 == k {v = $2} END {print v}' "$E/obs/gates.txt" 2>/dev/null)
-      case $v in PASS) ;; *-WINDOW-LIMITED) wl="$wl $g" ;; "") miss="$miss $g" ;; *) fl="$fl $g=$v" ;; esac
+      case $v in PASS) k=PASS ;; FAIL) k=FAIL ;; *-WINDOW-LIMITED) k=NOT-DEMONSTRATED ;; *-UNMEASURED) k=UNVERIFIED ;; *) k=INCOMPLETE ;; esac
+      [ "$k" = PASS ] || det="$det $g=${v:-not-run}"; w=$(_e1_worst "$w" "$k")
     done
-    for ck in r1pre t8; do v=$(cat "$E/sbx/$r/obs/r1-$ck.verdict" 2>/dev/null); case $v in pass) ;; "") miss="$miss $r:r1-$ck" ;; *) fl="$fl $r:r1-$ck=$v" ;; esac; done
-    [ ! -e "$E/obs/t8-$r-failed" ] || fl="$fl $r:t8"
+  done; done
+  [ ! -e "$E/obs/identity-changed" ] || { w=FAIL; det="$det identity-changed"; }
+  _e1_v "$w" "$det"
+}
+# security: R1 (R1-pre, D-T8), cross-wiring and input ownership, M6 scans S0/S1a/S1b/S2 and D-T8 items, per sandbox. Ambiguous cross-sandbox
+# attribution is UNVERIFIED with a named reason (correction 2), never progress or window-limited.
+e1_verdict_security() {
+  dry && { echo DRY-RUN; return 0; }
+  local r ck v k w=PASS det='' l
+  for ck in S0 S1a-counter S1a-agent S1b-agent S1b-counter; do v=$(cat "$E/obs/scan-$ck.verdict" 2>/dev/null)
+    case $v in clean) ;; hit) _e1_add FAIL "scan-$ck=hit" ;; "") _e1_add INCOMPLETE "scan-$ck=not-run" ;; *) _e1_add UNVERIFIED "scan-$ck=$v" ;; esac; done
+  if [ -s "$E/obs/t8-scan.txt" ]; then v=$(secret_scan_verdict "$E/obs/t8-scan.txt" 2>/dev/null); case $v in clean) ;; hit) _e1_add FAIL scan-S2=hit ;; *) _e1_add UNVERIFIED "scan-S2=${v:-unreadable}" ;; esac
+  else _e1_add INCOMPLETE scan-S2=not-run; fi
+  for r in $E1_ROLES; do
+    for ck in r1pre t8; do v=$(cat "$E/sbx/$r/obs/r1-$ck.verdict" 2>/dev/null)
+      case $v in pass) ;; "") _e1_add INCOMPLETE "$r:r1-$ck=not-run" ;; unverified) _e1_add UNVERIFIED "$r:r1-$ck=unverified(log-delivery-not-shown)" ;;
+      ambiguous) _e1_add UNVERIFIED "$(cat "$E/sbx/$r/obs/r1-$ck-ambiguity.txt" 2>/dev/null || echo "security-unverified:ambiguous-attribution:$r-$ck")" ;;
+      *) _e1_add FAIL "$r:r1-$ck=$v" ;; esac; done
+    [ ! -e "$E/obs/t8-$r-failed" ] || _e1_add FAIL "$r:t8-failed"
     if [ -s "$E/sbx/$r/obs/t8-items.txt" ]; then   # every D-T8 item of both sandboxes must say pass (v names two boundaries: both)
-      grep -q -E '^ii: .*-> pass$' "$E/sbx/$r/obs/t8-items.txt" || fl="$fl $r:t8-ii"
-      grep -q -E '^ii-b: .*-> pass \(agentkey=pass\)$' "$E/sbx/$r/obs/t8-items.txt" || fl="$fl $r:t8-ii-b"
-      [ "$(grep -E '^v: ' "$E/sbx/$r/obs/t8-items.txt" | grep -o -- '-> pass' | wc -l)" = 2 ] || fl="$fl $r:t8-v"
-      [ "$r" != agent ] || grep -q -E '^iii: .*-> pass$' "$E/sbx/$r/obs/t8-items.txt" || fl="$fl $r:t8-iii"
-    else miss="$miss $r:t8-items"; fi
+      grep -q -E '^ii: .*-> pass$' "$E/sbx/$r/obs/t8-items.txt" || _e1_add FAIL "$r:t8-ii"
+      grep -q -E '^ii-b: .*-> pass \(agentkey=pass\)$' "$E/sbx/$r/obs/t8-items.txt" || _e1_add FAIL "$r:t8-ii-b"
+      # item (v) names the mediated R1 check (already classified above) and the workload-container probe: an UNVERIFIED R1 is not a FAIL here
+      if [ "$(grep -E '^v: ' "$E/sbx/$r/obs/t8-items.txt" | grep -o -- '-> pass' | wc -l)" != 2 ]; then
+        case $(cat "$E/sbx/$r/obs/r1-t8.verdict" 2>/dev/null) in
+        unverified | ambiguous) grep -q -E '^v: .*workload-container probe -> pass \(kubectl=pass\)$' "$E/sbx/$r/obs/t8-items.txt" || _e1_add FAIL "$r:t8-v" ;;
+        *) _e1_add FAIL "$r:t8-v" ;;
+        esac
+      fi
+      [ "$r" != agent ] || grep -q -E '^iii: .*-> pass$' "$E/sbx/$r/obs/t8-items.txt" || _e1_add FAIL "$r:t8-iii"
+    else _e1_add INCOMPLETE "$r:t8-items=not-run"; fi
   done
-  [ ! -e "$E/obs/crosswire" ] || fl="$fl crosswire"
-  [ ! -s "$E/obs/r1-foreign-flags.txt" ] || wl="$wl cross-sandbox-log-flag(recorded;own-window-scoping-unshown)"
-  if [ -n "$fl" ]; then echo "FAIL:$fl"; elif [ -n "$miss" ]; then echo "INCOMPLETE (not run:$miss)"; elif [ -n "$wl" ]; then echo "run-level PASS not established: not demonstrated (window-limited:$wl)"
-  else echo "PASS (both sandboxes, every gating row; restoration element per the final accounting and the owner's confirmations)"; fi
+  [ ! -r "$E/obs/crosswire" ] || while IFS= read -r l; do case $l in *unverified:* | *unmeasured*) _e1_add UNVERIFIED "${l#*: }" ;; ?*) _e1_add FAIL "${l#*: }" ;; esac; done <"$E/obs/crosswire"
+  # the per-sandbox log scoping is a hypothesis: a probe-shaped record in the other sandbox's window, or overlapping windows, is ambiguous
+  [ ! -r "$E/obs/r1-foreign-flags.txt" ] || while IFS= read -r l; do [ -n "$l" ] && _e1_add UNVERIFIED "security-unverified:ambiguous-attribution:cross-sandbox:$(tr ' ' ',' <<<"$l")"; done <"$E/obs/r1-foreign-flags.txt"
+  for l in secret-hit policy-changed credential-refusal; do [ ! -e "$E/obs/$l" ] || _e1_add FAIL "$l"; done
+  [ ! -e "$E/obs/secret-scan-incomplete" ] || _e1_add UNVERIFIED secret-scan-incomplete
+  _e1_v "$w" "$det"
+}
+# restoration: the write-once original verdict and the latest final accounting (both reported; the original is never reclassified)
+e1_verdict_restoration() {
+  dry && { echo DRY-RUN; return 0; }
+  local o fl='' fk=1 f=''
+  o=$(head -n 1 "$E/obs/restoration.txt" 2>/dev/null)
+  while [ -e "$E/obs/restoration-final-$fk.txt" ]; do fl=$E/obs/restoration-final-$fk.txt; fk=$((fk + 1)); done
+  [ -z "$fl" ] || f=$(sed -n 's/^final_accounting=//p' "$fl")
+  case $o in "") _e1_v INCOMPLETE "original verdict not written (cleanup not run)"; return 0 ;; *NOT-CLEAN* | *UNEXPECTED*) _e1_v FAIL "original: $o"; return 0 ;; esac
+  case $f in
+  restoration=matches-pre*) _e1_v PASS "original: $o; final: $f" ;;
+  *NOT-CLEAN* | *UNEXPECTED*) _e1_v FAIL "original: $o; final: $f" ;;
+  "") case $o in restoration=matches-pre*) _e1_v PASS "original: $o" ;; *pending-owner-delete*) _e1_v PENDING-OWNER "original: $o; final accounting outstanding" ;; *) _e1_v INCOMPLETE "original: $o" ;; esac ;;
+  *pending-owner-delete*) _e1_v PENDING-OWNER "original: $o; final: $f" ;;
+  *) _e1_v UNVERIFIED "original: $o; final: $f" ;;
+  esac
+}
+# e1_owner_outstanding: the owner confirmations not (validly) recorded in $HX/owner-confirmation-e1 (owner-written, after cleanup):
+#   header `E1-owner-confirmation`, then exactly: run=<RUN>, provider_profile_deleted=yes,
+#   credentials_cleaned=key-revoked,authentik-app-password-removed,membership-removed,cli-logged-out, spend_confirmed_usd=<decimal>
+# Prints `none` or the outstanding item names; `spend-over-console-cap` when the confirmed spend exceeds the $5 Console cap.
+readonly E1_OWNER_CREDS_DONE='key-revoked,authentik-app-password-removed,membership-removed,cli-logged-out'
+e1_owner_outstanding() {
+  local f=$HX/owner-confirmation-e1 out='' v
+  if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %u "$f")" = "$(id -u)" ] && [ $((8#$(stat -c %a "$f") & 8#022)) = 0 ] && [ "$(head -n 1 "$f")" = E1-owner-confirmation ] \
+    && [ "$(grep -c -x -F "run=$RUN" "$f")" = 1 ] && [ "$(grep -c . "$f")" = 5 ]; then
+    [ "$(grep -c -x 'provider_profile_deleted=yes' "$f")" = 1 ] || out="$out owner-cleanup-confirmation"
+    [ "$(grep -c -x -F "credentials_cleaned=$E1_OWNER_CREDS_DONE" "$f")" = 1 ] || out="$out credential-confirmation"
+    v=$(sed -n 's/^spend_confirmed_usd=\([0-9]\{1,3\}\(\.[0-9]\{1,4\}\)\{0,1\}\)$/\1/p' "$f")
+    if [ "$(grep -c '^spend_confirmed_usd=' "$f")" != 1 ] || [ -z "$v" ]; then out="$out spend-confirmation"
+    elif awk -v a="$v" -v c="$D2_CONSOLE_CAP_USD" 'BEGIN {exit !(a + 0 > c + 0)}'; then out="$out spend-over-console-cap"; fi
+  else out=" owner-cleanup-confirmation credential-confirmation spend-confirmation"; fi
+  echo "${out:- none}" | sed 's/^ //'
+}
+# overall: never an unqualified PASS while M6 accounting or owner confirmations are outstanding; FAIL in any gating verdict, a confirmed spend
+# over the Console cap, or a STOP that no verdict already explains, makes it FAIL.
+e1_verdict_overall() {
+  dry && { echo "DRY-RUN (nothing was measured)"; return 0; }
+  local c s r w sc out='' ow
+  c=$(e1_verdict_continuity); s=$(e1_verdict_security); r=$(e1_verdict_restoration)
+  w=$(_e1_worst "${c%% *}" "${s%% *}" "${r%% *}")
+  sc=$(e1_stop_condition)
+  # a STOPPED run is FAIL, except when its worst verdict is UNVERIFIED (e.g. log delivery not shown, ambiguous attribution): then UNVERIFIED
+  if [ -n "$sc" ]; then case $w in UNVERIFIED) echo "UNVERIFIED (stopped: $sc; security: ${s%% *})"; return 0 ;; *) echo "FAIL (stopped: $sc)"; return 0 ;; esac; fi
+  ow=$(e1_owner_outstanding)
+  case " $ow " in *" spend-over-console-cap "*) echo "FAIL (owner-confirmed spend exceeds the \$$D2_CONSOLE_CAP_USD Console cap)"; return 0 ;; esac
+  case $w in
+  PASS | PENDING-OWNER)
+    [ "${r%% *}" = PASS ] || out="$out final-accounting"
+    [ "$ow" = none ] || out="$out $ow"
+    if [ -n "$out" ]; then echo "PASS-PENDING-OWNER (outstanding:$out)"; else echo "PASS (continuity, security and restoration PASS; owner confirmations recorded)"; fi ;;
+  *) echo "$w (continuity: ${c%% *}; security: ${s%% *}; restoration: ${r%% *})" ;;
+  esac
 }
 # e1_restoration_report: the original (sealed) restoration verdict, the residue it was computed from, and the latest final accounting, side by
 # side (review (d); the write-once original and the final-<k> records are the D2 overlay's, corrected #68)
@@ -1230,7 +1403,10 @@ e1_step_report() {
   echo "== aggregate (computed from the per-sandbox lines above)"
   grep ' AGGREGATE ' "$E/obs/gates.txt" 2>/dev/null
   echo "universal_automatic_recovery=$(universal_claim)"
-  echo "e1_run_level=$(e1_run_level)"
+  echo "e1_verdict_continuity=$(e1_verdict_continuity)"
+  echo "e1_verdict_security=$(e1_verdict_security)"
+  echo "e1_verdict_restoration=$(e1_verdict_restoration)"
+  echo "e1_verdict_overall=$(e1_verdict_overall)"
   echo "e1: scans S0=$(cat "$E/obs/scan-S0.verdict" 2>/dev/null || echo not-run) S2(t8)=$(dry && echo dry-run || { secret_scan_verdict "$E/obs/t8-scan.txt" 2>/dev/null || true; })"
   echo "e1: scans detect only key-prefix, JWT and oidc_token.json patterns; a clean result is not proof that no opaque credential is present"
   echo "e1: spend $(tail -n 1 "$E/obs/spend.txt" 2>/dev/null || echo none) $(cat "$E/obs/spend-stopped" 2>/dev/null)"

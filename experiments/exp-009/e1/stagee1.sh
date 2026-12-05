@@ -14,7 +14,8 @@
 #   r1pre      R1-pre per sandbox (mediated X5 + C-04b logs + validated node-clock window + probe-window ledger), gating
 #   t4a t5b t4b   the three events (design 3.2): D-T4a restart on H_A, D-T5b upgrade H_A -> H_B, D-T4b forced deletion on H_B
 #   t8         D-T8 per sandbox, gating; S2 once
-#   cleanup    both sandboxes (identity-guarded), PVC disappearance, namespace, inventory, restoration (D2)
+#   cleanup    both sandboxes (identity-guarded), PVC disappearance, namespace, inventory, the write-once original restoration verdict (D2)
+#   final      after the OWNER's provider/profile and credential cleanup: the separate READ-ONLY final accounting (nothing is deleted)
 #   report     per sandbox first, then the aggregate
 #   all        (dry-run/stub-exec only) every step above in order
 #
@@ -57,13 +58,13 @@ e1_bind_load
 _why=$(e1_bind_check)
 if [ "$_why" != ok ]; then
   echo "$_why" >"$E/obs/e1-binding-failed"
-  case $STEP in cleanup | report) echo "E1 binding: $_why (recorded; $STEP still runs)" >&2 ;; *) stop "E1 binding: $_why (approval-bound role, sandbox, expected key form and executable per sandbox)" ;; esac
+  case $STEP in cleanup | final | report) echo "E1 binding: $_why (recorded; $STEP still runs)" >&2 ;; *) stop "E1 binding: $_why (approval-bound role, sandbox, expected key form and executable per sandbox)" ;; esac
 fi
 unset _why
 
 e1_run_step() {
   STEP=$1
-  case $1 in cleanup | report) ;; *) [ ! -e "$E/STOPPED" ] || fail "a previous step stopped: $(cat "$E/STOPPED")" ;; esac
+  case $1 in cleanup | final | report) ;; *) [ ! -e "$E/STOPPED" ] || fail "a previous step stopped: $(cat "$E/STOPPED")" ;; esac
   case $1 in
   create-a) e1_kata_passed counter || fail "run create-b first (the provider-less counter is created first)" ;;
   attach) e1_kata_passed counter && e1_kata_passed agent || fail "both sandboxes must have passed their Kata gate (create-b, create-a)" ;;
@@ -74,14 +75,14 @@ e1_run_step() {
   esac
   case $1 in t5b) [ -e "$E/done-t4a" ] || fail "run t4a first" ;; t4b) [ -e "$E/done-t5b" ] || fail "run t5b first (D-T4b acts on H_B)" ;; t8) [ -e "$E/done-t4b" ] || fail "run t4b first" ;; esac
   case $1 in
-  pre) step_pre ;; apply) step_apply ;; net) step_net ;; idp) step_idp ;; herdr) step_herdr ;;
+  pre) step_pre; e1_baseline_check ;; apply) step_apply ;; net) step_net ;; idp) step_idp ;; herdr) step_herdr ;;
   scan0) once scan0; e1_as agent d2_step_scan0 ;;
   create-b) e1_step_create counter ;; create-a) e1_step_create agent ;;
   attach) e1_step_attach ;; r1pre) e1_step_r1pre ;;
   t4a) once t4a; e1_event D-T4a graceful ;;
   t5b) once t5b; e1_event D-T5b image "$IMG_HB" ;;
   t4b) once t4b; e1_event D-T4b forced ;;
-  t8) e1_step_t8 ;; cleanup) e1_step_cleanup ;; report) e1_step_report ;;
+  t8) e1_step_t8 ;; cleanup) e1_step_cleanup ;; final) e1_step_final ;; report) e1_step_report ;;
   *) echo "unknown E1 step $1" >&2; exit 2 ;;
   esac
 }
