@@ -5,12 +5,17 @@
 - **Date:** 2026-12-04
 - **Evidence:** [EXP-006](../experiments/06-isolated-execution.md), [EXP-008](../experiments/08-openshell-execution.md) Stages A–D2;
   tracking [#39](https://github.com/jlaska/herdrnetes/issues/39), epic [#1](https://github.com/jlaska/herdrnetes/issues/1).
+  Offline research inputs (not evidence of live behaviour): [workspace storage (#75)](../../experiments/exp-009/research/workspace-storage.md),
+  [Herdr integration (#77)](../../experiments/exp-009/research/herdr-integration.md); design
+  [EXP-009](../experiments/09-multi-sandbox.md) (#73); D2 as in [PR #68](https://github.com/jlaska/herdrnetes/pull/68) **as hardened
+  by [#76](https://github.com/jlaska/herdrnetes/issues/76)** (hardening in progress). Package issue [#74](https://github.com/jlaska/herdrnetes/issues/74).
 - **Relationship to ADR-0001:** if accepted, it would supersede ADR-0001 decision 4 (accept agent interruption on Herdr pod
-  replacement) and part of decision 6 (defer OpenShell/Kata) for agent execution. Decision 3 (the shared workspace PVC) would be
-  revisited, not silently replaced (see Consequences). Decisions 1, 2 and 5 are unaffected.
+  replacement) and part of decision 6 (defer OpenShell/Kata) for agent execution. Decision 3 (the shared workspace PVC) would no
+  longer describe where *agents* work, because Herdr no longer hosts them (decision 5 below); it stays in force for Herdr-resident
+  use and for Herdr's own state volume. REQ-004 is not changed (Consequences). Decisions 1, 2 and 5 are unaffected.
 
-Labels: **DEM** demonstrated (observed evidence, scope stated), **HYP** hypothesis (not yet tested), **FUT** future requirement,
-**P** proposal.
+Labels: **DEM** demonstrated (observed evidence, scope stated), **SRC** source-verified at a pinned tag (read, not run),
+**HYP** hypothesis (not yet tested, including inference from source), **FUT** future requirement, **P** proposal.
 
 ## Context
 
@@ -41,6 +46,9 @@ arrangement this ADR proposes:
 
 ## Decision (P)
 
+In one line: **OpenShell owns the process, the agent owns the conversation, Herdr owns a disposable attachment and the user
+interface, and a provider owns the inference credential.** Workspace ownership is decision 5.
+
 1. **The agent process is owned by OpenShell.**
    - Each agent runs as the canonical main process of its own OpenShell sandbox, using the Kubernetes driver and the Kata
      RuntimeClass, from an immutable pinned agent image.
@@ -56,17 +64,41 @@ arrangement this ADR proposes:
      interface and runs `openshell sandbox connect` as a child.
    - After any Herdr restart, upgrade, rollback or pod replacement, Herdr retypes the registered command and the pane reattaches.
    - The attachment is never the source of truth for whether the agent is alive. The gateway's sandbox state is.
+   - The resume command is a documented Herdr feature (0.9.2+; SRC `agent_resume.rs`), so this needs no Herdr change or fork.
 4. **Credentials are owned by OpenShell providers.**
    - Model credentials reach agents only as placeholders, resolved by the gateway proxy. The key value never enters the Herdr pod.
    - Herdr holds its own gateway client identity. In the D2 audit, Herdr's sessions came from a principal distinct from the
      operator's; mapping that principal to the Herdr service account is INF, confirmed privately by the owner.
-5. **Workspace lifecycle is not decided by this ADR.**
-   - Today each sandbox gets its own default PVC (FIND-099).
-   - ADR-0001's single shared workspace PVC and REQ-010's per-repository PVCs remain open. The proposed EXP-009 only studies
-     per-repository attachment offline (E0) and keeps per-sandbox default PVCs, so **the integrated MVP's workspace question
-     stays open after EXP-009.**
+   - Keeping the key out of the pod does **not** stop a compromised Herdr from causing proxied model calls (see Security
+     limitations and the proposed requirement).
+5. **Workspace ownership (P; default for the integrated MVP, not yet validated for repositories).**
+   - **Default:** each sandbox owns its default per-sandbox PVC at `/sandbox`. The agent hydrates repositories into it, and
+     durability beyond the sandbox is **Git push** to the remote. Needs no gateway change, RBAC or GitOps change (SRC, #75). The
+     PVC carries state (FIND-099/100 DEM, n=1; D1/D2 ran on it); in-sandbox hydration was not run in any sandbox, and delivery of
+     a scoped Git credential and egress into a sandbox is open (EXP-004; HYP).
+   - Herdr mounts no agent workspace. EXP-005's finding that a PVC cannot be added to a running Herdr pod (FIND-061) therefore
+     does not constrain agent workspaces. Herdr keeps its own state PVC.
+   - **Deferred, owner-gated:** a pre-created, labelled external PVC per repository, attached by name with `--driver-config-json`,
+     for retention beyond the sandbox or REQ-010's independent per-repository lifecycle. It requires the **gateway-wide**
+     `allow_driver_config = true`, which widens what workspace role `user` (Herdr's identity) can do. Any mount at or under
+     `/sandbox` also **removes** the default PVC and its seed (SRC), so agent HOME and transcripts would need their own mount.
+     Not enabled by this ADR or by EXP-009.
+   - Per-repository PVCs (REQ-010), shared-PVC `subPath`, RWX and Agent Sandbox native claims are **not** chosen (Alternatives).
+   - So the question stays open for REQ-010 and for workspace retention. EXP-009 uses default PVCs only and does not validate
+     repository hydration.
 6. **Herdr upgrades are expected to become non-disruptive for agents** (n=1 evidence per event type). OpenShell gateway and
    workload changes remain disruptive and need their own procedure (see Failure domains).
+7. **Herdr integration surface: upstream Herdr, no required plugin, service or fork (P).**
+   - `hn-attach` is the **sole attach primitive**. It cannot move into a plugin: it owns the identity baseline, fail-closed refusal,
+     exit classification and the credential allowlist, and plugin panes are not restored after a server restart (SRC by absence of
+     any persisted plugin-pane entrypoint, plus a third-party spike's statement; not tested, HYP-1 in #77).
+   - A **thin, read-mostly plugin** (static action, keybinding, picker that opens a pane running `hn-attach` with a distinct cwd) is
+     an **optional UX layer**, deferred past EXP-009. It must not create, stop or delete sandboxes. It adds no isolation: a plugin
+     runs in the Herdr pod with the pod's credential.
+   - **Plugin-owned lifecycle** (the Blaxel/Boxers model) and a **Herdr fork or provider interface** are rejected. Herdr 0.9.5 has
+     no sandbox-provider interface (SRC), and no requirement is uniquely met by a fork.
+   - A **service/broker** is justified only by the least-privilege requirement below, not by Herdr integration. It is a separate
+     decision.
 
 ## Failure domains and recovery expectations
 
@@ -79,6 +111,9 @@ arrangement this ADR proposes:
 | Workload pod deletion | The process is lost. The sandbox fails closed; durable state may allow a `--resume` with human confirmation | **DEM** fail-closed (FIND-090); resume n=1 (FIND-099/100) |
 | Node loss, gateway OOM | Unknown; presumably like workload deletion | **Untested** |
 | Full-cluster shutdown and hibernation | Unknown | **FUT** (REQ-012, EXP-007; no evidence) |
+| Sandbox deletion (including any "replace the sandbox" flow) | The default workspace PVC is deleted with it (owner-reference garbage collection; no retain option at the pin). Unpushed work and the transcripts on that volume are lost | **SRC** (#75); not separately observed (#75's claim that Stage B/C cleanup showed it is not backed by a recorded finding); mitigation is push before delete, and stop/start for restarts |
+| External PVC (if ever enabled): label removed or PVC deleted or recreated (new UID) under a **running** sandbox | The gateway's admission re-check (30 s) suspends the sandbox: the agent process ends. A recreated PVC of the same name cannot be reused by an existing sandbox | **SRC** (#75), untested; relevant only if the deferred route is taken |
+| Herdr restart with a plugin-opened pane (if a plugin is ever added) | Plugin panes are not restored; the pane returns as a shell. Recovery depends on the resume registration, not the plugin | **SRC** by absence of persisted plugin-pane state; **HYP** that a plugin-opened pane registers and restores like a manual one (#77 HYP-1) |
 | Several sandboxes under one Herdr; lifecycle reconciliation; automatic reconnection after sandbox replacement | Unknown | **HYP/FUT**. Proposed next experiment |
 
 ## Alternatives considered
@@ -90,7 +125,14 @@ arrangement this ADR proposes:
 | C. A custom agent-pod controller or `agent-runner` | Full control. Large build and review surface; duplicates OpenShell | Deferred by AGENTS.md until requirements emerge |
 | D. OpenShell without Kata (runc) | Fewer prerequisites. Weaker isolation; REQ-013 still open | Kata ran in D1 and D2 with a Kata gate at `create`; keep it unless evidence says otherwise |
 | E. Herdr creating and managing sandboxes | One control surface. Couples agent lifecycle to Herdr's again | Contradicts "disposable client". Note that Herdr's credential already *permits* this (decision 1); the choice is a convention |
-| F. An attach-only broker pod (STAGE-D Option B) | Moves the gateway credential out of the Herdr pod; panes reach only allowlisted sandboxes | A narrower blast radius than role `user`. One more component; not built or tested. **Candidate for the future credential-scoping work** |
+| F. An attach-only broker pod (STAGE-D Option B) | Moves the gateway credential out of the Herdr pod; panes reach only allowlisted sandboxes | A narrower blast radius than role `user`. One more component; not built or tested; whether OpenShell 0.1.9 lets a broker relay an interactive session without becoming a PTY proxy is unproven (HYP-8, #77). **The only candidate for the proposed least-privilege requirement; orthogonal to Herdr integration** |
+| G. A thin read-mostly Herdr plugin in front of `hn-attach` | Picker, keybinding, automatic distinct cwd. Cannot replace resume (plugin panes are not restored) | **Optional UX, deferred past EXP-009**: adds an unvalidated launch path to the thing under test and no isolation. Parity with a manual pane is HYP |
+| H. Plugin-owned sandbox lifecycle (Blaxel/Boxers model) | Single-surface UX | Contradicts decision 1 and makes create/delete the routine path for the broad credential. Rejected |
+| I. Fork Herdr or add a sandbox-provider interface | Native integration | None exists at 0.9.5 (SRC); breaks the pinned-upstream image rule; no requirement uniquely needs it. Rejected |
+| J. External labelled PVC per repository (or per agent), attached by name | Workspace outlives the sandbox; per-repository lifecycle (REQ-010) | **Deferred, owner-gated.** Needs gateway-wide `allow_driver_config` (widens role `user`), per-PVC labels, a second mount for HOME and transcripts, and is untested under Kata. Retention is its only advantage over default PVC plus push |
+| K. One shared PVC with `subPath` per sandbox or repository | Matches ADR-0001's single PVC | **Rejected** for sandboxes: RWO single-node attach (FIND-063) with no node affinity in the driver, Kata documents `subPath` as unsupported, and it needs `allow_driver_config` |
+| L. RWX (NFS) workspace volume | Cross-node sharing | **Deferred**: visibility lag, lost unlocked appends, slow Git, teardown errors on this cluster (FIND-066..070); Kata plus NFS untested |
+| M. Agent Sandbox native claims, templates, warm pools | Native volume policy | **Not reachable**: the OpenShell 0.1.9 driver renders `Sandbox` objects directly and never uses claims or templates (SRC) |
 
 ## Security limitations and deferred validation
 
@@ -100,13 +142,19 @@ arrangement this ADR proposes:
 - **The credential scans match patterns only.** They detect key prefixes, JWTs and `oidc_token.json`; opaque secrets are not
   detected.
 - **The agent's key form is a launch-time record**, not a live per-process read, and PID 1's environment was unreadable.
+- **Plugins add no boundary.** Herdr does not sandbox plugins, and a plugin runs with the pod's full environment, including the
+  gateway credential; `herdr plugin install` clones a repository and runs build commands, which conflicts with immutable images
+  unless a plugin is baked in (SRC/DOC, #77).
+- **`allow_driver_config` is gateway-wide and widens role `user`** (SRC, #75). It lets Herdr's identity, or any CLI-login holder,
+  create sandboxes that mount any approved PVC read-write and set scheduling constraints; the per-PVC label is the only control.
+  This ADR does not enable it, and every sandbox created with driver config must be deleted before it is turned off.
 - **Herdr holds a gateway client credential**, an OIDC client in the attach children's environment (STAGE-D2 R-4).
   - Compromising the Herdr pod gives workspace role `user` over every sandbox in its workspace: typing into agents, exec, create,
     delete, stop and start sandboxes, and attach or detach providers.
   - It can use the credential proxy as a **key oracle** for the allowed endpoint, and read transcripts and repositories.
   - The key value itself never enters the pod.
   - Each attachment's 24 h session token appears in `ps`, and the CLI does not revoke it on exit.
-  - Scoping (per-sandbox attach, or the broker of Alternative F) is **FUT**.
+  - Scoping (per-sandbox attach, or the broker of Alternative F) is **FUT**, tracked by the proposed requirement below.
 - **The gateway is a single point of control.** Its audit logs (OCSF on stdout) do not survive pod restarts.
 - **Node prerequisites:** Kata needs node configuration. The Talos `ptrace_scope` relaxation (REQ-013) is still in place.
 - **All results are n=1** on one cluster with OpenShell 0.1.9, Agent Sandbox 1.0.12 and Herdr 0.9.4/0.9.5, against
@@ -118,7 +166,10 @@ arrangement this ADR proposes:
 - No multi-tenant or untrusted-human access. Herdr remains a single trusted operator's client.
 - No sandbox creation, deletion or scheduling by Herdr.
 - No agent-runner integration.
-- No decision on per-repository versus shared workspace storage, or on hibernation.
+- No per-repository PVCs, shared workspace PVC, RWX or `allow_driver_config` now; no repository hydration or Git credential
+  delivery design; no backup design (#33). No decision on hibernation.
+- No Herdr plugin, broker, service or fork is built or authorized; no change to OpenShell roles, policies or the gateway.
+- Herdr's sidebar status for attached panes is a static `idle` (known gap, HYP that `HERDR_AGENT` or metadata could improve it).
 
 ## Consequences
 
@@ -127,8 +178,11 @@ arrangement this ADR proposes:
     traceability rule.
   - Herdr upgrades are expected to be decoupled from agents (n=1 per event type).
   - Operations gain a gateway, an Agent Sandbox controller, a Kata RuntimeClass and provider credentials to run, upgrade and audit.
-  - ADR-0001 decision 4 and the OpenShell/Kata part of decision 6 would be superseded, and decision 3 (workspace storage)
-    revisited.
+  - ADR-0001 decision 4 and the OpenShell/Kata part of decision 6 would be superseded. Decision 3 (shared workspace PVC) would no
+    longer apply to agents, which would use per-sandbox PVCs; it would still apply to Herdr-resident use and Herdr's state volume.
+    REQ-004 (Agreed: one shared workspace PVC for the initial trusted implementation) is not edited here; whether to amend or
+    supersede it for the agent path is an owner decision. ADR-0001 itself is unchanged.
+  - A workspace is owned by its sandbox. Unpushed work is lost on sandbox deletion, so operations must verify the push first.
   - `docs/architecture.md` (its lifecycle-separation paragraph is stale relative to EXP-008) and
     `docs/experiments/08-openshell-execution.md` would reference this ADR in a follow-up.
 - **Risks:**
@@ -137,6 +191,8 @@ arrangement this ADR proposes:
   - A single gateway.
   - Unvalidated multi-sandbox behaviour.
   - The unmeasured live sandbox-side security boundary in D2.
+  - Everything in the offline research (#75, #77) is source reading at pinned tags, not observation; mounting an external PVC under
+    Kata, plugin-launch parity and in-sandbox hydration are untested.
 
 ## Revisit
 
@@ -145,4 +201,23 @@ Revisit if any of the following happens:
 - the R1 live verification or M6 fails;
 - several sandboxes under one Herdr show reattach interference;
 - OpenShell or Herdr removes the interfaces used here: `sandbox connect`, the resume report, or provider placeholders;
-- the owner sets workspace or hibernation requirements that this ownership model cannot meet.
+- the owner sets workspace or hibernation requirements that this ownership model cannot meet, including workspace retention
+  beyond the sandbox (which would activate Alternative J) or OpenShell adding a retain/snapshot option for default workspaces;
+- a defect in the validated resume path that only a plugin or an upstream change can fix.
+
+## Proposed requirement (not in `docs/requirements.md`; agent-proposed for owner review)
+
+**Candidate production-readiness requirement (ID to be assigned by the owner; status Future/Candidate):** *The agent-attachment
+path and the model-inference path shall follow least privilege. (1) A client that only attaches terminals to agent sandboxes shall
+hold a credential that permits attach to an allowlisted set of sandboxes and nothing else: no exec, no create/delete/stop/start, no
+provider attach/detach, no `UpdateSandbox`, no `ExposeService`. (2) A compromised attach client shall not be able to induce
+unbounded proxied model calls: inference access shall be constrained (for example by per-sandbox policy, rate or spend limits, or
+endpoint scope) independently of key secrecy.*
+
+- **Why.** OpenShell v0.1.9 role `user`, which `CreateSshSession` needs, permits much more than attach (SRC; STAGE-D proposal 4.1).
+  Hiding the key value (decision 4) does not prevent a compromised Herdr from typing into agents or causing proxied model calls.
+  Both are accepted risks of the trusted MVP, not production-ready.
+- **Status of evidence.** The breadth of `user` is source-read (STAGE-D proposal 4.1); no negative test of a non-attach call from the Herdr identity was run. A narrower
+  credential or a broker relay is **unproven** (#77 HYP-8), so the first step is an offline source study, not a broker.
+- **Not done here.** No broker, role, policy or allowlist change is made or authorized. The candidate mechanism is Alternative F.
+  Traceability if adopted: REQ-011, ADR-0002 Security limitations.
