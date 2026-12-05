@@ -708,5 +708,70 @@ hasnt "  ...the run namespace is kept while a sandbox is not confirmed gone" "de
 from t8; touch "$SIM/a/delete-fail"; r=$(runstep cleanup); chk "a failed delete of S-A: cleanup incomplete" 1 "$r"; chk "  ...S-B is still deleted" 1 "$(grep -c -x "sandbox delete --workspace exp008d $SB" "$SIM/openshell-calls-all")"
 from attach; touch "$SIM/a/no-records"; runstep r1pre >/dev/null; r=$(runstep cleanup); chk "cleanup after an R1-pre STOP deletes both sandboxes" 2 "$(grep -c '^sandbox delete' "$SIM/openshell-calls-all")"
 
+echo "== 11. round 7: owner provider script for E1, authenticated final accounting before operator credential revocation"
+OW=$E1D/owner/owner-provider-e1.sh OW2=$D/d2/owner/owner-provider-d2.sh
+[ -x "$OW" ] && ok "owner-provider-e1.sh is executable" || bad "owner-provider-e1.sh not executable"
+bash -n "$OW" && ok "owner-provider-e1.sh: bash -n" || bad "owner-provider-e1.sh: bash -n"
+SCB=$(command -v shellcheck || true)
+if [ -n "$SCB" ]; then EXO=$(shellcheck -S error "$OW" 2>&1); [ -z "$EXO" ] && ok "shellcheck -S error clean (owner-provider-e1.sh)" || bad "shellcheck owner script: $(head -n 5 <<<"$EXO")"; else SKIP=$((SKIP + 1)); echo "SKIP shellcheck not on PATH"; fi
+chk "owner script: same interpreter line as the D2 script" "$(head -n 1 "$OW2")" "$(head -n 1 "$OW")"
+# the pinned code diff: with comment lines removed, the two scripts differ in exactly these lines (everything else, the CLI sha pin, clean_cli,
+# the `read -r -s` key read and its format check, the subshell export, `unset K` and the provider create call, is byte-for-byte the D2 text)
+CD=$(diff <(grep -v '^#' "$OW2") <(grep -v '^#' "$OW") | grep '^[<>]')
+CDX='< HERE=$(cd "$(dirname "$(realpath "$0")")/../../.." && pwd)   # experiments/exp-008
+> HERE=$(cd "$(dirname "$(realpath "$0")")/../../../exp-008" && pwd)   # experiments/exp-008
+<   V=$HX/run-d2/$RUN/e/obs/scan-S0.verdict
+>   V=$HX/run-e1/$RUN/e/obs/scan-S0.verdict; B=$HX/run-e1/$RUN/e/obs/baseline-check.txt
+<   IFS= read -r -s -p "Paste the dedicated EXP-008 Stage D2 API key (input hidden): " K; echo
+>   grep -q -x '"'baseline=clean'"' "$B" 2>/dev/null || { echo "refusing: the OD-9g clean-baseline verification of RUN $RUN is not recorded as baseline=clean ($B); run the harness '"'pre'"' step first" >&2; exit 1; }
+>   IFS= read -r -s -p "Paste the dedicated EXP-009 E2 API key (input hidden): " K; echo'
+chk "owner script: the code differs from the D2 script in exactly the intended lines (HERE, S0 gate path, baseline gate, prompt)" "$CDX" "$CD"
+for k in 'CLI_SHA=2db8e54f63feebe9f994efaf6004bbd45c55bc70ea455eda42fe82a0ea7c7e69' 'clean_cli() {' 'export ANTHROPIC_API_KEY="$K"; unset K; KEEP_KEY=1' "[[ \$K =~ ^sk-ant-[A-Za-z0-9_-]{20,}\$ ]]" 'clean_cli provider create --workspace "$WS" --name "$PROV" --type "$PROF" --credential ANTHROPIC_API_KEY'; do
+  ka=$(grep -F -e "$k" "$OW2" | head -n 1); kb=$(grep -F -e "$k" "$OW" | head -n 1)
+  [ -n "$ka" ] && [ "$ka" = "$kb" ] && ok "owner script: key-handling line byte-identical to the D2 script: ${k:0:44}" || bad "owner script: key-handling line differs: $k"; done
+[ "$(grep -c 'run-d2' "$OW")" = 0 ] && ok "owner script: no run-d2 anywhere (never reads a D2 run's evidence)" || bad "owner script mentions run-d2"
+grep -q -F 'V=$HX/run-e1/$RUN/e/obs/scan-S0.verdict' "$OW" && grep -q -F 'B=$HX/run-e1/$RUN/e/obs/baseline-check.txt' "$OW" && ok "owner script: gates read the E1 evidence tree (D1_RUNDIR=run-e1, as stagee1.sh sets it)" || bad "owner script gate path"
+grep -q -x 'D1_RUNDIR=run-e1; export D1_RUNDIR' "$E1D/stagee1.sh" && ok "stagee1.sh writes its evidence under run-e1" || bad "stagee1.sh D1_RUNDIR"
+# the baseline line the owner gate requires is the one e1_baseline_check writes, and the S0 verdict word is the one the harness writes
+has "owner script: the gate's baseline line is the one e1_baseline_check writes" "baseline=" "$(grep -F 'echo "baseline=' "$E1D/lib-e1.sh")"
+HEREP=$(cd "$E1D/owner/../../../exp-008" && pwd); [ "$HEREP" = "$X8" ] && [ -f "$HEREP/stage-c/task/profile-claude-code-exp008c.yaml" ] && ok "owner script: HERE (../../../exp-008 from e1/owner) is experiments/exp-008 and holds the Stage C profile" || bad "owner script HERE path"
+PN=$(L1 stub-exec 'echo "$D2_PROVIDER $D2_PROFILE"' 2>&1 | tail -n 1); chk "owner script: provider and profile names are exactly what the E1 harness expects" "$PROV claude-code-exp008c" "$PN"
+grep -q -F 'PROV=exp008d-$RUN-anthropic' "$OW" && grep -q -F 'PROF=claude-code-exp008c' "$OW" && grep -q -F 'GW=exp008d WS=exp008d' "$OW" && ok "owner script: PROV, PROF, GW and WS match" || bad "owner script names"
+# executable refusals (temporary HOME; the pinned CLI sha256 is checked before the S0 gate and that order is unchanged)
+OH=$(mktemp -d "$SC/ownhome.XXXXXX"); mkdir -p "$OH/.cache/hxd"
+o=$(env -i HOME="$OH" PATH=/usr/bin:/bin bash "$OW" 2>&1 </dev/null); rc=$?; chk "owner script: no RUN prints usage, rc 2" 2 "$rc"; has "  ...usage names the E1 script" "owner-provider-e1.sh <RUN> list" "$o"
+o=$(env -i HOME="$OH" PATH=/usr/bin:/bin bash "$OW" 1128-1200 create 2>&1 </dev/null); rc=$?; chk "owner script: no site-d1.env: refused (rc 2: set -e on the unchanged D2 sed pipeline, as in D2)" 2 "$rc"; hasnt "  ...no key prompt was reached" "Paste the dedicated" "$o"
+printf '#!/bin/sh\nexit 0\n' >"$OH/fakecli"; chmod +x "$OH/fakecli"; echo "OPENSHELL_BIN=$OH/fakecli" >"$OH/.cache/hxd/site-d1.env"
+o=$(env -i HOME="$OH" PATH=/usr/bin:/bin bash "$OW" 1128-1200 create 2>&1 </dev/null); rc=$?; chk "owner script: an unpinned CLI is refused before anything else, rc 1" 1 "$rc"; has "  ...CLI sha256 mismatch" "CLI sha256 mismatch" "$o"
+
+# final accounting: one authenticated read-only probe BEFORE any k is claimed
+fin() { ls -d "$Ee"/inv/final-* 2>/dev/null | wc -l; }; finr() { ls "$Ee"/obs/restoration-final-*.txt 2>/dev/null | wc -l; }
+from t8; r=$(runstep cleanup); chk "round 7: cleanup (sealed original verdict) for the final-probe cases" 0 "$r"
+: >"$SIM/a/providers"; printf 'ID TYPE\n' >"$SIM/a/profiles"
+O0=$(cat "$Ee/obs/restoration.txt"); ND=$(grep -c 'sandbox delete' "$SIM/openshell-calls-all"); NK=$(grep -c ' delete ' "$SIM/kubectl-calls")
+RFS="final refused: operator CLI listing failed (authenticated inventory must precede operator credential revocation and logout); nothing recorded"
+touch "$SIM/h/fail-sandbox-list"; r=$(runstep final); RF=$(cat "$SC/step.out")
+chk "final with a failing operator listing is refused (rc 4)" 4 "$r"; has "  ...the named refusal reason" "$RFS" "$RF"
+chk "  ...no inv/final-<k> directory was claimed" 0 "$(fin)"; chk "  ...no restoration-final-<k> was written" 0 "$(finr)"
+[ ! -e "$Ee/STOPPED" ] && ok "  ...it is a refusal, not a STOP (the final stays repeatable)" || bad "STOPPED written by a refused final"
+chk "  ...the sealed original verdict is untouched" "$O0" "$(cat "$Ee/obs/restoration.txt")"
+chk "  ...it deletes nothing (openshell, kubectl)" "$ND/$NK" "$(grep -c 'sandbox delete' "$SIM/openshell-calls-all")/$(grep -c ' delete ' "$SIM/kubectl-calls")"
+printf 'unauth-rc0' >"$SIM/h/fail-sandbox-list"; r=$(runstep final); RF=$(cat "$SC/step.out")
+chk "final whose listing prints an Unauthenticated message (rc 0) is refused too (rc 4)" 4 "$r"; has "  ...the named refusal reason" "$RFS" "$RF"
+chk "  ...no inv/final-<k> directory" 0 "$(fin)"; chk "  ...no restoration-final-<k>" 0 "$(finr)"
+rm -f "$SIM/h/fail-sandbox-list"; r=$(runstep final); CO=$(cat "$SC/step.out")
+chk "final with a working operator listing completes (rc 0)" 0 "$r"; chk "  ...restoration-final-1 written" 1 "$(finr)"; chk "  ...inv/final-1 claimed" 1 "$(fin)"
+has "  ...PASS-class final accounting: matches-pre" "final_accounting=restoration=matches-pre" "$(cat "$Ee/obs/restoration-final-1.txt")"
+chk "  ...the sealed original verdict is still untouched" "$O0" "$(cat "$Ee/obs/restoration.txt")"
+F1=$(cat "$Ee/obs/restoration-final-1.txt"); I1=$(cat "$Ee/inv/final-1/sandboxes.txt")
+touch "$SIM/h/fail-sandbox-list"; r=$(runstep final); RF=$(cat "$SC/step.out")
+chk "a later final after operator logout (listing fails) is refused (rc 4)" 4 "$r"; has "  ...the named refusal reason" "$RFS" "$RF"
+chk "  ...no second inv/final-<k>" 1 "$(fin)"; chk "  ...no second restoration-final-<k>" 1 "$(finr)"
+chk "  ...the earlier restoration-final-1 is unchanged" "$F1" "$(cat "$Ee/obs/restoration-final-1.txt")"; chk "  ...the earlier inv/final-1 is unchanged" "$I1" "$(cat "$Ee/inv/final-1/sandboxes.txt")"
+r=$(runstep report); has "  ...the report still uses the valid earlier final accounting" "restoration=matches-pre" "$(cat "$SC/step.out")"
+rm -f "$SIM/h/fail-sandbox-list"; r=$(runstep final); chk "the final accounting is repeatable once the operator can list again" 0 "$r"; chk "  ...restoration-final-2" 1 "$(ls "$Ee"/obs/restoration-final-2.txt 2>/dev/null | wc -l)"
+# the probe is the form the residue inventory already uses and the dry-run transcript does not change (final is not part of `all`)
+grep -q -F 'O sandbox list --workspace "$WS" >"$f" 2>&1; rc=$?' "$E1D/lib-e1.sh" && ok "the probe is exactly the allowlisted sandbox list form" || bad "probe form"
+
 echo; echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"
 [ "$FAIL" = 0 ]

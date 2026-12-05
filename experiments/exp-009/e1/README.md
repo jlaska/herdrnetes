@@ -10,7 +10,7 @@
 ## How it fits
 
 E1 is a **separate driver**, `e1/stagee1.sh`, with its library `e1/lib-e1.sh`. It reuses the accepted D1 harness and the hardened D2
-overlay (#68 at `c45def3`) **without changing any file under `experiments/exp-008`**:
+overlay (#68, now squash-merged to main as `c42bfe6`; written against `c45def3`) **without changing any file under `experiments/exp-008`**:
 
 1. it sources `d1/lib.sh` and `d2/lib-d2.sh` (and `d2/late-d2.sh`) exactly as D2 does, keeping the D1 and D2 versions of the role-specific
    functions as `d1x_*` and `d2x_*`;
@@ -28,13 +28,13 @@ overlay (#68 at `c45def3`) **without changing any file under `experiments/exp-00
    and 39 others (44 in all; `E1_UNSET`, pinned by the tests), so a future call fails loudly.
 
 Why a separate driver and not `--stage e1` hooks in staged1.sh: zero edits under exp-008 (so the D1 and D2 behaviour and goldens are
-untouched by construction, and #68 could change underneath without merge conflicts), the dependency points from EXP-009 to EXP-008 only,
+untouched by construction, and exp-008 can change without merge conflicts), the dependency points from EXP-009 to EXP-008 only,
 and every reused piece is either sourced unchanged or changed by an asserted, counted delta that fails loudly on drift.
 
 ## Owner decisions (owner instruction of 2026-12-05 on [#79](https://github.com/jlaska/herdrnetes/issues/79))
 
 - **OD-9f, counter image.** S-B uses a minimal EXP-009 counter image variant that adds `python3-minimal`; `counter.sh` and its behaviour are
-  preserved and historical pins are unchanged. It is built on branch `agent/exp009-counter-image` (`experiments/exp-009/counter-image/`),
+  preserved and historical pins are unchanged. It is built in PR #81 (branch `agent/exp009-counter-image`, not yet merged; `experiments/exp-009/counter-image/` on main once merged),
   image `ghcr.io/jlaska/herdrnetes-exec`, tag `exp009-counter-py1`, published only after owner approval. E1 reads the S-B image from its own
   `e1/k8s/sandbox-counter-e1.env` (exp-008's `sandbox-counter.env` is untouched); the file holds a marked placeholder digest until
   publication. The harness refuses a placeholder, a tag-only reference, the EXP-006 digest `9c8fc9d0...` and the agent image for S-B before
@@ -56,7 +56,12 @@ and every reused piece is either sourced unchanged or changed by an asserted, co
   baseline, D-T5b); the role-bound create and delete forms; the late duplicate denial STOP; the 5 s probe separation; the counter executable
   binding (bash running `/usr/local/bin/counter.sh`).
 - All existing spending and operational safety controls are retained. The proposed live authorization includes a separate read-only final
-  accounting after the owner's cleanup (`final`). Proposed authorization text and checklist: [reports/e2-authorization.md](reports/e2-authorization.md).
+  accounting after the owner's provider/profile deletion and before the owner's operator credential cleanup (`final`; round 7). Proposed authorization text and checklist: [reports/e2-authorization.md](reports/e2-authorization.md).
+- **Owner procedure order (round 7).** After `cleanup`: the owner deletes the provider and profile (`e1/owner/owner-provider-e1.sh <RUN> delete`, then
+  `list`), the agent runs the authenticated `final` (repeat until a record shows no `list-failed` and no listing error), and only THEN the owner revokes
+  the operator credentials (Authentik app password, membership, CLI logout), records the owner confirmation and the agent runs `report`. Console key
+  revocation, spend and audit counts do not affect the inventory. `e1/owner/owner-provider-e1.sh` is the owner-run OC-3b script (agents never run
+  it): the D2 script with its key handling unchanged, but gated on the E1 evidence tree (`run-e1`, the S0 verdict and `baseline=clean`).
 
 ## Verdicts (correction 1, owner 2026-12-05)
 
@@ -78,7 +83,7 @@ first: FAIL, UNVERIFIED, INCOMPLETE, NOT-DEMONSTRATED, PENDING-OWNER, PASS.
   naming each item (`final-accounting`, `owner-cleanup-confirmation`, `credential-confirmation`, `gateway-audit-counts`, `spend-confirmation`).
 - The **local evidence scan** (`d2_evidence_scan`) runs before the verdicts: a key or JWT shape in the evidence is security FAIL, an incomplete
   scan UNVERIFIED.
-- **Owner confirmation record** `$HX/owner-confirmation-e1` (owner-written after the final accounting; hardened like the approval record:
+- **Owner confirmation record** `$HX/owner-confirmation-e1` (owner-written after the final accounting and the owner's operator credential cleanup; hardened like the approval record:
   owner-owned, not group/world-writable, at most 1024 bytes, printable ASCII, no blank line, exactly these lines, each once):
   `E1-owner-confirmation`, `run=<RUN>`, `provider_profile_deleted=yes`,
   `credentials_cleaned=key-revoked,authentik-app-password-removed,membership-removed,cli-logged-out`, `t8_vii_counts_recorded=yes` (the D-T8 (vii)
@@ -98,8 +103,8 @@ E1's S-B assumptions are read from `experiments/exp-006/exec-image/counter.sh`, 
   `E1_SB_GATE_MS` and `E1_SB_EDGE_WAIT_MS` rest on;
 - python3: the X5 probe runs `python3 -I` from PATH in both boundaries, and the supervisor's denial record must name a `.../python3[0-9.]*`
   binary (D2 regex); `python3-minimal` on Debian trixie provides `/usr/bin/python3` (-> `python3.13`). The C-06a variant does not use python.
-The offline evidence that the variant keeps these is `experiments/exp-009/counter-image/validate.sh` (being written on
-`agent/exp009-counter-image`; not part of this branch). The live create-b python3 preflight remains.
+The offline evidence that the variant keeps these is `experiments/exp-009/counter-image/validate.sh` (added by PR #81; on main
+once #81 merges). The live create-b python3 preflight remains.
 
 ## Change map
 
@@ -130,7 +135,7 @@ The offline evidence that the variant keeps these is `experiments/exp-009/counte
 | E1-23 | `e1_step_report`, `e1_verdict_{continuity,security,restoration,overall}`, `e1_restoration_report` | Per sandbox first, then the aggregate gate lines, then four separately reported verdicts (below); the original restoration verdict, its residue and the latest final accounting side by side | 4 rules, 2.1 item 7 |
 | E1-25 | `e1_counter_img_load`, `e1_counter_img_verdict`, `k8s/sandbox-counter-e1.env` | OD-9f: the S-B image comes from E1's own env file (digest-pinned; a marked placeholder until publication); placeholder, tag-only, EXP-006 digest and agent image are refused before any create; the approval record binds the digest | OD-9f |
 | E1-26 | `e1_baseline_check` (step `pre`), `d2_owner_checklist_complete` | OD-9g: workspace exp008d is reused only from a clean baseline (read-only, from the D1/D2 `pre` inventory; STOP before any create) and with the owner's attestation of the D2 owner checklist in the approval record | OD-9g |
-| E1-27 | `e1_step_final` (step `final`) | The separate, read-only final accounting after the owner's cleanup: residue, `inv/final-<k>`, `restoration-final-<k>`; deletes nothing | 6 |
+| E1-27 | `e1_step_final` (step `final`) | The separate, read-only, AUTHENTICATED final accounting after the owner's provider/profile deletion and BEFORE the owner's operator credential revocation and CLI logout: one read-only probe (`e1_final_probe`: `sandbox list --workspace exp008d`; a failure refuses with `final refused: operator CLI listing failed ...; nothing recorded`, writing no `inv/final-<k>` or `restoration-final-<k>`), then residue, `inv/final-<k>`, `restoration-final-<k>`; deletes nothing | 6 |
 | E1-28 | `e1_r1_class` (`ambiguous`), `e1_crosswire`, `e1_resume_pair_check`, `e1_verdict_security` | Correction 2: a record or instance that cannot be attributed to exactly one sandbox is security UNVERIFIED with a named `security-unverified:ambiguous-attribution:*` reason (STOPs kept), never window-limited | 3.5, E-6 |
 | E1-24 | `tests/e1/` | Runner, stubs, dry-run golden | 2.1 item 8 |
 

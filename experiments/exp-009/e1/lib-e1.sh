@@ -712,12 +712,30 @@ e1_baseline_check() {
   { echo "run=$RUN workspace=$WS basis=inv/pre (D1/D2 inventory; read-only)"; echo "findings=${why:-none}"; echo "baseline=$([ -z "$why" ] && echo clean || echo not-clean)"; } >"$f"
   [ -z "$why" ] || stop "pre: fail:baseline-not-clean:${why# } (OD-9g: workspace $WS is reused only from a clean baseline; owner inspection, nothing was created)"
 }
-# e1_step_final: the SEPARATE, read-only final accounting after the owner's cleanup (owner, 2026-12-05). It deletes nothing: residue
-# inventory, a fresh inventory (inv/final-<k>) and the D2 final accounting record obs/restoration-final-<k>.txt; the sealed original
-# verdict and inv/post are never touched. Refused until a measured original verdict exists (run cleanup first).
+# e1_final_probe: round 7. The final accounting is an AUTHENTICATED inventory: the residue inventory and inv/final-<k> list through the operator
+# CLI (`sandbox list`, provider/profile/gateway lists), which needs the operator's cached interactive OIDC session in $HX/home and, where the
+# operator principal is not a platform admin, its exp008d membership. After the owner has revoked those or logged out, every operator listing
+# fails and a `final` would record listing errors (and, as the report uses the LATEST restoration-final-<k>, supersede a valid earlier record).
+# So, BEFORE any k is claimed or any inventory captured, one read-only probe with the form the residue inventory already uses. A failed probe
+# (rc != 0, or output carrying the error/authentication patterns used elsewhere in the harness) REFUSES (exit 4, no STOPPED entry: the final
+# is repeatable once the owner can authenticate again) and records nothing. A client timeout keeps its STOP behaviour (fail closed).
+e1_final_probe() {
+  dry && return 0
+  local f=$E/obs/final-probe.txt rc
+  O sandbox list --workspace "$WS" >"$f" 2>&1; rc=$?
+  case $rc in 124 | 137) stop "final: operator CLI listing timed out (client timeout, fail closed); nothing recorded" ;; esac
+  if [ "$rc" != 0 ] || grep -q -i -E '^(error|unable)|unauthenticated|unauthorized|forbidden|permission[ _]?denied|not[ _]member|credentials are missing|auth_failed' "$f"; then
+    fail "final refused: operator CLI listing failed (authenticated inventory must precede operator credential revocation and logout); nothing recorded"
+  fi
+}
+# e1_step_final: the SEPARATE, read-only final accounting after the owner's provider/profile deletion and BEFORE the owner's operator
+# credential revocation and CLI logout (round 7). It deletes nothing: probe, residue inventory, a fresh inventory (inv/final-<k>) and the D2
+# final accounting record obs/restoration-final-<k>.txt; the sealed original verdict and inv/post are never touched. Refused until a measured
+# original verdict exists (run cleanup first) and while the operator CLI cannot list (e1_final_probe).
 e1_step_final() {
   STEP=final
   d2_sealed || fail "final accounting needs the sealed original restoration verdict (run cleanup first)"
+  e1_final_probe
   e1_residue_inventory >/dev/null
   restoration_verdict
 }
@@ -1368,7 +1386,7 @@ e1_verdict_restoration() {
   *) _e1_v UNVERIFIED "original: $o; final: $f" ;;
   esac
 }
-# e1_owner_outstanding: the owner confirmations not validly recorded in $HX/owner-confirmation-e1 (owner-written, after cleanup). The record
+# e1_owner_outstanding: the owner confirmations not validly recorded in $HX/owner-confirmation-e1 (owner-written, after the final accounting). The record
 # is hardened like the approval record: owner-owned, not group/world-writable, at most 1024 bytes, printable ASCII only (a NUL byte, which
 # $(cat) would drop, is detected by comparing byte counts), no blank line, the header line followed by exactly these 5 keys in any order, each once (6 lines):
 #   E1-owner-confirmation
