@@ -29,7 +29,13 @@
 #   etc-new         a new file /etc/exp009-extra                                   E8              that file
 #   state-drop      /var/lib/dpkg/info/evil.postinst and /var/lib/apt/evil         E8              both files
 #   conffile        a line appended to the pinned conffile sitecustomize.py        E10             -
-#   owned-modified  a byte appended to a pinned, installed file (libexpat1 copyright)  E9          -
+#   excluded-recreated  libexpat1's path-excluded copyright written anyway (present, hash differs)  E9   -
+#   owned-modified  a line appended to a pinned, installed module (stringprep.py)  E9              -
+#   delete-pinned   a pinned module removed (quopri.py; not used by the P checks)  E9              -
+#   hide-exclude    /etc/dpkg/dpkg.cfg.d/exp009-hide path-excludes getopt.py, which is then removed
+#                                                                                  E8 E9           that cfg file
+#   empty-md5sums   python3-minimal's .md5sums emptied                             E9 E11          -
+#   list-append     /usr/bin/exp009-evil installed and appended to python3-minimal's .list  E11    -
 # Not covered: a pin at another Debian version (E5a-E5d) needs another .deb version, which cannot be built offline.
 # Prints one line per mutant and "PASS n / FAIL n"; exit 0 only when every mutant behaves as listed.
 set -uo pipefail
@@ -53,7 +59,7 @@ OUT=${OUT_DIR:-$(mktemp -d)}; mkdir -p "$OUT"
 echo "mutation-controls.sh: variant $VARIANT; base $BASE; outputs in $OUT; $(podman --version)"
 
 declare -A BODY EXPECT E8PATHS
-NAMES='control counter-byte counter-tick extra-file user-root entrypoint extra-pkg pyc-planted base-modified etc-new state-drop conffile owned-modified'
+NAMES='control counter-byte counter-tick extra-file user-root entrypoint extra-pkg pyc-planted base-modified etc-new state-drop conffile excluded-recreated owned-modified delete-pinned hide-exclude empty-md5sums list-append'
 root() { printf 'USER 0\nRUN %s\nUSER 1000:1000' "$1"; }   # a RUN as root, then the variant's user again
 # shellcheck disable=SC2016 # Containerfile text; expanded by the build container's sh
 BODY[control]='LABEL io.herdrnetes.exp009.mutation=control'
@@ -69,7 +75,12 @@ BODY[base-modified]=$(root 'chmod g+w /usr/bin && touch /usr/bin/tmux')
 BODY[etc-new]=$(root 'echo x >/etc/exp009-extra')
 BODY[state-drop]=$(root 'printf "#!/bin/sh\nexit 0\n" >/var/lib/dpkg/info/evil.postinst && echo x >/var/lib/apt/evil')
 BODY[conffile]=$(root 'test -f /etc/python3.13/sitecustomize.py && echo "# exp009 mutation" >>/etc/python3.13/sitecustomize.py')
-BODY[owned-modified]=$(root 'f=/usr/share/doc/libexpat1/copyright; grep -q -x -F "$f" /var/lib/dpkg/info/libexpat1:amd64.list && printf x >>"$f"')
+BODY[excluded-recreated]=$(root 'f=/usr/share/doc/libexpat1/copyright; grep -q -x -F "$f" /var/lib/dpkg/info/libexpat1:amd64.list && printf x >>"$f"')
+BODY[owned-modified]=$(root 'f=/usr/lib/python3.13/stringprep.py; test -f "$f" && echo "# exp009 mutation" >>"$f"')
+BODY[delete-pinned]=$(root 'f=/usr/lib/python3.13/quopri.py; test -f "$f" && rm -f "$f"')
+BODY[hide-exclude]=$(root 'f=/usr/lib/python3.13/getopt.py; test -f "$f" && echo "path-exclude $f" >/etc/dpkg/dpkg.cfg.d/exp009-hide && rm -f "$f"')
+BODY[empty-md5sums]=$(root 'f=/var/lib/dpkg/info/python3-minimal.md5sums; test -s "$f" && : >"$f"')
+BODY[list-append]=$(root 'printf "#!/bin/sh\nexit 0\n" >/usr/bin/exp009-evil && chmod 0755 /usr/bin/exp009-evil && echo /usr/bin/exp009-evil >>/var/lib/dpkg/info/python3-minimal.list')
 EXPECT[control]=''
 EXPECT[counter-byte]='E3a E3c E8'
 EXPECT[counter-tick]='E3a E3c E8 T3 T4'
@@ -82,7 +93,12 @@ EXPECT[base-modified]='E8'
 EXPECT[etc-new]='E8'
 EXPECT[state-drop]='E8'
 EXPECT[conffile]='E10'
+EXPECT[excluded-recreated]='E9'
 EXPECT[owned-modified]='E9'
+EXPECT[delete-pinned]='E9'
+EXPECT[hide-exclude]='E8 E9'
+EXPECT[empty-md5sums]='E9 E11'
+EXPECT[list-append]='E11'
 E8PATHS[counter-byte]='/usr/local/bin/counter.sh'
 E8PATHS[counter-tick]='/usr/local/bin/counter.sh'
 E8PATHS[extra-file]='/usr/bin/exp009-extra'
@@ -91,6 +107,7 @@ E8PATHS[pyc-planted]='/usr/lib/python3.13/__pycache__/exp009evil.cpython-313.pyc
 E8PATHS[base-modified]='/usr/bin /usr/bin/tmux'
 E8PATHS[etc-new]='/etc/exp009-extra'
 E8PATHS[state-drop]='/var/lib/dpkg/info/evil.postinst /var/lib/apt/evil'
+E8PATHS[hide-exclude]='/etc/dpkg/dpkg.cfg.d/exp009-hide'
 
 PASS=0 FAIL=0 BUILT=()
 cleanup() { [ "${KEEP_IMAGES:-0}" = 1 ] || for i in "${BUILT[@]}"; do podman rmi -f "$i" >/dev/null 2>&1; done; }

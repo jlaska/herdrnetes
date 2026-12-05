@@ -5,10 +5,10 @@
 #   validate.sh --self-test          # no container engine: checks the extractors, the D2 parser and the log analyser
 #                                      (read-only `git show` of the parser pin; VALIDATE_GIT=<wrapper> replaces `git`)
 #
-# It never pulls, never logs in and never pushes: every container is started with --network=none and --pull=never, and an
-# image that is not already in the local store is a FAIL. Containers run with no capabilities, no-new-privileges and a
-# tmpfs /tmp, and (except the E8 file listing) a read-only root as the image's own user. No kubeconfig, credential or
-# secret is read or mounted. Check ids are unique; a PASS/FAIL/SKIP count is a count of check lines.
+# It never pulls, never logs in and never pushes: every container is created or started with --network=none and --pull=never,
+# and an image that is not already in the local store is a FAIL. Containers that run have no capabilities, no-new-privileges,
+# a tmpfs /tmp, a read-only root and the image's own user. E8 and E11 run no image code (create, export, host-side reader).
+# No kubeconfig, credential or secret is read or mounted. Check ids are unique; a PASS/FAIL/SKIP count is a count of check lines.
 #
 # Checks (PASS/FAIL per check, INFO lines are records only; exit 1 on any FAIL, 2 on a usage error):
 #   E  executable identity: counter.sh and the entrypoint equal the repo copies (experiments/exp-006/exec-image) and the
@@ -17,7 +17,8 @@
 #      layers and base package versions unchanged; the added packages are exactly the four Containerfile pins and equal
 #      the in-image manifest; every path the added layer touches is on the E8 allowlist (layer_offenders) and ld.so.cache
 #      gained only libexpat (E8b); the pins' files match dpkg's md5sums (E9) and their conffiles are unmodified (E10).
-#      E8 lists the filesystem as uid 0 without --read-only (see LISTSH); every other run uses HARDEN.
+#      E8 and E11 run no image code: the image is created (never started) and exported, and the tar is read on the host
+#      (TARLIST_PY). E11 pins the sha256 of each pin's dpkg .list and .md5sums and the exact .list entries without a hash.
 #      VALIDATE_KEEP_DIR=<dir> keeps the E8 listings, the differing paths and the offenders there for review.
 #   T  tick behaviour over about 15 s of counter.log: COUNT n=1,2,3,... with no gap, tick intervals within the stated
 #      tolerance (min/median/max reported), identity file written, `mark <word>` acknowledged with the identity values.
@@ -129,6 +130,7 @@ ok_if() { # ok_if <id> <name> <detail> <test...>
   local id=$1 n=$2 d=$3; shift 3
   if "$@"; then rec PASS "$id" "$n" "$d"; else rec FAIL "$id" "$n" "$d"; fi
 }
+yn() { if "$@"; then echo y; else echo n; fi; }
 usage() { sed -n '4,5p' "$0" | sed 's/^# *//' >&2; exit 2; }
 
 repo_parser() { # the parser text from the repo lib-d2.sh, normalized; empty when the repo predates PR #68
@@ -224,19 +226,111 @@ ocsf_records() { # ocsf_records <binary path> <epoch> -> one synthetic DENIED re
   done
 }
 
-# ---------------------------------------------------------------- E8: what the added layer may touch
-# LISTSH prints one tab-separated line per path of the root filesystem: type, mode, uid:gid, size, mtime, link target, path.
-# Directories print "-" for size, mtime and target: a directory's mtime changes whenever an entry is added below it, so it is
-# not compared; an added or removed directory, or one whose type, mode or owner changed, is. Pruned: the kernel and engine
-# mounts (/proc, /sys, /dev), the tmpfs /tmp, and the files the engine itself creates or bind-mounts per container
-# (/etc/hosts, /etc/hostname, /etc/resolv.conf, /run/.containerenv, /run/secrets, /.dockerenv). It is run as uid 0 so that
-# root-only directories are listed too, with the single read-only capability DAC_READ_SEARCH added back (all others stay
-# dropped) so that directories owned by another user with mode 0700, such as apt's /var/cache/apt/archives/partial (owner
-# _apt), can be read. That was observed on the first real run (find: Permission denied). The run has no --read-only because
-# podman's --read-only also mounts tmpfs over /run and /var/tmp, which would hide them. find's exit status and its first error lines are appended as `__exp009_find_*` lines; a
-# non-zero status fails E8 (an unreadable directory would otherwise hide changes).
-# shellcheck disable=SC2016 # expanded by the container's sh / find
-LISTSH='find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /tmp -o -path /etc/hosts -o -path /etc/hostname -o -path /etc/resolv.conf -o -path /run/.containerenv -o -path /run/secrets -o -path /.dockerenv \) -prune -o ! -type d -printf "%y\t%m\t%U:%G\t%s\t%T@\t%l\t%p\n" -o -type d -printf "%y\t%m\t%U:%G\t-\t-\t-\t%p\n" 2>/tmp/exp009-find.err; rc=$?; head -n 5 /tmp/exp009-find.err | sed "s/^/__exp009_find_err /"; echo "__exp009_find_rc $rc"'
+# ---------------------------------------------------------------- E8 and E11: listings from `export`, no image code
+# The image is never started for E8 or E11. `$ENGINE create` makes a container that is never run, `$ENGINE export` streams its
+# root filesystem as a tar, and TARLIST_PY (host Python, standard library only, run with -I) reads that stream. It prints one
+# tab-separated row per path: type, mode, uid:gid, size, mtime (whole seconds), link target, path. Directories print "-" for
+# size, mtime and target: a directory's mtime changes whenever an entry is added below it, so it is not compared; an added or
+# removed directory, or one whose type, mode or owner changed, is. Types: f regular file (a tar hard link is reported as f with
+# the size of the file it links to, so the row does not depend on which name the tar stored first), l symlink (size 0, target
+# in field 6), d directory, c/b/p device or fifo. Tabs, newlines and backslashes in names are escaped as \t, \n and \\.
+# Left out, as the engine adds or mounts them per container: /proc, /sys, /dev, /run/secrets (and below), /etc/hosts,
+# /etc/hostname, /etc/resolv.conf, /run/.containerenv, /.dockerenv. Unlike the old runtime listing, /tmp is included (a
+# never-started container has no tmpfs there). It also prints, as `__exp009_*` lines: the sha256 of each pin's .list and
+# .md5sums (E11), the lines of each pin's .list (the dpkg-owned set used by E8), each pin's non-directory .list entries that
+# have no .md5sums entry with their type (E11), and `__exp009_tar_ok <members>` only after the whole stream was read.
+# A truncated or unreadable stream exits non-zero and has no tar_ok line; either fails E8/E11.
+IFS= read -r -d '' TARLIST_PY <<'PY' || true
+import hashlib, sys, tarfile
+pins = sys.argv[1:]
+want = {}
+for p in pins:
+    for nm in (p, p + ":amd64"):
+        for sfx in (".list", ".md5sums"):
+            want["/var/lib/dpkg/info/" + nm + sfx] = p
+skip_exact = {"/etc/hosts", "/etc/hostname", "/etc/resolv.conf", "/run/.containerenv", "/.dockerenv"}
+skip_tree = ("/proc", "/sys", "/dev", "/run/secrets")
+def norm(name):
+    while name.startswith("./"):
+        name = name[2:]
+    name = name.strip("/")
+    return "/" if name in ("", ".") else "/" + name
+def esc(s):
+    return s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")
+class Counted:  # counts the bytes read, so that a stream cut short inside a member is detected (tarfile's stream mode
+    def __init__(self, f):  # treats a short read there as the end of the archive)
+        self.f, self.n = f, 0
+    def read(self, k=-1):
+        b = self.f.read(k)
+        self.n += len(b)
+        return b
+src = Counted(sys.stdin.buffer)
+out = sys.stdout
+types, sizes, data, n = {}, {}, {}, 0
+with tarfile.open(fileobj=src, mode="r|") as tf:
+    for m in tf:
+        path = norm(m.name)
+        if path in skip_exact or any(path == t or path.startswith(t + "/") for t in skip_tree):
+            continue
+        n += 1
+        mode, own = format(m.mode & 0o7777, "o"), "%d:%d" % (m.uid, m.gid)
+        if m.isdir():
+            types[path] = "d"
+            out.write("d\t%s\t%s\t-\t-\t-\t%s\n" % (mode, own, esc(path)))
+            continue
+        if m.isreg():
+            t, size, link = "f", m.size, ""
+            sizes[path] = m.size
+            if path in want:
+                data[path] = tf.extractfile(m).read()
+        elif m.islnk():
+            t, size, link = "f", sizes.get(norm(m.linkname), -1), ""
+            if path in want:
+                data[path] = None
+        elif m.issym():
+            t, size, link = "l", 0, m.linkname
+            if path in want:
+                data[path] = None
+        else:
+            t = "c" if m.ischr() else "b" if m.isblk() else "p" if m.isfifo() else "?"
+            size, link = 0, ""
+        types[path] = t
+        out.write("%s\t%s\t%s\t%d\t%d\t%s\t%s\n" % (t, mode, own, size, int(m.mtime), esc(link), esc(path)))
+    end = tf.offset
+while src.read(65536):
+    pass
+if src.n < end + 1024:  # the last member's data plus the two zero blocks that end every tar written by the engines
+    sys.exit("tarlist: stream ended early (%d bytes read, %d needed)" % (src.n, end + 1024))
+for path in sorted(want):
+    if path in data:
+        d = data[path]
+        out.write("__exp009_hash %s\t%s\n" % (path, "not-a-regular-file" if d is None else hashlib.sha256(d).hexdigest()))
+for p in pins:
+    lst = [data.get("/var/lib/dpkg/info/%s%s.list" % (p, a)) for a in ("", ":amd64")]
+    md5 = [data.get("/var/lib/dpkg/info/%s%s.md5sums" % (p, a)) for a in ("", ":amd64")]
+    lst = [x for x in lst if x is not None]
+    md5 = [x for x in md5 if x is not None]
+    if len(lst) != 1 or len(md5) != 1:
+        out.write("__exp009_nomd5 %s\tdb-files-missing-or-ambiguous\t-\n" % p)
+        continue
+    entries = lst[0].decode("utf-8", "surrogateescape").splitlines()
+    for e in entries:
+        out.write("__exp009_owned %s\n" % esc(e))
+    hashed = {"/" + ln.split("  ", 1)[1] for ln in md5[0].decode("utf-8", "surrogateescape").splitlines() if "  " in ln}
+    for e in entries:
+        if e in ("/.", "") or e in hashed or types.get(e) == "d":
+            continue
+        out.write("__exp009_nomd5 %s\t%s\t%s\n" % (p, types.get(e, "absent"), esc(e)))
+out.write("__exp009_tar_ok %d\n" % n)
+PY
+# pyrun_init: host Python for TARLIST_PY (uv if present, else python3; standard library only, isolated mode -I), and the
+# program written to $W/tarlist.py. PYRUN stays empty when neither exists, which fails E8 and E11.
+pyrun_init() {
+  PYRUN=()
+  if command -v uv >/dev/null 2>&1; then PYRUN=(uv run --no-project --offline python -I)
+  elif command -v python3 >/dev/null 2>&1; then PYRUN=(python3 -I); fi
+  printf '%s' "$TARLIST_PY" >"$W/tarlist.py"
+}
 # layer_offenders <base listing> <image listing> <owned paths> <ld.so.cache ok: 1|0> -> one "<kind>\t<type>\t<path>" line
 # per offender (kind: added, removed, modified, malformed). Paths are compared row by row (all seven fields). Rules:
 #   - malformed: any row of either listing without exactly 7 fields;
@@ -255,10 +349,10 @@ LISTSH='find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /tmp -o
 #         the first real build, 2026-12-05);
 #       * /usr/share/exp009-counter-manifest.txt (the Containerfile's RUN);
 #       * an exact package-manager state file below, or /var/lib/dpkg/info/<pin>[:amd64].<ext> for the dpkg control files.
-#   Package-manager state (added or modified): /var/lib/dpkg/{status,status-old,lock,lock-frontend}, files directly in
-#   /var/lib/dpkg/triggers/, /var/lib/dpkg/info/format; /var/lib/apt/extended_states; /var/cache/apt/{archives/lock,
-#   pkgcache.bin,srcpkgcache.bin}; /var/cache/debconf/{config,templates}.dat[-old]; /var/log/dpkg.log,
-#   /var/log/apt/{history.log,term.log,eipp.log.xz}; /var/cache/ldconfig/aux-cache.
+#   Package-manager state (added or modified), exactly the names the first real build changed (observed 2026-12-05 in the
+#   saved E8 listing): /var/lib/dpkg/{status,status-old,lock,triggers/Lock}, /var/lib/apt/extended_states,
+#   /var/cache/ldconfig/aux-cache, /var/log/dpkg.log, /var/log/apt/{history.log,term.log,eipp.log.xz}. A later build that
+#   also touches, say, /var/lib/dpkg/lock-frontend or a debconf .dat file gets that name back only after review.
 # Anything else is an offender and is named, so a path the real build touches that this list did not foresee shows up
 # explicitly and is reviewed, never absorbed by a prefix.
 PINS_RE='^(python3-minimal|python3\.13-minimal|libpython3\.13-minimal|libexpat1)(:amd64)?\.(list|md5sums|postinst|preinst|prerm|postrm|triggers|shlibs|symbols|conffiles)$'
@@ -271,15 +365,10 @@ layer_offenders() {
       if (NF != 7) { print "malformed\t?\t" $0; next }
       if (FILENAME == ARGV[2]) b[$7] = $0; else i[$7] = $0
       next }
-    function state(p,   n) {
-      if (p == "/var/lib/dpkg/status" || p == "/var/lib/dpkg/status-old" || p == "/var/lib/dpkg/lock" || p == "/var/lib/dpkg/lock-frontend") return 1
-      if (p == "/var/lib/dpkg/info/format" || p == "/var/lib/apt/extended_states") return 1
-      if (index(p, "/var/lib/dpkg/triggers/") == 1 && index(substr(p, 24), "/") == 0 && length(p) > 23) return 1
-      if (p == "/var/cache/apt/archives/lock" || p == "/var/cache/apt/pkgcache.bin" || p == "/var/cache/apt/srcpkgcache.bin") return 1
-      if (p == "/var/cache/debconf/config.dat" || p == "/var/cache/debconf/config.dat-old") return 1
-      if (p == "/var/cache/debconf/templates.dat" || p == "/var/cache/debconf/templates.dat-old") return 1
+    function state(p) { # exactly the state files the real build was observed to change (r7, 2026-12-05)
+      if (p == "/var/lib/dpkg/status" || p == "/var/lib/dpkg/status-old" || p == "/var/lib/dpkg/lock" || p == "/var/lib/dpkg/triggers/Lock") return 1
+      if (p == "/var/lib/apt/extended_states" || p == "/var/cache/ldconfig/aux-cache") return 1
       if (p == "/var/log/dpkg.log" || p == "/var/log/apt/history.log" || p == "/var/log/apt/term.log" || p == "/var/log/apt/eipp.log.xz") return 1
-      if (p == "/var/cache/ldconfig/aux-cache") return 1
       return 0 }
     function pyroot(p) { return index(p, "/usr/lib/python3.13/") == 1 || index(p, "/usr/share/python3/") == 1 }
     function ftype(row,   a) { split(row, a, "\t"); return a[1] }
@@ -355,11 +444,11 @@ for p in "$@"; do
   : >/tmp/exp009-md5; x=0
   while IFS= read -r line; do
     f=/${line#*  }
-    if [ ! -e "$f" ] && [ ! -L "$f" ] && excluded "$f"; then x=$((x + 1)); continue; fi
+    if [ ! -e "$f" ] && [ ! -L "$f" ] && excluded "$f"; then x=$((x + 1)); printf 'skip\t%s\t%s\n' "$p" "$f"; continue; fi
     printf '%s\n' "$line" >>/tmp/exp009-md5
   done <"$m"
   n=$(grep -c . "$m"); k=$(grep -c . /tmp/exp009-md5)
-  if [ "$k" -gt 0 ] && (cd / && md5sum -c --quiet /tmp/exp009-md5) >/tmp/exp009-md5.out 2>&1; then echo "$p ok $k/$n excluded-absent $x"
+  if [ "$k" -gt 0 ] && (cd / && md5sum -c --strict --quiet /tmp/exp009-md5) >/tmp/exp009-md5.out 2>&1; then echo "$p ok $k/$n excluded-absent $x"
   else echo "$p FAILED $k/$n excluded-absent $x $(head -n 3 /tmp/exp009-md5.out | tr '\n' ' ')"; rc=1; fi
 done
 exit $rc
@@ -433,7 +522,7 @@ self_test() {
     L d 755 0:0 - - - /usr/local/lib/python3.13; L d 755 0:0 - - - /usr/local/lib/python3.13/dist-packages
     L d 755 0:0 - - - /var/lib/python; L f 644 0:0 0 2.0 '' /var/lib/python/python3.13_installed
     L f 644 0:0 9 2.0 '' /usr/share/exp009-counter-manifest.txt; L f 644 0:0 9 2.0 '' /var/lib/dpkg/info/libexpat1:amd64.shlibs
-    L f 644 0:0 9 2.0 '' /var/lib/dpkg/info/python3-minimal.list; L f 644 0:0 0 2.0 '' /var/lib/dpkg/triggers/File
+    L f 644 0:0 9 2.0 '' /var/lib/dpkg/info/python3-minimal.list; L f 600 0:0 0 2.0 '' /var/lib/dpkg/triggers/Lock
     L f 644 0:0 9 2.0 '' /var/lib/apt/extended_states; } >"$W/li"
   printf '%s\n' /usr/bin /usr/bin/python3.13 /usr/bin/python3 /usr/lib/python3.13 /usr/lib/python3.13/os.py >"$W/own"
   ok_if X3 "layer classifier: the expected python3 install has no offender" "[$(lo "$W/li")]" [ -z "$(lo "$W/li")" ]
@@ -458,6 +547,26 @@ self_test() {
     [ "$(lo "$W/lm2")" = "added f /var/lib/python/python3.13_installed;modified d /usr/bin;modified f /usr/bin/tmux;modified f /usr/local/bin/counter.sh" ]
   grep -v '/usr/local/lib$' "$W/li" >"$W/lr"
   ok_if X3 "layer classifier: a removed base directory is an offender" "$(lo "$W/lr")" [ "$(lo "$W/lr")" = "removed d /usr/local/lib" ]
+  # TARLIST_PY on a tar built here from a scratch tree (no engine)
+  pyrun_init
+  if [ "${#PYRUN[@]}" = 0 ]; then rec SKIP X4 "export reader" "no uv or python3"; else
+    t=$W/tree; mkdir -p "$t/usr/bin" "$t/usr/share/a b" "$t/var/lib/dpkg/info" "$t/etc" "$t/proc/1" "$t/tmp"
+    printf 'x\n' >"$t/usr/bin/python3.13"; ln -s python3.13 "$t/usr/bin/python3"; ln "$t/usr/bin/python3.13" "$t/usr/bin/hl"
+    printf 'y\n' >"$t/usr/share/a b/c$(printf '\t')d"; printf 'h\n' >"$t/etc/hosts"; printf 'p\n' >"$t/proc/1/status"; printf 't\n' >"$t/tmp/left"
+    printf '/.\n/usr\n/usr/bin\n/usr/bin/python3\n/usr/bin/python3.13\n/usr/share/man/x.gz\n' >"$t/var/lib/dpkg/info/python3-minimal.list"
+    printf '0123  usr/bin/python3.13\n' >"$t/var/lib/dpkg/info/python3-minimal.md5sums"
+    tar -C "$t" -cf "$W/t.tar" . && "${PYRUN[@]}" "$W/tarlist.py" python3-minimal <"$W/t.tar" >"$W/t.out" 2>"$W/t.err"; r=$?
+    ok_if X4 "export reader: reads the whole stream and says so" "rc=$r $(grep '^__exp009_tar_ok' "$W/t.out")" [ "$r|$(grep -c -E '^__exp009_tar_ok [1-9][0-9]*$' "$W/t.out")" = "0|1" ]
+    ok_if X4 "export reader: symlink, hard link (as f with the target's size), escaped tab, /tmp kept" "4 rows" \
+      [ "$(grep -c -P '^l\t777\t[0-9]+:[0-9]+\t0\t[0-9]+\tpython3.13\t/usr/bin/python3$' "$W/t.out")$(grep -c -P '^f\t[0-7]+\t[0-9:]+\t2\t[0-9]+\t\t/usr/bin/hl$' "$W/t.out")$(grep -c -F '/usr/share/a b/c\td' "$W/t.out")$(grep -c -P '\t/tmp/left$' "$W/t.out")" = 1111 ]
+    ok_if X4 "export reader: engine-made paths and /proc are left out" "/etc/hosts /proc" [ "$(grep -c -E $'\t/(etc/hosts|proc)(/|$)' "$W/t.out")" = 0 ]
+    ok_if X4 "export reader: sha256 of the .list" "$(sha256sum <"$t/var/lib/dpkg/info/python3-minimal.list" | cut -c1-16)" \
+      [ "$(awk -F'\t' '$1 == "__exp009_hash /var/lib/dpkg/info/python3-minimal.list" {print $2}' "$W/t.out")" = "$(sha256sum <"$t/var/lib/dpkg/info/python3-minimal.list" | cut -d' ' -f1)" ]
+    ok_if X4 "export reader: unhashed .list entries (symlink, absent) and the owned lines" "2 + 6" \
+      [ "$(sed -n 's/^__exp009_nomd5 //p' "$W/t.out" | sort | tr '\t\n' ' ;')|$(grep -c '^__exp009_owned ' "$W/t.out")" = "python3-minimal absent /usr/share/man/x.gz;python3-minimal l /usr/bin/python3;|6" ]
+    head -c 2600 "$W/t.tar" >"$W/t-trunc.tar"; "${PYRUN[@]}" "$W/tarlist.py" python3-minimal <"$W/t-trunc.tar" >"$W/t2.out" 2>/dev/null; r=$?
+    ok_if X4 "export reader: a truncated stream fails and has no tar_ok line" "rc=$r" [ "$(yn [ "$r" != 0 ])$(grep -c '^__exp009_tar_ok' "$W/t2.out")" = y0 ]
+  fi
   # ldconfig comparison
   printf '3 libs found in cache\n\tlibc.so.6 (libc6,x86-64) => /lib/x86_64-linux-gnu/libc.so.6\n\tlibz.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libz.so.1\n' >"$W/ldb"
   { printf '4 libs found in cache\n'; tail -n +2 "$W/ldb"; printf '\tlibexpat.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libexpat.so.1\n'; } >"$W/ldi"
@@ -504,14 +613,11 @@ cleanup() { # every container this run started is named $TAG-<what>; remove any 
 }
 trap cleanup EXIT
 HARDEN=(--network=none --pull=never --read-only --cap-drop=ALL --security-opt=no-new-privileges --tmpfs '/tmp:rw,mode=1777')
-# E8 file listing only (see LISTSH): uid 0 and no --read-only; still no network, no pull, no capabilities
-LISTFLAGS=(--network=none --pull=never --cap-drop=ALL --cap-add=DAC_READ_SEARCH --security-opt=no-new-privileges --tmpfs '/tmp:rw,mode=1777' --user 0:0)
 # xrun <name> <image> <entrypoint> [args...]: one bounded, network-less, non-pulling container run (stdout only)
 xrun() {
   local name=$TAG-$1 i=$2 e=$3; shift 3
   timeout "$RUN_TIMEOUT_S" "$ENGINE" run --rm --name "$name" "${HARDEN[@]}" --entrypoint "$e" "$i" "$@"
 }
-yn() { if "$@"; then echo y; else echo n; fi; }
 present() { "$ENGINE" image inspect "$1" >/dev/null 2>&1; }
 cfg() { "$ENGINE" image inspect --format "$2" "$1" 2>/dev/null; }
 
@@ -523,6 +629,32 @@ PIN_EXPAT=$(sed -n 's/^ARG LIBEXPAT1_VERSION=//p' "$CONTAINERFILE")
 EXPECT_ADDED=$(printf '%s\n' "python3-minimal=$PIN_PY" "python3.13-minimal=$PIN_PY313" "libpython3.13-minimal=$PIN_PY313" "libexpat1=$PIN_EXPAT" | sort)
 # shellcheck disable=SC2001 # per-line edit of a multi-line value
 EXPECT_NAMES=$(sed 's/=.*//' <<<"$EXPECT_ADDED")
+# ---- dpkg database pins (E9, E11). They hold only for exactly the four package versions in PIN_DB_FOR and go stale with the
+# Containerfile's version pins: a version change needs new values (re-read them with VALIDATE_KEEP_DIR, e11-observed.txt).
+# .md5sums: sha256 of the control-archive md5sums of each .deb (dpkg installs it unchanged). .list: sha256 of the .list dpkg
+# wrote on the 2026-12-05 local build (read from that build's E8 run, VALIDATE_KEEP_DIR/owned, split per package).
+PIN_DB_FOR='libexpat1=2.9.0-1~deb13u1 libpython3.13-minimal=3.13.5-2+deb13u5 python3-minimal=3.13.5-1 python3.13-minimal=3.13.5-2+deb13u5'
+declare -A PIN_DB_SHA256=(
+  [/var/lib/dpkg/info/libexpat1:amd64.list]=80b4c958ed1358560964afeee740c76ec9c596c8c82fd8f33294cfa4ab655f66
+  [/var/lib/dpkg/info/libexpat1:amd64.md5sums]=6779b13800f0bde0ed1b89d4287dfa4753fc0d68999d2bd22998bb7ecf35e197
+  [/var/lib/dpkg/info/libpython3.13-minimal:amd64.list]=7c79faed3f2ae787ee0e691fd678360a3e50ca0439fd8ced5150856f59507126
+  [/var/lib/dpkg/info/libpython3.13-minimal:amd64.md5sums]=9c120e763d3bdf6136169965d48e63bda5628005020dfb4402bcb7befc59e041
+  [/var/lib/dpkg/info/python3-minimal.list]=82003099685ad735bdf486d434276cdb0b82b88f269330f87504a5739008f519
+  [/var/lib/dpkg/info/python3-minimal.md5sums]=7cb00240548dc5dd6e449cfdc8bf914ce9b22a75fc7264f85514cadcc71670ec
+  [/var/lib/dpkg/info/python3.13-minimal.list]=00061ec987035184eeba25631ce5ea26d38a36524794be160b6556710c21d887
+  [/var/lib/dpkg/info/python3.13-minimal.md5sums]=7b58089907b9dd6bdc5f0287e3e7a0ca46d5d6490540361984beedae15a11174
+)
+# the non-directory .list entries that have no .md5sums entry: symlinks, the conffile, and one path-excluded symlink (absent)
+PIN_NOMD5='libexpat1	l	/usr/lib/x86_64-linux-gnu/libexpat.so.1
+libexpat1	l	/usr/lib/x86_64-linux-gnu/libexpatw.so.1
+libpython3.13-minimal	f	/etc/python3.13/sitecustomize.py
+libpython3.13-minimal	l	/usr/lib/python3.13/_sysconfigdata__x86_64-linux-gnu.py
+libpython3.13-minimal	l	/usr/lib/python3.13/sitecustomize.py
+python3-minimal	absent	/usr/share/man/man1/python3.1.gz
+python3-minimal	l	/usr/bin/py3versions
+python3-minimal	l	/usr/bin/python3'
+# .md5sums entries absent from disk because the base's dpkg path-exclude dropped them (observed 2026-12-05; E9)
+declare -A PIN_EXCLUDED=([libexpat1]=3 [libpython3.13-minimal]=3 [python3-minimal]=5 [python3.13-minimal]=4)
 rec INFO S0 "Containerfile pins (the exact expected added set)" "$(tr '\n' ' ' <<<"$EXPECT_ADDED")"
 
 # ---------------------------------------------------------------- presence (never pulls)
@@ -589,15 +721,26 @@ else rec SKIP E6b "same default-entrypoint behaviour as the base" "no --base"; f
 ev=$(cfg "$IMG" '{{json .Config.Env}}')
 ok_if E7 "image ENV is present and names no key, token or secret" "$ev" \
   [ "$(yn [ -n "$ev" ])$(yn [ "$ev" != null ])$(yn [ -z "$(grep -o -i -E 'ANTHROPIC|API_KEY|TOKEN|SECRET|PASSW' <<<"$ev")" ])" = yyy ]
+# ---- export-based listings (E8, E11): `create` (never started), `export`, host-side TARLIST_PY; no image code runs
+pyrun_init
+# xlist <image> <label>: writes $W/list-<label> (rows), $W/meta-<label> (__exp009_* lines); returns 0 only if create, export and
+# the reader all succeeded and the reader saw the end of the stream
+xlist() {
+  local c=$TAG-ex-$2 rcs
+  [ "${#PYRUN[@]}" -gt 0 ] || return 1
+  "$ENGINE" create --name "$c" --network=none --pull=never "$1" >/dev/null 2>&1 || return 1
+  # shellcheck disable=SC2086 # EXPECT_NAMES is split into one argument per package
+  timeout "$RUN_TIMEOUT_S" "$ENGINE" export "$c" | "${PYRUN[@]}" "$W/tarlist.py" $EXPECT_NAMES >"$W/raw-$2" 2>"$W/raw-$2.err"
+  rcs=${PIPESTATUS[*]}
+  "$ENGINE" rm -f "$c" >/dev/null 2>&1
+  grep -v '^__exp009_' "$W/raw-$2" >"$W/list-$2"; grep '^__exp009_' "$W/raw-$2" >"$W/meta-$2"
+  [ "$rcs" = "0 0" ] && grep -q -E '^__exp009_tar_ok [1-9][0-9]*$' "$W/meta-$2"
+}
+xlist "$IMG" img; xl_img=$?
 if [ -n "$BASE" ]; then
   # E8: every path the added layer adds, removes or changes is allowed (layer_offenders, above)
-  lsrun() { timeout "$RUN_TIMEOUT_S" "$ENGINE" run --rm --name "$TAG-ls-$2" "${LISTFLAGS[@]}" --entrypoint /bin/sh "$1" -c "$LISTSH" 2>/dev/null; }
-  lsrun "$BASE" base >"$W/list-base.raw"; lsrun "$IMG" img >"$W/list-img.raw"
-  frc=$(sed -n 's/^__exp009_find_rc //p' "$W/list-base.raw")/$(sed -n 's/^__exp009_find_rc //p' "$W/list-img.raw")
-  ferr=$(sed -n 's/^__exp009_find_err //p' "$W/list-base.raw" "$W/list-img.raw" | head -n 3 | tr '\n' ';')
-  grep -v '^__exp009_find_' "$W/list-base.raw" >"$W/list-base"; grep -v '^__exp009_find_' "$W/list-img.raw" >"$W/list-img"
-  # shellcheck disable=SC2016,SC2086 # expanded by the container's sh; EXPECT_NAMES is split into one argument per package
-  xrun own "$IMG" /bin/sh -c 'for p in "$@"; do cat "/var/lib/dpkg/info/$p.list" /var/lib/dpkg/info/"$p":*.list 2>/dev/null; done; exit 0' sh $EXPECT_NAMES >"$W/owned" 2>/dev/null
+  xlist "$BASE" base; xl_base=$?
+  sed -n 's/^__exp009_owned //p' "$W/meta-img" >"$W/owned"
   xrun ldb "$BASE" /usr/sbin/ldconfig -p >"$W/ld-base" 2>/dev/null; xrun ldi "$IMG" /usr/sbin/ldconfig -p >"$W/ld-img" 2>/dev/null
   ldv=$(ld_verdict "$W/ld-base" "$W/ld-img")
   ok_if E8b "ld.so.cache differs from the base only by added libexpat entries (ldconfig -p)" "$ldv; $(comm -13 <(tail -n +2 "$W/ld-base" | sort) <(tail -n +2 "$W/ld-img" | sort) | sed 's/^[[:space:]]*//' | tr '\n' ';')" [ "$ldv" = pass ]
@@ -609,20 +752,50 @@ if [ -n "$BASE" ]; then
   if [ -n "${VALIDATE_KEEP_DIR:-}" ] && mkdir -p "$VALIDATE_KEEP_DIR"; then
     cp "$W/list-base" "$W/list-img" "$W/owned" "$W/e8-differing.txt" "$W/e8-offenders.tsv" "$W/ld-base" "$W/ld-img" "$VALIDATE_KEEP_DIR/" 2>/dev/null
   fi
+  xerr=$(cat "$W/raw-base.err" "$W/raw-img.err" 2>/dev/null | head -n 2 | tr '\n' ';')
   # shellcheck disable=SC2016 # awk program
-  sane=$(yn [ "$nlb" -gt 1000 ])$(yn [ "$nli" -gt "$nlb" ])$(yn [ "$nown" -gt 100 ])$(yn awk -F'\t' '$7 == "/usr/local/bin/counter.sh" {f = 1} END {exit !f}' "$W/list-img")$(yn [ "$frc" = 0/0 ])
+  sane=$(yn [ "$xl_base$xl_img" = 00 ])$(yn [ "$nlb" -gt 1000 ])$(yn [ "$nli" -gt "$nlb" ])$(yn [ "$nown" -gt 100 ])$(yn awk -F'\t' '$7 == "/usr/local/bin/counter.sh" {f = 1} END {exit !f}' "$W/list-img")
   ok_if E8 "every path the added layer touches is allowed (dpkg-listed and new, pyc with its source, named state files; nothing pre-existing changed)" \
-    "listings: base $nlb, image $nli paths (find rc $frc${ferr:+; $ferr}); $nch differing paths; $nown dpkg-listed paths; offenders $noff$( [ "$noff" = 0 ] || printf ': %s' "$(head -n 12 "$W/e8-offenders.tsv" | tr '\t\n' ' ;')")${VALIDATE_KEEP_DIR:+; listings and offenders saved in $VALIDATE_KEEP_DIR}" \
+    "export listings (no image code): base $nlb, image $nli paths (export+read ok: base=$([ "$xl_base" = 0 ] && echo y || echo n) image=$([ "$xl_img" = 0 ] && echo y || echo n)${xerr:+; $xerr}); $nch differing paths; $nown dpkg-listed paths; offenders $noff$( [ "$noff" = 0 ] || printf ': %s' "$(head -n 12 "$W/e8-offenders.tsv" | tr '\t\n' ' ;')")${VALIDATE_KEEP_DIR:+; listings and offenders saved in $VALIDATE_KEEP_DIR}" \
     [ "$sane|$noff" = "yyyyy|0" ]
 else rec SKIP E8b "ld.so.cache comparison" "no --base"; rec SKIP E8 "added-layer path allowlist" "no --base"; fi
+
+# E9: in-image md5sum -c --strict; skipped (excluded-absent) paths are returned, checked against the doc/man/info/locale/lintian
+# trees and counted per pin against the pinned counts
 # shellcheck disable=SC2086 # EXPECT_NAMES is split into one argument per package
 md5o=$(xrun md5 "$IMG" /bin/sh -c "$MD5SH" sh $EXPECT_NAMES 2>&1); r=$?
-ok_if E9 "md5sum -c of the four pins' installed files against dpkg md5sums (checked/listed; limit: the hashes live in /var/lib/dpkg, which the layer may write)" "rc=$r $(tr '\n' ';' <<<"$md5o")" \
-  [ "$r|$(grep -c -E '^[a-z0-9.+-]+ ok [1-9][0-9]*/[1-9][0-9]* excluded-absent [0-9]+$' <<<"$md5o")" = "0|4" ]
+skips=$(awk -F'\t' '$1 == "skip"' <<<"$md5o")
+md5s=$(grep -v "^skip$(printf '\t')" <<<"$md5o")
+badskip=$(awk -F'\t' '$1 == "skip" && $3 !~ /^\/usr\/share\/(doc|man|info|locale|lintian)\//' <<<"$md5o" | cut -f3 | tr '\n' ' ')
+cnt=; for p in $EXPECT_NAMES; do
+  got=$(sed -n "s/^$p ok [0-9]*\/[0-9]* excluded-absent \([0-9]*\)\$/\1/p" <<<"$md5s")
+  [ "${got:-none}" = "${PIN_EXCLUDED[$p]}" ] || cnt="$cnt $p:${got:-none}!=${PIN_EXCLUDED[$p]}"
+done
+if [ -n "${VALIDATE_KEEP_DIR:-}" ] && mkdir -p "$VALIDATE_KEEP_DIR"; then printf '%s\n' "$skips" >"$VALIDATE_KEEP_DIR/e9-skipped.tsv"; fi
+ok_if E9 "md5sum -c --strict of the four pins' files; skipped only when absent AND path-excluded, only under /usr/share/{doc,man,info,locale,lintian}/, pinned counts per pin (limit: hashes in /var/lib/dpkg; E11 pins them)" \
+  "rc=$r $(tr '\n' ';' <<<"$md5s")${badskip:+ skipped outside the doc trees: $badskip}${cnt:+ excluded counts:$cnt}" \
+  [ "$r|$(grep -c -E '^[a-z0-9.+-]+ ok [1-9][0-9]*/[1-9][0-9]* excluded-absent [0-9]+$' <<<"$md5s")|$badskip|$cnt" = "0|4||" ]
 # shellcheck disable=SC2086 # EXPECT_NAMES is split into one argument per package
 cfo=$(xrun conf "$IMG" /bin/sh -c "$CONFSH" sh $EXPECT_NAMES 2>&1)
 ok_if E10 "the pins' conffiles are unmodified (dpkg Conffiles hashes; same limit as E9)" "$(tr '\n' ';' <<<"$cfo")" \
   [ "$(yn grep -q -x conffiles_ok <<<"$cfo")$(yn grep -q -F ' /etc/python3.13/sitecustomize.py ' <<<"$cfo ")" = yy ]
+# E11: the pins' dpkg database files, from the export (no image code): E8 trusts the .list files (the dpkg-owned set) and E9
+# the .md5sums files, and both live in /var/lib/dpkg, which the layer writes; pinning their sha256 closes that loop.
+obs=$(grep -E '^__exp009_(hash|nomd5) ' "$W/meta-img" 2>/dev/null)
+if [ -n "${VALIDATE_KEEP_DIR:-}" ] && mkdir -p "$VALIDATE_KEEP_DIR"; then printf '%s\n' "$obs" >"$VALIDATE_KEEP_DIR/e11-observed.txt"; fi
+e11=
+[ "$(tr '\n' ' ' <<<"$EXPECT_ADDED" | sed 's/ $//')" = "$PIN_DB_FOR" ] || e11="$e11 constants-are-for-other-versions"
+[ "$xl_img" = 0 ] || e11="$e11 export-listing-failed"
+nh=$(grep -c '^__exp009_hash ' <<<"$obs")
+[ "$nh" = "${#PIN_DB_SHA256[@]}" ] || e11="$e11 db-files-$nh-expected-${#PIN_DB_SHA256[@]}"
+for f in "${!PIN_DB_SHA256[@]}"; do
+  got=$(awk -F'\t' -v k="__exp009_hash $f" '$1 == k {print $2}' <<<"$obs")
+  [ "$got" = "${PIN_DB_SHA256[$f]}" ] || e11="$e11 ${f##*/}:${got:-missing}"
+done
+nm=$(sed -n 's/^__exp009_nomd5 //p' <<<"$obs" | sort)
+[ "$nm" = "$(sort <<<"$PIN_NOMD5")" ] || e11="$e11 unhashed-list-entries-differ($(comm -3 <(sort <<<"$PIN_NOMD5") <(printf '%s\n' "$nm") | tr '\t\n' ' ;'))"
+ok_if E11 "sha256 of each pin's .list and .md5sums and the exact unhashed .list entries match the pins (from the export, no image code)" \
+  "${#PIN_DB_SHA256[@]} files, $(grep -c . <<<"$PIN_NOMD5") unhashed entries${e11:+; mismatch:$e11}" [ -z "$e11" ]
 
 # ---------------------------------------------------------------- T: counter.sh as S-B runs it (`counter.sh <outdir>`), stdin held open
 WORD=exp009v$$

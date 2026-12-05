@@ -73,7 +73,7 @@ scripts, downloaded from `deb.debian.org/debian/pool/main/` and checked against 
 | `validate.sh` | Offline validation of a locally present image (below). Never pulls, logs in or pushes. |
 | `proposed-workflow-exp009-counter-image.yml` | INACTIVE copy of the owner-dispatched build, validate, push and re-validate workflow. |
 | `tests/run.sh` | Offline lint of the files here: pins, workflow order and fail-closed steps (executed against shell-function stand-ins for `git` and `docker`), historical pins, hygiene. Runs no container. |
-| `tests/mutation-controls.sh` | Negative controls: builds thirteen scratch variants FROM the local variant (`--pull=never --network=none`) and asserts the exact FAIL id set validate.sh must report and, for E8, the offender paths it must name. Builds images, so it is not part of `tests/run.sh`. |
+| `tests/mutation-controls.sh` | Negative controls: builds eighteen scratch variants FROM the local variant (`--pull=never --network=none`) and asserts the exact FAIL id set validate.sh must report and, for E8, the offender paths it must name. Builds images, so it is not part of `tests/run.sh`. |
 
 ## validate.sh
 
@@ -82,9 +82,10 @@ validate.sh [--engine podman|docker] [--base <base-ref>] <image-ref>
 validate.sh --self-test
 ```
 
-Every container runs with `--network=none --pull=never --cap-drop=ALL --security-opt=no-new-privileges` and a tmpfs `/tmp`.
-All but the E8 file listing also run with `--read-only` as the image's own user; the E8 listing runs as uid 0 without
-`--read-only` (see E8). An image that is not already in the local store is a FAIL. No kubeconfig, credential or secret is read
+Every container that runs runs with `--network=none --pull=never --read-only --cap-drop=ALL --security-opt=no-new-privileges`,
+a tmpfs `/tmp` and the image's own user. E8 and E11 run no image code at all: they `create` a container (never started,
+`--network=none --pull=never`), `export` its root filesystem and read the tar on the host with a short Python program
+(standard library only, `-I`; through `uv run --no-project --offline` when uv is present, else `python3`). An image that is not already in the local store is a FAIL. No kubeconfig, credential or secret is read
 or mounted. Each run is bounded by 60 s, the same bound as the D2 X5 exec (`--timeout 60`), which covers the probe's two 15 s
 connect timeouts. Output is one PASS/FAIL/SKIP/INFO line per check, every check id is unique, and the PASS/FAIL/SKIP totals
 count check lines; exit 1 on any FAIL.
@@ -106,9 +107,10 @@ count check lines; exit 1 on any FAIL.
 | E6a, E6b | the default entrypoint (tini, exp006-entrypoint) fails closed without the SSH Secret, with the same rc and message as the base |
 | E7 | image `Env` is present (non-empty) and names no key, token or secret |
 | E8b | `ldconfig -p` of the image differs from the base's only by added `libexpat` entries (gates the `/etc/ld.so.cache` change in E8) |
-| E8 | every path the added layer adds, removes or changes is allowed by the rules below; `find` must exit 0 in both listings |
-| E9 | `md5sum -c` of each pin's files against its dpkg `.md5sums`. A file is skipped only if it is absent from disk AND matches the image's own dpkg `path-exclude` patterns and no `path-include` pattern (the slim base drops most of `/usr/share/doc`, man pages and locales); reported as checked/listed and `excluded-absent <n>` |
+| E8 | every path the added layer adds, removes or changes is allowed by the rules below; both exports must be read to the end |
+| E9 | `md5sum -c --strict` of each pin's files against its dpkg `.md5sums`. A file is skipped only if it is absent from disk AND matches the image's own dpkg `path-exclude` patterns and no `path-include` pattern; every skipped path must lie under `/usr/share/{doc,man,info,locale,lintian}/`, and the number skipped per pin must equal the pinned count (libexpat1 3, libpython3.13-minimal 3, python3-minimal 5, python3.13-minimal 4). Skipped paths are saved as `e9-skipped.tsv` |
 | E10 | each pin's conffiles (dpkg status `Conffiles:` hashes, at least `/etc/python3.13/sitecustomize.py`) are unmodified |
+| E11 | from the export (no image code): the sha256 of each pin's `.list` and `.md5sums` equals the pinned value, and the non-directory `.list` entries without a `.md5sums` line are exactly the eight pinned ones (five symlinks, the conffile, one path-excluded man-page symlink). Observed values are saved as `e11-observed.txt` |
 | T1 | `counter.sh /tmp/out` (the S-B argv form) writes `identity`: pid, start equal to the live `/proc/<pid>/stat` starttime, 16-hex nonce |
 | T2a | while it runs, `/proc/<pid>/exe` is `/usr/bin/bash` and argv[1] is `/usr/local/bin/counter.sh` (E1 `E1_EXE_COUNTER`) |
 | T2b | the counter process uid is 1000 |
@@ -124,12 +126,13 @@ count check lines; exit 1 on any FAIL.
 | P5 | the E1 preflight script prints exactly `python3=present` |
 | S1 | size delta against `--base` (INFO) |
 
-**E8 rules.** E8 lists the whole root filesystem of the base and of the image (type, mode, owner, size, mtime and link target of
-every path; a directory's mtime is not compared because it changes whenever an entry is added below it) and compares them path
-by path. The listing runs as uid 0 so root-only directories are included, and without `--read-only` because podman's
-`--read-only` also mounts tmpfs over `/run` and `/var/tmp`. It skips `/proc`, `/sys`, `/dev`, `/tmp` and the files the engine
-creates per container (`/etc/hosts`, `/etc/hostname`, `/etc/resolv.conf`, `/run/.containerenv`, `/run/secrets`, `/.dockerenv`).
-A non-zero `find` exit status fails E8, as does any listing row without exactly seven fields.
+**E8 rules.** E8 lists the whole root filesystem of the base and of the image from their exports (type, mode, owner, size,
+mtime in whole seconds and link target of every path; a directory's mtime is not compared because it changes whenever an
+entry is added below it; a tar hard link is listed as a regular file with its target's size) and compares them path by path.
+It leaves out `/proc`, `/sys`, `/dev`, `/run/secrets` and the files an engine adds per container (`/etc/hosts`,
+`/etc/hostname`, `/etc/resolv.conf`, `/run/.containerenv`, `/.dockerenv`); `/tmp` is now included. A failed create or export,
+a stream that ends before the last member's data and the end-of-archive blocks, or any row without exactly seven fields fails
+E8. The dpkg-owned set comes from the same export (each pin's `.list`), and E11 pins those `.list` files.
 
 | Differing path | Allowed only when |
 |---|---|
@@ -137,20 +140,26 @@ A non-zero `find` exit status fails E8, as does any listing row without exactly 
 | modified (in both, any field differs) | it is one of the exact package-manager state files below, or `/etc/ld.so.cache` with E8b passing. A pre-existing base path is never allowed to change because a pin's dpkg list names it (a chmod of `/usr/bin` is an offender) |
 | added (image only) | it is dpkg-listed by one of the four pins; or a `__pycache__` directory under `/usr/lib/python3.13/` or `/usr/share/python3/`; or a file `<dir>/__pycache__/<name>.cpython-313[.opt-1\|.opt-2].pyc` under those roots whose source `<dir>/<name>.py` is dpkg-listed by a pin or exists unchanged in both listings (postinst `py_compile` and `py3compile`); or the directories `/usr/local/lib/python3.13` and `.../dist-packages` (python3.13-minimal postinst); or the directory `/var/lib/python` and the **empty** file `/var/lib/python/python3.13_installed` (python3.13-minimal preinst, observed on the first real build); or `/usr/share/exp009-counter-manifest.txt`; or an exact state file below; or `/var/lib/dpkg/info/<pin>[:amd64].{list,md5sums,postinst,preinst,prerm,postrm,triggers,shlibs,symbols,conffiles}` |
 
-Exact package-manager state files (added or modified): `/var/lib/dpkg/{status,status-old,lock,lock-frontend}`, files directly
-in `/var/lib/dpkg/triggers/`, `/var/lib/dpkg/info/format`; `/var/lib/apt/extended_states`;
-`/var/cache/apt/{archives/lock,pkgcache.bin,srcpkgcache.bin}`; `/var/cache/debconf/{config,templates}.dat[-old]`;
-`/var/log/dpkg.log`, `/var/log/apt/{history.log,term.log,eipp.log.xz}`; `/var/cache/ldconfig/aux-cache`.
+Exact package-manager state files (added or modified), the names the real build was observed to change (the saved E8 listing
+of the 2026-12-05 run, `e8-differing.txt`): `/var/lib/dpkg/{status,status-old,lock,triggers/Lock}`,
+`/var/lib/apt/extended_states`, `/var/cache/ldconfig/aux-cache`, `/var/log/dpkg.log`,
+`/var/log/apt/{history.log,term.log,eipp.log.xz}`. The run also changed `/etc/ld.so.cache` (gated by E8b) and added the pins'
+own files. Names that were allowed before but not observed (`lock-frontend`, `info/format`, `archives/lock`, `pkgcache.bin`,
+`srcpkgcache.bin`, the debconf `.dat` files, any other `triggers/` file) are now offenders; a later build that touches one
+of them gets it back only by exact name after review. `VALIDATE_KEEP_DIR=<dir>` saves both listings, `e8-differing.txt`,
+`e8-offenders.tsv`, the two `ldconfig -p` outputs, `e9-skipped.tsv` and `e11-observed.txt`.
 
-These names come from apt and dpkg behaviour, not from an observed listing: the previous E8 run allowed these directories by
-prefix and did not save the listing. Any path the real build touches that is not on this list is now a **named** offender,
-not absorbed by a prefix. `VALIDATE_KEEP_DIR=<dir>` saves both listings, `e8-differing.txt` (every differing path with its
-base and image rows), `e8-offenders.tsv` and the two `ldconfig -p` outputs, so each new offender can be reviewed and, only if
-justified, added by exact name.
+**Integrity (E9, E10, E11) and its limits.** E9 and E10 check the pins' files against the hashes dpkg recorded, and E11 pins
+those records themselves: a layer that appends a path to a pin's `.list` (which E8 would otherwise accept as dpkg-owned) or
+rewrites a `.md5sums` changes a pinned sha256. E11's values hold only for exactly these four package versions and go stale
+with the version pins; refresh them from `e11-observed.txt` of a reviewed build. Remaining limits: E9 and E10 run `md5sum`
+and `dpkg-query` inside the image (image code), the conffile hashes in `/var/lib/dpkg/status` are not pinned (E10 trusts
+them; `status` is an allowed state file), and E8b trusts the image's own `ldconfig -p`.
 
-**Integrity limits (E9, E10).** The md5sums and the conffile hashes live in `/var/lib/dpkg`, which the layer is allowed to
-write. A change that rewrites a pinned file **and** its recorded hash is not detected by E9 or E10. E8 still rejects any
-`/var/lib/dpkg/info` file that is not a pin's control file, and any modification of a pre-existing path.
+**E8 listing method.** An earlier revision listed the filesystem by running `find` inside the image as uid 0, which needed
+`DAC_READ_SEARCH` for apt's `_apt`-owned 0700 `archives/partial`. That ran image code with a capability that also allows
+`open_by_handle_at`, and a modified image could have printed a false listing. The export method runs no image code and needs
+no capability.
 
 **What P3/P4 do not show.** Under `--network=none` there is no OpenShell broker. Both destinations fail in DNS
 (`blocked:gaierror:<errno>`), which `d2_x5_verdict` accepts on the workload boundary and rejects on the mediated boundary
@@ -184,14 +193,14 @@ From the repository root. The build pulls the public base by digest (podman's de
 podman build -f experiments/exp-009/counter-image/Containerfile -t localhost/exp009-counter:local experiments/exp-009/counter-image
 
 # negative control: the base itself, no --base. Expected: E1a-E3b, E6a, E7 and T1-T5 PASS;
-# E5a-E5e, E9 (no pin md5sums), E10 (no pin conffiles) and P1-P5 FAIL; the base-relative checks SKIP; exit 1
+# E5a-E5e, E9 (no pin md5sums), E10 (no pin conffiles), E11 (no pin dpkg files) and P1-P5 FAIL; the base-relative checks SKIP; exit 1
 experiments/exp-009/counter-image/validate.sh ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16
 
 # the variant against the base. Expected: every check PASS; exit 0
 VALIDATE_KEEP_DIR=<scratch dir>/e8 experiments/exp-009/counter-image/validate.sh --base ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16 localhost/exp009-counter:local
 
-# negative controls (builds thirteen localhost/exp009-mut-*:local images FROM the variant with --pull=never --network=none,
-# validates each against the base, removes them at the end; outputs and E8 files kept in OUT_DIR). Expected: PASS 13 / FAIL 0
+# negative controls (builds eighteen localhost/exp009-mut-*:local images FROM the variant with --pull=never --network=none,
+# validates each against the base, removes them at the end; outputs and E8 files kept in OUT_DIR). Expected: PASS 18 / FAIL 0
 OUT_DIR=<scratch dir> experiments/exp-009/counter-image/tests/mutation-controls.sh
 ```
 
@@ -205,16 +214,20 @@ Local validation by the orchestrating agent on 2026-12-05 (UTC), on a Fedora 44 
 base anonymously by digest. Every `validate.sh` container ran with `--network=none --pull=never`. A local build id is **not** a
 publication digest: only the digest that the owner-dispatched workflow pushes may be pinned.
 
-These values are from the current revision: the Containerfile is unchanged since `f05d8d7`, and validate.sh has the exact E8
-rules, E8b, E9 and E10 plus the two real-run fixes described below. PASS/FAIL/SKIP figures count recorded check **lines**, not
+These values are from `1ab9ebb`: the Containerfile is unchanged since `f05d8d7`, and validate.sh then had the exact E8 rules
+with a runtime `find` listing, E8b, E9 and E10 plus the two real-run fixes described below. The next revision replaced the
+listing with `create` and `export` (no image code), narrowed the state files to the observed names, added E11 and the E9
+skip constraints, and added five mutants; validate.sh and `tests/mutation-controls.sh` must be re-run on the same image, so
+new results are pending. PASS/FAIL/SKIP figures count recorded check **lines**, not
 unique ids. Earlier results are superseded: `7a2902b` (variant 28/0/0, base 14/7/4) and `f05d8d7` (variant 33/0/0, base
 14/11/7, 7 mutants).
 
 **Real-run fixes to the exact E8 and E9 (2026-12-05).** Their first run on the real build failed the clean variant for two
 validator reasons. Neither was an image problem.
 - E8: `find` could not enter `/var/cache/apt/archives/partial` (owner `_apt`, mode 0700), because the listing runs as uid 0
-  with all capabilities dropped. E8 failed closed on find's non-zero status, as designed. The listing run now adds back only
-  `DAC_READ_SEARCH`, which allows reading but not writing. With that, find exits 0 in both listings and there are 0 offenders.
+  with all capabilities dropped. E8 failed closed on find's non-zero status, as designed. The listing run then added back only
+  `DAC_READ_SEARCH`; with that, find exited 0 in both listings and there were 0 offenders. (The next revision replaced this
+  listing with `export`, see "E8 listing method".)
   None of the derived state-file names had to be added.
 - E9: dpkg keeps path-excluded files in a package's `.list` and `.md5sums` but never writes them. The earlier assumption that
   they drop out of `.list` was wrong, so `md5sum -c` failed on missing `/usr/share/doc` files. E9 now skips a file only when
@@ -247,8 +260,10 @@ marker (allowed), a non-empty marker and another file under `/var/lib/python` (b
 | Published digest (after the workflow) | pending publication |
 | validate.sh against the published digest (hard gate before any pin) | pending publication |
 
-Offline checks on the next revision (Fedora 44, shellcheck 0.11.0, pyyaml through `uv --offline`): `tests/run.sh`
-`PASS 78 / FAIL 0 / SKIP 0`; `validate.sh --self-test` `PASS 32 / FAIL 0 / SKIP 1` (the SKIP is the repo-copy comparison,
+Offline checks on the export-listing revision (Fedora 44, shellcheck 0.11.0, pyyaml through `uv --offline`): `tests/run.sh`
+`PASS 79 / FAIL 0 / SKIP 0`; `validate.sh --self-test` `PASS 38 / FAIL 0 / SKIP 1`, including the export reader on a tar
+built from a scratch tree (symlink, hard link, escaped tab, left-out paths, `.list` sha256, unhashed entries, and a stream
+cut short at several offsets) (the SKIP is the repo-copy comparison,
 because this `main` predates PR #68; the comparison against git object `c45def3` passed). Deliberate mutations of scratch copies,
 each caught by `tests/run.sh` and not committed: base by tag, a wildcard python3 pin, an added `push` trigger, login before
 validation, a disabled SOURCE_SHA check, an added ENTRYPOINT, a removed `refs/heads/main` check, a removed ancestry check, a
@@ -347,6 +362,11 @@ Decision: approve / decline: ________   SOURCE_SHA: ____________________________
     classic docker image store both are the config digest. If the runner uses the containerd image store, `.Id` may be a
     manifest or index digest and the comparison may fail closed after the push. That is a safe failure but a wasted tag, and
     it is not pinned.
+- E11's `.list` hashes come from one local podman build (the saved E8 `owned` file of 2026-12-05, split per package) and the
+  `.md5sums` hashes from the four `.deb` control archives. dpkg writes `.list` deterministically for the same `.deb` and dpkg
+  version, so the CI docker build is expected to match; if it does not, E11 fails before any push.
+- The export listing has not run against a real engine. Its first real run is the next local validation; podman or docker
+  `export` of a created container may include engine-made paths not in the skip list, which would show as named E8 offenders.
 - E9's exclusion matching uses shell `case` patterns, where `*` also matches `/`. That is the same as dpkg's fnmatch
   without `FNM_PATHNAME`. A file that is excluded but present on disk is still checked.
 - A pin at a different version (E5a–E5d) cannot be built offline and has no mutant.
