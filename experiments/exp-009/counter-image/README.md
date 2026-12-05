@@ -214,13 +214,12 @@ Local validation by the orchestrating agent on 2026-12-05 (UTC), on a Fedora 44 
 base anonymously by digest. Every `validate.sh` container ran with `--network=none --pull=never`. A local build id is **not** a
 publication digest: only the digest that the owner-dispatched workflow pushes may be pinned.
 
-These values are from `1ab9ebb`: the Containerfile is unchanged since `f05d8d7`, and validate.sh then had the exact E8 rules
-with a runtime `find` listing, E8b, E9 and E10 plus the two real-run fixes described below. The next revision replaced the
-listing with `create` and `export` (no image code), narrowed the state files to the observed names, added E11 and the E9
-skip constraints, and added five mutants; validate.sh and `tests/mutation-controls.sh` must be re-run on the same image, so
-new results are pending. PASS/FAIL/SKIP figures count recorded check **lines**, not
-unique ids. Earlier results are superseded: `7a2902b` (variant 28/0/0, base 14/7/4) and `f05d8d7` (variant 33/0/0, base
-14/11/7, 7 mutants).
+These values are from the current revision (`7ce47ba` onward). The Containerfile is unchanged since `f05d8d7`. validate.sh
+uses the `create` + `export` listing (no image code) for E8 and E11, plus E8b, E9 (with skip constraints and pinned counts)
+and E10. PASS/FAIL/SKIP figures count recorded check **lines**, not unique ids. Earlier results are superseded:
+- `7a2902b`: variant 28/0/0, base 14/7/4;
+- `f05d8d7`: variant 33/0/0, base 14/11/7, 7 mutants;
+- `1ab9ebb`: variant 36/0/0, base 14/13/8, 13 mutants.
 
 **Real-run fixes to the exact E8 and E9 (2026-12-05).** Their first run on the real build failed the clean variant for two
 validator reasons. Neither was an image problem.
@@ -242,21 +241,22 @@ marker (allowed), a non-empty marker and another file under `/var/lib/python` (b
 
 | Item | Value |
 |---|---|
-| Date, host, podman version | 2026-12-05T18:19Z (validation) and 18:2xZ (mutants), Fedora 44 workstation, podman 5.8.9 |
+| Date, host, podman version | 2026-12-05T18:39Z (validation) and 18:4xZ (mutants), Fedora 44 workstation, podman 5.8.9 |
 | Base image id (local) | `c295a1ecad26` (pulled by digest `sha256:9c8fc9d0…7a16`) |
 | Local image id | `f76111acaba3` (local build only; not a pin) |
 | Manifest (`/usr/share/exp009-counter-manifest.txt`) | exactly the four pins: `libexpat1=2.9.0-1~deb13u1`, `libpython3.13-minimal=3.13.5-2+deb13u5`, `python3-minimal=3.13.5-1`, `python3.13-minimal=3.13.5-2+deb13u5` |
 | Base layers / image layers | 6 / 7 (+1); every base layer is preserved as a prefix (E4) |
-| E8 added-layer paths | 687 differing paths, 386 dpkg-listed paths, 0 offenders; `find` rc 0 in both listings |
+| E8 added-layer paths | `create` + `export` listings read on the host (no image code): base 4371, image 5047 paths; 687 differing paths, 0 offenders |
+| E11 dpkg database pins | sha256 of the eight `.list`/`.md5sums` files and the exact 8 unhashed `.list` entries match the pins |
 | E8b, E9, E10 | ldconfig differs only by `libexpat.so.1` and `libexpatw.so.1`. md5sums: libexpat1 3/6, libpython3.13-minimal 289/292, python3-minimal 10/15, python3.13-minimal 4/8 checked and OK; the remaining 3, 3, 5 and 4 are absent `path-exclude`d docs. Conffile `/etc/python3.13/sitecustomize.py` unmodified. |
 | Size delta | +19,183,922 B (18.3 MiB; podman local sizes) |
-| Negative control (base): PASS / FAIL / SKIP, failing ids | 14 / 13 / 8 check lines, exit 1. Failing: E5a–E5e, E9, E10 (no pins installed), P1, P2a, P2b, P3, P4, P5. Every other E check and every T check PASS; base-relative checks SKIP. |
-| Variant: PASS / FAIL / SKIP | 36 / 0 / 0 check lines, exit 0 |
-| T4 interval min / median / max (s) | 1.0002 / 1.0010 / 1.0013 over 16 intervals |
+| Negative control (base): PASS / FAIL / SKIP, failing ids | 14 / 14 / 8 check lines, exit 1. Failing: E5a–E5e, E9, E10, E11 (no pins installed), P1, P2a, P2b, P3, P4, P5. Every other E check and every T check PASS; base-relative checks SKIP. |
+| Variant: PASS / FAIL / SKIP | 37 / 0 / 0 check lines, exit 0 |
+| T4 interval min / median / max (s) | 1.0004 / 1.0010 / 1.0018 over 16 intervals |
 | T2 executable identity | `exe=/usr/bin/bash`, `argv1=/usr/local/bin/counter.sh`, uid 1000; counter.sh and entrypoint sha256 equal the EXP-006 repo copies and the base |
 | P2 python3 | `/usr/bin/python3` resolves to `/usr/bin/python3.13` (realpath equals `/proc/self/exe`); Python 3.13.5 |
 | P3 X5 output (workload form) | `probe_key_form=absent disallowed_host=blocked:gaierror:-3 anthropic_from_python=blocked:gaierror:-3`. `d2_x5_verdict` passes on the kubectl boundary. The mediated `blocked:PermissionError:13` result and its OCSF record can only be shown live. |
-| Mutation controls (`tests/mutation-controls.sh`) | PASS 13 / FAIL 0. Each mutant's FAIL ids equal the expected set exactly, and every E8 mutant's offenders equal the expected paths: control (none); counter-byte (E3a E3c E8: `/usr/local/bin/counter.sh`); counter-tick (E3a E3c E8 T3 T4); extra-file (E8: `/usr/bin/exp009-extra`); user-root (E1a E1b E2b T2b); entrypoint (E2a E2b E6a E6b); extra-pkg (E5g E8: `/usr/lib/exp009-extra/data`, `/var/lib/dpkg/info/exp009-extra.list`); pyc-planted (E8: an orphan `exp009evil.cpython-313.pyc` and a wrong-version `os.cpython-312.pyc`); base-modified (E8: `/usr/bin`, `/usr/bin/tmux`); etc-new (E8: `/etc/exp009-extra`); state-drop (E8: `/var/lib/dpkg/info/evil.postinst`, `/var/lib/apt/evil`); conffile (E10); owned-modified (E9). Mutant images removed afterwards. |
+| Mutation controls (`tests/mutation-controls.sh`) | PASS 18 / FAIL 0, and no mutant image or container left. Each mutant's FAIL ids equal the expected set exactly, and every E8 mutant's offenders equal the expected paths: control (none); counter-byte (E3a E3c E8: `/usr/local/bin/counter.sh`); counter-tick (E3a E3c E8 T3 T4); extra-file (E8: `/usr/bin/exp009-extra`); user-root (E1a E1b E2b T2b); entrypoint (E2a E2b E6a E6b); extra-pkg (E5g E8); pyc-planted (E8: orphan and wrong-version pyc); base-modified (E8: `/usr/bin`, `/usr/bin/tmux`); etc-new (E8: `/etc/exp009-extra`); state-drop (E8: `/var/lib/dpkg/info/evil.postinst`, `/var/lib/apt/evil`); conffile (E10); excluded-recreated (E9); owned-modified (E9: a real installed `.py`); delete-pinned (E9); hide-exclude (E8 `/etc/dpkg/dpkg.cfg.d/exp009-hide`, E9); empty-md5sums (E9 E11); list-append (E11). |
 | Published digest (after the workflow) | pending publication |
 | validate.sh against the published digest (hard gate before any pin) | pending publication |
 
