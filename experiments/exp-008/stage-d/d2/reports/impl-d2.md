@@ -46,7 +46,7 @@ network.
   unmeasured task.
 - **Spend.** Below $1.60 passes. $1.60, unreliable, decreasing, or unlocatable after the baseline STOPs. `not-yet-locatable` is tolerated
   before the baseline. The parameters are readonly and the environment cannot change them.
-- **D-T8.** (ii), (iii) and (v) failures each STOP. (ii) requires at least one readable environ, records the unreadable count, and treats
+- **D-T8.** (ii), (iii) and (v) failures each STOP. *(Amendment 4: (v) as first implemented was defective. It required `placeholder` on the `kubectl exec` path, where no placeholder is ever injected, and the stub hid this by returning `placeholder`. RUN `1204-0645` STOPped on it. R1 replaces it with two boundaries; see the proposal's Amendment 4.)* (ii) requires at least one readable environ, records the unreadable count, and treats
   empty output as a failure. A real-key shape is a secret hit.
 - **Restoration.** With the provider still present: `INCOMPLETE pending-owner-delete`. After the owner deletes it and `cleanup` is re-run:
   `matches-pre`. Unrelated changes are `NOT-CLEAN`. The run provider present before the run is UNEXPECTED. Failed listings are

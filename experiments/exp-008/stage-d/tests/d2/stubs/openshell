@@ -1,9 +1,14 @@
 #!/bin/bash
 # Offline openshell stub for the D2 tests: read-only provider/profile listings from $SIM, then the unchanged D1 stub.
 #   providers / profiles   the listing the gateway would print (written by the test to simulate owner step OC-3b)
+#   x5s / x5s-rc           the OpenShell-mediated X5 probe output and exit code (`sandbox exec`, Amendment 4); the default is what
+#                          Stage C/C4 observed through sandbox exec: the injected placeholder and OpenShell's PermissionError denial
 H=$(cd "$(dirname "$0")" && pwd)
 case "${3:-} ${4:-}" in
 "provider list") echo "${*:3}" >>"$SIM/openshell-calls"; [ -e "$SIM/fail-provider-list" ] && exit 1; cat "$SIM/providers" 2>/dev/null; exit 0 ;;
+"sandbox exec") printf '%s\n' "${*:3}" >>"$SIM/openshell-exec-calls"
+  cat "$SIM/x5s" 2>/dev/null || printf 'probe_key_form=placeholder\ndisallowed_host=blocked:PermissionError:13\nanthropic_from_python=blocked:PermissionError:13\n'
+  exit "$(cat "$SIM/x5s-rc" 2>/dev/null || echo 0)" ;;
 "profile list") echo "${*:3}" >>"$SIM/openshell-calls"; cat "$SIM/profiles" 2>/dev/null || echo "ID TYPE"; exit 0 ;;
 esac
 exec "$H/../../d1/stubs/openshell" "$@"

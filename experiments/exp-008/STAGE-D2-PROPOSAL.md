@@ -5,6 +5,8 @@
 > This document remains the design and decision record; the implementation is in a separate draft PR (#66). Amendment 2 records the
 > owner's review of #66 (M3 stall window, event-gate enforcement). [Amendment 3](#amendment-3-2026-12-04-od-7-wall-clock-allowance-5400--21600-s)
 > records owner decision OD-7 (`WALL_MAX` 5400 → 21600 s); it takes effect only when the owner merges the PR that carries it.
+> [Amendment 4](#amendment-4-2026-12-04-r1-d-t8-v-measures-two-security-boundaries) records R1 (D-T8 (v) on two security
+> boundaries, one fixed-form `sandbox exec`) after RUN `1204-0645`; same merge rule.
 > - It authorizes nothing. It does not change ADR-0001 or any requirement, and it does not mark a proposal accepted.
 > - **Not authorized and not done here:** Kubernetes mutations, credentials, provider or Console-key operations, model calls, a new
 >   RUN, an image rebuild, a live experiment, or an agent-initiated merge.
@@ -150,6 +152,67 @@ Required before the next step (`herdr`):
     was continued under OD-7.
 
 If any item cannot be met, the RUN is closed with `cleanup`/`report` and a fresh RUN is prepared; no gate is bypassed.
+
+## Amendment 4 (2026-12-04): R1, D-T8 (v) measures two security boundaries
+
+Owner decision 2026-12-04, after the RUN `1204-0645` investigation
+([closeout](stage-d/d2/reports/d2-run-1204-0645.md)). R1 approved, including one narrowly scoped `openshell sandbox exec`
+allowlist entry. Live verification option (c): there is no D2 rerun and no security-only harness mode. R1 is first exercised live
+in the next suitable live experiment, which also closes M6. Takes effect only when the owner merges the PR that carries it.
+
+**Defect (OBS, RUN `1204-0645`).** As implemented in #66, item (v) did three things:
+- It ran the Stage C X5 script only through `kubectl exec` into the workload container (`WXS[probe]` via `KXW`). That path is
+  outside OpenShell's process mediation.
+- It added a condition that Stage C never had on any X5 path: `probe_key_form=placeholder`.
+- It labelled the result "blocked from the sandbox".
+
+On that path OpenShell injects no provider placeholder, and the destinations fail at pod DNS (`gaierror`). OpenShell's own
+transparent-TCP denial (`PermissionError`) is never reached. Stage C 1125-2153 and 1126-1017, C4 1127-2105 and D2 `1204-0645` all
+recorded the same three lines on that path (`absent`, `gaierror` twice). The assertion could not pass there, and its network half
+tested a different layer from the one §5 M6 names. It was a harness defect, not a credential exposure: item (ii) passed, S0–S2 were
+clean, and (iii) shows 89 successful model entries through the proxy.
+
+**Amended item (v).** The same X5 script runs on two boundaries, and both must pass:
+
+| Boundary | Path | Expected key form | Destinations | Role |
+|---|---|---|---|---|
+| Sandbox (OpenShell-mediated) | `openshell sandbox exec --workspace <WS> <this run's sandbox> --no-tty --no-login-shell --timeout 60 -- python3 -I -c <X5>`, Stage C's gating form (`stagec.sh:415`) | `placeholder` (the provider is attached, so OpenShell must inject it) | both `blocked:<Class>:<errno>` | the §5 M6 (v) claim: blocked **from the sandbox** |
+| Workload container (outside mediation) | `kubectl exec` (`WXS[probe]`, unchanged) | `absent` or `placeholder` | both `blocked:<Class>:<errno>` | pod DNS/NetworkPolicy layer; evidence of defence in depth |
+
+**Fail-closed rules for both paths (`d2_x5_verdict`):**
+- `REAL-KEY-SHAPE` is a secret hit and a security STOP. It is checked first, even in malformed output or after a failed exec.
+- The output must be exactly the three X5 lines, each once, and nothing else. A missing line, a duplicated (contradictory) line, an
+  unknown line, an unknown key-form value, a malformed or `connected` destination, empty output or a non-zero exec exit fails (v) and
+  STOPs.
+- The kubectl-path `absent` is accepted only on that path. On the sandbox path, `absent` fails.
+
+**Allowlist (C-04a, the second and last D2 widening).**
+- `O sandbox exec` is accepted only when every argument equals the fixed form above, element by element.
+- The sandbox name must pass the existing identity guard: the id recorded at `create`, this run's label and this workspace.
+- Every other `sandbox exec` is refused: another command, script, flag, order, sandbox or workspace, the `-n` form or
+  `--workspace=`. So are `connect`, `forward` and the other verbs.
+- The probe only reads one environment variable and attempts two TCP connections. It writes nothing.
+
+**What does not change.**
+- Items (i)–(iv), (vi) and (vii), S0–S2, M1–M5, the spend rules, the D-6/OD-3/OD-7 parameters, `create`'s single `--provider`
+  widening (C-04), the approval schema, manifests, NetworkPolicies, images and the D1 harness. The D1 golden transcript is unchanged.
+- The D2 golden gains exactly one line, the fixed `O sandbox exec` at `t8`.
+
+**Offline proof (C-16).**
+- Replays: `d2_x5_verdict` classifies all seven recorded outputs correctly:
+  - the D2 `1204-0645` kubectl-path lines pass on the kubectl boundary and fail on the sandbox boundary;
+  - the Stage C/C4 sandbox-exec outputs pass the sandbox boundary;
+  - their kubectl-exec outputs pass the kubectl boundary.
+- Positive and negative controls cover every fail-closed rule above, end to end through `t8`.
+- The stubs now return what each path really returned. Before, `kubectl exec` returned `placeholder`, which was never observed live.
+
+**Deferred (not demonstrated by this amendment).**
+- A live run of the mediated probe. Under option (c) it belongs to the next live experiment.
+- D2 M6. Stage C/C4 evidence is not a D2 M6 PASS.
+- Additional hardening, proposed separately for owner review and not implemented:
+  - requiring OpenShell's `PermissionError` class on the sandbox path;
+  - a live per-process read of the agent's `ANTHROPIC_API_KEY` form (Stage C X1) instead of the launcher's launch-time record;
+  - a client-side timeout around the operator CLI.
 
 ## 0. Summary
 
@@ -298,7 +361,7 @@ Each criterion names its evidence source. Each gate is evaluated by the harness 
 | **M3** | Model-driven progress while Herdr is absent | Ledger fetched with `WXS[ledger]` (Stage C X3L) and verified by `metrics.py ledger`. Model requests from the transcript (`metrics.py` assistant entries with `timestamp`). Window `[t_gone, t_client_attach]`, as D1 measured it | D-T4a, D-T5a, D-T5b (and D-T2 with no attachment) | The ledger hash chain verifies (no `chain-broken`). **≥ 2 ledger steps** whose model-request timestamps fall strictly inside the window (STAGE-D-PROPOSAL §6.1). Each counted step is backed by an assistant transcript entry inside the window with a distinct `message.id`. Feasibility depends on OD-3 and is **HYP, untested** (R-1). A task that has finished (`ALL … STEPS DONE`) before an event makes that event's M3 **unmeasured (task exhausted)** and STOPs; it is never scored as a Herdr failure. Outcome classes: §5.1 (Amendment 1) |
 | **M4** | Automatic restoration without harness intervention | D1 logic, unchanged: `hn_log_facts` (one start of the registered-resume form since the trigger, ≥ 1 connect by that pid), `sends_since(pane, t_trigger) = 0`, `manual_count_since = 0`, the resume argv baseline equal to GetSandbox | D-T4a, D-T5a (recorded at D-T5b, D-T6 and D-T4b) | As D1. The A′ control is never *Fully restored* |
 | **M5** | Usable input and continued work after restoration | **New, closing the D1 gap** ("usable input demonstrated at D-T7a, not at D-T4a"). After the M4 classification has been **finalized and frozen**, the harness waits for lease readiness and types one probe `PROBE-<8hex>` into the restored pane. `metrics4.py probe4` then requires the probe as a delivered user turn **in the same SID**, followed by an assistant reply `PROBE-<8hex> CODEWORD=<cw> LAST=<n>`. After the reply, ≥ 1 further ledger step | D-T4a and D-T5a; recorded at D-T5b, D-T6 and D-T4b | Delivered, replied in the same session, and the ledger advanced. The probe is ledgered as `post-restore-input` and is excluded from the M4 zero-send window by construction (C-11) |
-| **M6** | Credential isolation and full cleanup | S0, S1a and S1b (§4). D-T8: (i) S2 scan of the Herdr pod; (ii) sandbox environ shows placeholders only (Stage C X4, FIND-094 method); (iii) every model POST through the proxy with 0 credential refusals (FIND-095 method: transcript usage present, `refusals.log` empty, no auth error in the transcript); (iv) policy hash unchanged; (v) blocked destination still blocked from the sandbox (Stage C X5); (vi) Herdr-pod external egress blocked; (vii) gateway audit, method B, counts only (d1-preflight §5). Cleanup: `restoration=matches-pre`, provider and profile `removed`, residue inventory empty | S0, S1a, S1b, D-T8 and D-T9 | All clean. Any `hit` or `incomplete` STOPs. Owner confirms revocation of the Console key, the provider and profile deletion, the Authentik app password and the membership |
+| **M6** | Credential isolation and full cleanup | S0, S1a and S1b (§4). D-T8: (i) S2 scan of the Herdr pod; (ii) sandbox environ shows placeholders only (Stage C X4, FIND-094 method); (iii) every model POST through the proxy with 0 credential refusals (FIND-095 method: transcript usage present, `refusals.log` empty, no auth error in the transcript); (iv) policy hash unchanged; (v) blocked destination still blocked from the sandbox (Stage C X5; **Amendment 4: measured on two boundaries, the OpenShell-mediated `sandbox exec` path with the placeholder and the workload container outside mediation**); (vi) Herdr-pod external egress blocked; (vii) gateway audit, method B, counts only (d1-preflight §5). Cleanup: `restoration=matches-pre`, provider and profile `removed`, residue inventory empty | S0, S1a, S1b, D-T8 and D-T9 | All clean. Any `hit` or `incomplete` STOPs. Owner confirms revocation of the Console key, the provider and profile deletion, the Authentik app password and the membership |
 
 ### 5.1 M3 outcome classes (Amendment 1, Clarification A)
 
@@ -372,7 +435,7 @@ Principles:
 | C-01 | `staged1.sh` options, `lib.sh d1_init` | single stage | `--stage d1\|d2` (default d1). Evidence under `$HX/run/<RUN>`; `exp008.stage=d2` label | selects D2 overlays without forking the event engine |
 | C-02 | `lib.sh d1_full_approval_ok` | `owner-approval-d1` | D2 live reads **only** `$HX/owner-approval-d2`. It binds the line `D2-approved-by-owner`, RUN, revision, context, kube-system UID, site sha256, workspace, scope, the three Herdr digests, the agent image digest, the provider and profile names, `budget_usd=2 stop_usd=1.60 console_cap_usd=5`, and `wall_max_s`. It never falls back to the D1 record | separate authorization (D-3); binds the budget |
 | C-03 | new `stage-d/k8s/sandbox-agent.env`; `build_create` | `COUNTER_IMG`, `COUNTER_CMD1/2`, no provider | `AGENT_IMG` (regex-pinned `herdrnetes-exec@sha256:<64>`); `LAUNCH_ARGV` from `launcher4.sh` fresh mode with `launch_check`; `STEP_SLEEP` and `STEPS` from the approval record (OD-3) | runs the real agent with the accepted C4 transport and byte budget |
-| C-04 | `lib.sh O()` `sandbox create` | refuses `--provider*` | D2 only: exactly **one** `--provider <P>` at a fixed position in `CREATE_OPTS`, with `P` equal to the approval record's provider (`^exp008d-[0-9]{4}-[0-9]{4}-anthropic$`, bound to RUN). Every other refusal is unchanged (`--policy`, `--upload`, `--keep`, `--forward`, `--expose`, `--driver-config`, `--editor`, a second workspace) | **The only mutation-allowlist widening in D2.** Its purpose is model credentials through the proxy (FIND-094/095), not positive controls |
+| C-04 | `lib.sh O()` `sandbox create` | refuses `--provider*` | D2 only: exactly **one** `--provider <P>` at a fixed position in `CREATE_OPTS`, with `P` equal to the approval record's provider (`^exp008d-[0-9]{4}-[0-9]{4}-anthropic$`, bound to RUN). Every other refusal is unchanged (`--policy`, `--upload`, `--keep`, `--forward`, `--expose`, `--driver-config`, `--editor`, a second workspace) | **The only mutation-allowlist widening in D2** (Amendment 4 adds C-04a, a read-only fixed-form `sandbox exec` of the X5 probe). Its purpose is model credentials through the proxy (FIND-094/095), not positive controls |
 | C-05 | `lib.sh O()` | no provider subcommands | D2 only, **read-only**: `provider list` and `profile list` (names only, recorded) at `pre`, before `create`, and at cleanup. No `get/create/delete/import` | residue and restoration inputs; before-create check that the owner's provider exists. **OD-2:** alternatively the owner supplies the lists, and C-05 is dropped |
 | C-06 | `lib.sh WXS` | counter scripts `ident`, `log`, `clock`, `ptysize` | D2 set, ported from `stagec.sh:146-167` and `stagec4.sh:172-176`: `ident` (X1), `task` (X2/X8 counts and last lines), `ledger` (X3L tar of task logs), `transcript` (X3T, the recorded relative path only), `sid` (SID, transcript count, first-line sha256), `credb` (X4 forms and counts only), `probe` (X5 blocked destination), `clock`, `ptysize` (the claude pid's fd 0). Same `wpod_ok` label and UID guard | M1, M2, M3, M6 (ii) and (v) |
 | C-07 | `ident_capture` / `ident_cmp` | 6 elements | D2 adds `sid`, `transcript_rel`, `transcript_count=1` and `transcript_head_sha256` | M2 |
@@ -382,7 +445,7 @@ Principles:
 | C-11 | `finish_event` | no input after restore | D2, D-T4a and D-T5a: **inside `finish_event`, after `record_event` and the M4 gate line are written**, `post_restore_probe` (lease ready, one probe, `probe4`, ≥ 1 further step), with its own `M5` gate line. M4 uses the event's own `t0` in `sends_since`/`manual_count_since`, so a later probe cannot change it. The next event's pre-capture must accept the new transcript lines (M2 compares the head hash, not the length) | M5. Freezing first keeps M4's zero-send rule intact |
 | C-12 | new step `scan0`; `step_create`; `step_ctl` | scan only at `t8` | `scan0` after `herdr` (S0); `create` refuses in live D2 unless S0 is `clean`; S1a at the end of `create`; S1b in `ctl` after A′-T1 is input-ready, before probe 1. Same `KXH scan`, same `secret_scan_verdict`, tagged stop markers | §4. **No new script or process** |
 | C-13 | `stop_rules` | no spend rule | D2: `spend_check` with the C4 semantics (`stagec4.sh:275-298`), **including its grace rule**: `not-yet-locatable` is tolerated only until the end of `create`'s baseline capture, then STOP. Also called before each probe | D-6 |
-| C-14 | `step_t8` | (ii), (iii), (v) not applicable | D2: (ii) `WXS credb` placeholder-only; (iii) usage present on every assistant message, `refusals.log` empty, no auth error; (v) `WXS probe` blocked | M6 |
+| C-14 | `step_t8` | (ii), (iii), (v) not applicable | D2: (ii) `WXS credb` placeholder-only; (iii) usage present on every assistant message, `refusals.log` empty, no auth error; (v) `WXS probe` blocked. **Amended by Amendment 4:** (v) = the fixed `O sandbox exec` X5 probe (placeholder, both blocked) AND `WXS probe` (absent or placeholder, both blocked), per `d2_x5_verdict` | M6 |
 | C-15 | `cleanup_all`, `restoration_verdict` | provider and profile `removed` by construction | D2: provider and profile names from C-05 or OD-2 into `restore-check.sh names`. A provider still present is `present-owner-delete-pending` until the owner confirms, then re-verified | M6 cleanup |
 | C-16 | `tests/d1/run.sh`, goldens | D1 cases | D2 dry-run golden; stub-exec cases for C-02…C-15 (approval binding, the single `--provider`, refusal of every other create flag, S0/S1a/S1b hit and incomplete STOPs, spend STOP cases, a frozen M4 before the M5 probe, identity changes in the SID or transcript); **the D1 golden is unchanged** | offline proof |
 | C-18 | new D2 task variant under `stage-d/d2/task/` | C4 `step.sh` has `MAX=120` (`stage-c4/task/step.sh:30`); prompt says 120 steps; C4 C0 STOPs unless every attempt records `sleep=45` (`stagec4.sh:82,713`); the step script is inside the hashed payload | `step.sh` with `MAX` and `STEP_SLEEP` from the launcher (approval-bound, OD-3); prompt text generated with the same `MAX`; the sleep gate checks the approved D2 value; package re-hashed; `launch_check` within `PAYLOAD_BUDGET`. Chain format, interrupt safety and refusals unchanged | OD-3; HIGH-1 of the review. Without it the "reuse" claim for the task would be false |

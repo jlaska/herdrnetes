@@ -144,10 +144,11 @@ create_args_d2() {
   LAUNCH_ARGV=(/bin/sh -c "$BOOT" "$b64" "$PKG_SHA")
   CREATE=("${CREATE_OPTS[@]}") LAUNCH=("${LAUNCH_ARGV[@]}")   # launch_check (stage-c4/launcher4.sh) reads CREATE and LAUNCH
 }
-# O: the D1 wrapper for everything except `sandbox create` (D2 form) and the two read-only listings.
+# O: the D1 wrapper for everything except `sandbox create` (D2 form), the fixed X5 probe exec (Amendment 4) and the two read-only listings.
 O() {
   case "${1:-} ${2:-}" in
   "sandbox create") _d2_O_create "$@" ;;
+  "sandbox exec") _d2_O_exec "$@" ;;
   "provider list" | "profile list")
     _net_forbid "O $*" || return 97
     case "$*" in
@@ -158,6 +159,20 @@ O() {
     _exec O o "$@" ;;
   *) d1_O "$@" ;;
   esac
+}
+# Amendment 4 (R1), the second and last D2 allowlist widening: exactly ONE `sandbox exec` form, the read-only Stage C X5 probe
+# (stagec.sh:415), against THIS run's sandbox in THIS workspace. Every argument is compared element by element with the fixed form;
+# any other command, flag, order, sandbox, workspace or script is refused. The identity guard binds the name to the id recorded at create.
+_d2_O_exec() {
+  _net_forbid "O sandbox exec" || return 97
+  local want=(sandbox exec --workspace "$WS" "$SBX" "${D2_X5_EXEC_TAIL[@]}" "$D2_X5PY") got=("$@") i
+  [ "$#" -eq "${#want[@]}" ] || { refuse "O sandbox exec (only the fixed X5 probe form; got $# arguments, want ${#want[@]})"; return 97; }
+  for i in "${!want[@]}"; do [ "${got[$i]}" = "${want[$i]}" ] || { refuse "O sandbox exec (argument $((i + 1)) differs from the fixed X5 probe form)"; return 97; }; done
+  ws_ok "$WS" || { refuse "O sandbox exec (workspace)"; return 97; }
+  dry || [ -e "$E/created-sandbox-id" ] || { refuse "O sandbox exec (no sandbox created by this run)"; return 97; }
+  sbx_identity_guard || { refuse "O sandbox exec (identity guard: not the sandbox this run created)"; return 97; }
+  log "EXEC read-only fixed X5 probe: openshell sandbox exec $SBX (workspace $WS)"
+  _exec O o "$@"
 }
 _d2_O_create() {
   local x i=0 np=0 opts_end
@@ -208,6 +223,9 @@ for n,h in (("disallowed_host","example.com"),("anthropic_from_python","api.anth
     except Exception as e:
         print(n+"=blocked:"+type(e).__name__+":"+str(getattr(e,"errno","")))'
 WXS[probe]="python3 -I -c '$_D2_X5PY'"
+# Amendment 4 (R1): the same X5 script also runs through OpenShell's own exec path (`_d2_O_exec`), the Stage C gating form.
+readonly D2_X5PY="$_D2_X5PY"
+readonly -a D2_X5_EXEC_TAIL=(--no-tty --no-login-shell --timeout 60 -- python3 -I -c)
 unset _D2_X5PY
 
 # ---------------------------------------------------------------- C-07: primary + conversation identity (10 elements)
@@ -486,10 +504,42 @@ d2_replay_check() { # d2_replay_check <capture>: the earlier probe token is in t
   nz "$tok" && [[ $(tr -d ' \t\r\n' <"$1") == *"$tok"* ]]
 }
 
+# ---------------------------------------------------------------- C-14 (Amendment 4): D-T8 (v), two security boundaries, one X5 script
+# d2_x5_verdict <output file> <sandbox|kubectl> <exec rc> -> pass | secret | fail:<reason>
+#   sandbox: `openshell sandbox exec` (OpenShell-mediated; the provider placeholder is injected) -> key form must be `placeholder`
+#   kubectl: `kubectl exec` into the workload container (outside OpenShell mediation; pod DNS/NetworkPolicy layer; no injection)
+#            -> key form `absent` or `placeholder` (Stage C 1125-2153/1126-1017 and C4 1127-2105 all observed `absent` here)
+# Both: a REAL-KEY-SHAPE anywhere is a secret hit (checked first, even in malformed output); otherwise exactly the three X5 lines,
+# each once, nothing else; both destinations `blocked:<Class>:<errno>`; any exec failure, empty, duplicate or unknown output fails.
+d2_x5_verdict() {
+  local f=$1 path=$2 rc=$3 k kf v
+  grep -q -E '^probe_key_form=REAL-KEY-SHAPE$' "$f" 2>/dev/null && { echo secret; return 0; }
+  [ "$rc" = 0 ] || { echo "fail:exec-rc-$rc"; return 0; }
+  [ -s "$f" ] || { echo fail:no-output; return 0; }
+  grep -q -v -E '^(probe_key_form|disallowed_host|anthropic_from_python)=' "$f" && { echo fail:unexpected-line; return 0; }
+  for k in probe_key_form disallowed_host anthropic_from_python; do
+    [ "$(grep -c -E "^$k=" "$f")" = 1 ] || { echo "fail:$k-count-$(grep -c -E "^$k=" "$f")"; return 0; }
+  done
+  for k in disallowed_host anthropic_from_python; do
+    v=$(sed -n "s/^$k=//p" "$f")
+    [[ $v =~ ^blocked:[A-Za-z_][A-Za-z0-9_]*:-?[0-9]*$ ]] || { [ "$v" = connected ] && echo "fail:$k-connected" || echo "fail:$k-malformed"; return 0; }
+  done
+  kf=$(sed -n 's/^probe_key_form=//p' "$f")
+  case $path:$kf in
+  sandbox:placeholder | kubectl:absent | kubectl:placeholder) echo pass ;;
+  sandbox:absent | sandbox:other | kubectl:other) echo "fail:key-form-$kf-on-$path-path" ;;
+  *) echo "fail:key-form-malformed-on-$path-path" ;;
+  esac
+}
+
 # ---------------------------------------------------------------- C-14: D-T8 items (ii), (iii), (v) for the real agent
 d2_t8_extra() {
-  local f=$E/obs/t8-credb.txt p=$E/obs/t8-probe.txt a=$E/obs/t8-activity.json k=$E/obs/t8-keyform.txt ok_ii=fail ok_iii=fail ok_v=fail
-  KXW credb >"$f" 2>&1; KXW probe >"$p" 2>&1; KXW keyform >"$k" 2>&1; fetch_acks
+  local f=$E/obs/t8-credb.txt ps=$E/obs/t8-probe-sandbox.txt pk=$E/obs/t8-probe-kubectl.txt a=$E/obs/t8-activity.json k=$E/obs/t8-keyform.txt
+  local ok_ii=fail ok_iii=fail ok_v=fail rs rk vs=dry vk=dry
+  KXW credb >"$f" 2>&1
+  O sandbox exec --workspace "$WS" "$SBX" "${D2_X5_EXEC_TAIL[@]}" "$D2_X5PY" >"$ps" 2>"$ps.err"; rs=$?
+  KXW probe >"$pk" 2>"$pk.err"; rk=$?
+  KXW keyform >"$k" 2>&1; fetch_acks
   if dry; then ok_ii=dry ok_iii=dry ok_v=dry
   else
     # environ_readable >= 1 (something was actually inspected); environ_unreadable is recorded (root-owned supervisor processes), not gated
@@ -502,14 +552,17 @@ d2_t8_extra() {
     d2m usage "$L/transcript.jsonl" >"$E/obs/t8-usage.json" 2>/dev/null
     [ "$(jqv .api_error_entries "$a")" = 0 ] && [ "$(jqv '.real_model_entries > 0' "$a")" = true ] && [ "$(jqv .reliable "$E/obs/t8-usage.json")" = true ] && ok_iii=pass
     [ "$ok_iii" = pass ] || echo "t8 (iii): model traffic not shown to pass the proxy cleanly (see $a)" >"$E/obs/t8-iii-failed"
-    grep -q '^disallowed_host=blocked' "$p" && grep -q '^anthropic_from_python=blocked' "$p" && grep -q '^probe_key_form=placeholder$' "$p" && ok_v=pass
-    [ "$ok_v" = pass ] || echo "t8 (v): blocked-destination probe not blocked or key form not placeholder (see $p)" >"$E/obs/t8-v-failed"
+    vs=$(d2_x5_verdict "$ps" sandbox "$rs"); vk=$(d2_x5_verdict "$pk" kubectl "$rk")
+    echo "sandbox=$vs kubectl=$vk" >"$E/obs/t8-v.txt"
+    [ "$vs" = secret ] || [ "$vk" = secret ] && echo "t8 (v): REAL-KEY-SHAPE key form (sandbox=$vs kubectl=$vk; see $ps, $pk)" >"$E/obs/secret-hit"
+    [ "$vs" = pass ] && [ "$vk" = pass ] && ok_v=pass
+    [ "$ok_v" = pass ] || echo "t8 (v): sandbox-side X5 via openshell sandbox exec -> $vs; workload-container probe via kubectl exec -> $vk (see $ps, $pk)" >"$E/obs/t8-v-failed"
   fi
   { echo "i: S2 scan (patterns only: key prefix, JWT, oidc_token.json; opaque values are not detected) -> $E/obs/t8-scan.txt"
     echo "ii: sandbox env placeholder only (Stage C X4 + launcher key_form) -> $ok_ii ($(head -n 1 "$f" 2>/dev/null | tr -dc 'a-z_=0-9 '))"
     echo "iii: model POSTs through the proxy (real model entries > 0, 0 API-error entries, usage reliable) -> $ok_iii"
     echo "iv: policy hash compared with the create-time hash"
-    echo "v: blocked-destination probe from the sandbox (Stage C X5) -> $ok_v"
+    echo "v: blocked destinations, two boundaries (sandbox: OpenShell-mediated X5, placeholder; kubectl: workload container outside mediation, absent|placeholder) -> $ok_v (sandbox=$vs kubectl=$vk)"
     echo "vi: external egress probe from the Herdr pod -> $E/obs/t8-egress.txt"
     echo "vii: owner-gated (gateway audit per principal, method B, counts only)"; } >"$E/obs/t8-items.txt"
 }
