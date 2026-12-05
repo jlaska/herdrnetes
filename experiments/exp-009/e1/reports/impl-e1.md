@@ -32,7 +32,7 @@ env -i ... bash tests/d1/scan.sh
 
 | Suite | Result | Note |
 |---|---|---|
-| E1 (`tests/e1/run.sh`) | PASS 541 / FAIL 0 / SKIP 0 | new; about 9 minutes; the E1 golden is the dry-run transcript of this revision |
+| E1 (`tests/e1/run.sh`) | PASS 617 / FAIL 0 / SKIP 0 | after the second review round (541/0/0 at `92f0bca`); about 14 minutes; the E1 golden is unchanged |
 | D2 (`tests/d2/run.sh`) | PASS 685 / FAIL 0 / SKIP 0 | at `c45def3` + E1; the D2 golden is byte-identical to `b984e8b` |
 | D1 (`tests/d1/run.sh`) | PASS 1739 / FAIL 0 / SKIP 2 | the two SKIPs are opt-in (kubeconform schema download, existing Stage C/C4 suites); D1 golden byte-identical |
 | Scanner (`tests/d1/scan.sh`) | PASS 80 / FAIL 0 / SKIP 0 | |
@@ -82,3 +82,26 @@ and re-tested:
 10. The revision rule no longer exempts untracked `evidence/` paths under `e1/`.
 
 Not changed: the `refused()` test helper asserts rc 97 and a logged refusal, not the reason text (the end-to-end STOP tests assert reasons).
+
+## Second review round (two independent reviews of `92f0bca`: security; measurement and tests)
+
+| Finding | Disposition | Regression test (tests/e1/run.sh) |
+|---|---|---|
+| B1 ledger exempted any python3 record in an earlier passed window (ALLOWED, other reason, exact duplicate) | Fixed: exempt only an exact D2 policy-denial record that is in that window's recorded satisfying set, as a multiset; else `-conflicting` or `-unexplained`. The late-record "note" is gone: a late extra denial now fails | section 7 "B1: ..." (the three repros and the legitimate re-read over two windows), section 9 end-to-end extra denial and ALLOWED record at D-T8 |
+| S1 run level PASS after a STOP (secret in a file at D-T8) | Fixed: never PASS with STOPPED or any STOP condition; S0, S1a, S1b of both sandboxes, S2 and every D-T8 item of both sandboxes required; a secret hit now also writes `t8-<role>-failed` | "run level ... makes it FAIL" for each condition (repro rv/p6), fs real-key shape per sandbox through `report` |
+| S2 input after the other sandbox's gating FAIL | Fixed: `e1_stop_condition` (every STOP condition, any `^[^ ]+ FAIL` line) re-evaluated before each M5 | M4 FAIL and M5 FAIL in both directions: the other sandbox's M5 is `NOT-RUN stop-condition:...`, zero sends |
+| S3 cross-wiring check had no positive binding | Fixed: each sandbox needs a connected instance in its own pane and none in any other pane, at every call site | third-pane instance, no instance in own pane, resume swap, M4 failures (now `crosswire-unmeasured-<role>-not-attached-in-own-pane`) |
+| S4 registered cwd claimed but not read | Fixed as recorded-only: read from the session JSON (`cwd`, key name an assumption, `not-measured` if absent); stub gives distinct cwds | "registered cwd recorded per registration" |
+| S5 counter stall after two early ticks passed | Fixed: the first tick after the window end must be the last in-window tick + 1 (else `no`; unmeasured if no tick follows). README states the 3000 ms gate rests on the source-derived 1 s cadence | function-level boundary at exactly 3000 ms and 1 ms under; stall at the window end; no tick after; the reviewer's repro |
+| S6 loader robustness | Fixed: unreached D1/D2 definitions are unset (44, pinned); the rebound list (38) is pinned; each rebound text equals the loaded text with only the `$E/<f>` to `$ES/<f>` substitution (count-checked); `${E}` and `"$E"/` forms are linted; every other `$E/<name>` must be on `E1_SHARED_E`; `$E/$n` (net scope) documented | section 2 pins and equality, "calling one is an error" |
+| S7 `refused()` asserted only rc 97 | Fixed: each case asserts its refusal reason, and each case now runs in a fresh run (the reason check exposed that earlier cases had leaked state into later ones) | section 5 |
+| S8 new PVC poll bound | Fixed: the bound is D1 `cleanup_all`'s sandbox-absence wait (cited constant `E1_PVC_WAIT_POLLS=30`), never a STOP, observed time recorded, disclosed in README | cleanup PVC tests |
+| Missing controls | Added: hn-attach log unreadable; session not JSON and null argv; token rendered in the other pane; counter progress unmeasured (log unreadable, no tick before the window); exactly-3000 ms boundary; S-B kubectl-path X5, X4 and C-06a exec failure and client timeout; fs real-key shape per sandbox gives a non-PASS run level; rebound count pinned | sections 2, 9 |
+| NITs | Fixed: key-prefix test literal split; a NUL byte in the approval record is refused (byte count); `obs/input-account.txt` and `obs/m3-skew-clock.txt` are per sandbox; `r1-last-bracket` is per sandbox | "a NUL byte in the E1 record is refused" |
+
+Test-harness fixes found while remediating: (1) `refused()` cases had shared one run, so later cases could be refused for an earlier case's
+state (exposed once the reason is asserted); each case now runs fresh. (2) Copies of an old snapshot replayed the simulated agent's whole
+wall-clock gap at once and ran past the D2 task size (250 steps, M3 task-exhausted), which could make an event STOP for that reason instead
+of the one under test; each copy now restarts the simulated agent's step clock.
+
+No finding is disputed. The E1 golden is unchanged by this round (the dry-run argv transcript is identical).

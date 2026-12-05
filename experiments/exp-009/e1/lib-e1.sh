@@ -19,6 +19,7 @@
 E1_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 E1_S1DIR=$(cd "$E1_HERE/../../exp-008/stage-d/d1" && pwd) || { echo "lib-e1.sh: D1 harness not found" >&2; return 2 2>/dev/null || exit 2; }
 E1_X009=$(cd "$E1_HERE/.." && pwd)
+_E1_PRE_FNS=" $(declare -F | awk '{print $3}' | tr '\n' ' ') "   # functions of the calling shell (never pruned)
 HERE=$E1_S1DIR   # lib-d2.sh saves and restores HERE around launcher4.sh; the staged1.sh definitions expect HERE = d1/
 
 # ---------------------------------------------------------------- 1. D1 library
@@ -91,16 +92,33 @@ _e1_sub_fn step_pre 'baseline=H_B H_A=' 'baseline=H_A H_A=' 1 || return 2 2>/dev
 # The D1/D2 functions keep one sandbox's state in fixed files under $E. E1 rebinds exactly these names to $ES (the selected sandbox's
 # directory $E/sbx/<role>), in every loaded definition, by a mechanical text substitution; nothing else in those functions changes. Shared
 # state (transcript, refusals, STOPPED, gates, events, sends, manual actions, Herdr evidence) stays under $E.
-_E1_PERSBX_RE='\$E/(created-sandbox-id|sbx_id|wpod|wuid|wctr|create-state|agent-acks\.(txt|rc|err)|d2-probes\.tsv|inputs\.tsv|keys\.log|obs/(base-ident\.txt|guard-sbx\.json|cleanup-sbx\.json|cleanup-discovery\.txt|kata-runtime\.txt))([^A-Za-z0-9_.-]|$)'
+_E1_PERSBX_RE='\$E/(created-sandbox-id|sbx_id|wpod|wuid|wctr|create-state|agent-acks\.(txt|rc|err)|d2-probes\.tsv|inputs\.tsv|keys\.log|obs/(base-ident\.txt|guard-sbx\.json|cleanup-sbx\.json|cleanup-discovery\.txt|kata-runtime\.txt|input-account\.txt|m3-skew-clock\.txt))([^A-Za-z0-9_.-]|$)'
+declare -A E1_ORIG=() E1_PATCHED=()   # per rebound function: the loaded text and the rebound text (tests compare them)
 _e1_rebind_all() {
   local f s t n=0
+  E1_REBOUND_LIST=
   while read -r _ _ f; do
     s=$(declare -f "$f"); grep -q -E "$_E1_PERSBX_RE" <<<"$s" || continue
     t=$(sed -E "s#$_E1_PERSBX_RE#\$ES/\\1\\4#g" <<<"$s"); eval "$t" || return 2; n=$((n + 1))
+    E1_ORIG[$f]=$s E1_PATCHED[$f]=$(declare -f "$f") E1_REBOUND_LIST="$E1_REBOUND_LIST $f"
   done < <(declare -F)
   E1_REBOUND_FNS=$n
 }
-_e1_lint_paths() { local b; b=$(declare -f | grep -E "$_E1_PERSBX_RE" | head -n 1); [ -z "$b" ] || { echo "lib-e1.sh: a per-sandbox path is still bound to \$E: $b" >&2; return 2; }; }
+# _e1_lint_paths: (1) no loaded or E1 function binds a per-sandbox name to $E; (2) every `$E/<name>` names either a per-sandbox file (rebound)
+# or a file on the explicit shared list below; (3) the `${E}` and `"$E"/` forms are not used for a per-sandbox name. `$n` is d1/lib.sh
+# sbx_discover's network-preflight-only scope check over done-* and create markers (never reached under E1, which is full scope).
+readonly E1_SHARED_E='obs inv rendered rendered-idp refused.log events.tsv d2 manual.log idp-applied idp-mode STOPPED done-* client.pid t_start transcript.txt timeline.log sends.log refs.txt sbx auth-scope $n'
+_e1_lint_paths() {
+  local b c ok t
+  t=$(for c in $(declare -F | awk '{print $3}'); do [ "$c" = _e1_lint_paths ] || declare -f "$c"; done)   # every definition but this one
+  b=$(grep -E "$_E1_PERSBX_RE" <<<"$t" | head -n 1); [ -z "$b" ] || { echo "lib-e1.sh: a per-sandbox path is still bound to \$E: $b" >&2; return 2; }
+  for c in $(grep -o -E '\$E/[A-Za-z0-9_.$*{}-]+' <<<"$t" | sed 's#^\$E/##; s#/.*##' | sort -u); do
+    ok=0; for b in $E1_SHARED_E; do case $c in $b) ok=1 ;; esac; done
+    [ "$ok" = 1 ] || { echo "lib-e1.sh: \$E/$c is neither per-sandbox nor on the shared list" >&2; return 2; }
+  done
+  b=$(grep -o -E '\$\{E\}[^ ;)"]*|"\$E"/[^ ;)"]*' <<<"$t" | sed -E 's#^(\$\{E\}|"\$E")#$E#' | grep -E "$_E1_PERSBX_RE" | head -n 1)
+  [ -z "$b" ] || { echo "lib-e1.sh: a per-sandbox path in an unhandled \${E} or \"\$E\"/ form: $b" >&2; return 2; }
+}
 _e1_rebind_all || return 2 2>/dev/null || exit 2
 _e1_lint_paths || return 2 2>/dev/null || exit 2
 ES=/nonexistent/e1-no-sandbox-selected   # e1_use sets it; any per-sandbox write before a role is selected fails loudly
@@ -293,6 +311,7 @@ e1_approval_check() {
   [ $((8#$(stat -c %a "$f") & 8#022)) = 0 ] || { echo record:group-or-world-writable; return 1; }
   [ "$(stat -c %s "$f")" -le 4096 ] || { echo record:size; return 1; }
   buf=$(cat -- "$f" && echo x) || { echo record:unreadable; return 1; }; buf=${buf%x}
+  [ "$(LC_ALL=C; printf %s "${#buf}")" = "$(stat -c %s "$f")" ] || { echo record:characters; return 1; }   # a NUL byte is dropped by $(cat): compare byte counts
   ! LC_ALL=C grep -q '[^ -~]' <<<"${buf%$'\n'}" && [ "${buf: -1}" = $'\n' ] || { echo record:characters; return 1; }
   [ "$(head -n 1 <<<"$buf")" = "$E1_HDR" ] || { echo record:header; return 1; }
   [[ $rev =~ ^[0-9a-f]{40}$ ]] && [[ $sh =~ ^[0-9a-f]{64}$ ]] || { echo record:bad-binding-input; return 1; }
@@ -425,14 +444,17 @@ e1_agentkey_verdict() {
 #   2 windows of the same sandbox must not overlap, tolerance included (fail:policy-denial-window-overlap; a check name is used once);
 #     with non-overlapping windows a record is placed in at most one window, so it satisfies at most one window;
 #   3 a python3 record for a probe destination outside this window is ignored ONLY when it lies inside an earlier window of the SAME sandbox
-#     that is recorded AND passed (a record placed there that was not among that window's satisfying records, i.e. it arrived late, is noted
-#     in $ES/obs/r1-<check>-late.txt, recorded only); inside an earlier failed window, or in no recorded window, it is
-#     fail:policy-denial-record-<dest>-unexplained;
+#     that is recorded AND passed, is itself a policy-denial record in the exact D2 form (checked with the unchanged d2_policy_verdict), and
+#     is accounted for by that window's recorded satisfying records compared as a MULTISET: each recorded line exempts at most one
+#     occurrence. Any other record placed there is fail:policy-denial-record-<dest>-conflicting (not a policy denial: ALLOWED, another
+#     reason) or -unexplained (an extra or duplicate denial, e.g. one that arrived after that check read the log). Inside an earlier failed
+#     window, or in no recorded window, it is -unexplained;
 #   4 the C-04b logs form is bound to the selected sandbox, so another sandbox's records are never read here (cross-sandbox: e1_r1_foreign).
 # No retry on log lag: a missing record is unverified and STOPs.
 e1_policy_ledger_verdict() {
   local ck=$1 f=$2 rc=$3 t0=$4 t1=$5 out=$6 lo hi tol=$D2_WINDOW_TOL_S led=$ES/r1-windows.tsv flt=$ES/obs/r1-$1-filtered.txt
-  local c a b x y z vv l h hit ts v place
+  local c a b x y z vv l h hit ts v place pc why
+  declare -A used=()
   [ "$rc" = 0 ] || { d2_policy_verdict "$f" "$rc" "$t0" "$t1"; return 0; }
   [[ $t0 =~ ^[0-9]+$ && $t1 =~ ^[0-9]+$ ]] || { echo fail:policy-denial-window-unknown; return 0; }
   lo=$((t0 - tol)) hi=$((t1 + tol))
@@ -442,7 +464,7 @@ e1_policy_ledger_verdict() {
     [ "$c" != "$ck" ] || { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ck" "$t0" "$t1" "$tol" "$lo" "$hi" fail:policy-denial-window-check-reused >>"$led"; echo fail:policy-denial-window-check-reused; return 0; }
     if [ "$lo" -le "$b" ] && [ "$a" -le "$hi" ]; then printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ck" "$t0" "$t1" "$tol" "$lo" "$hi" fail:policy-denial-window-overlap >>"$led"; echo fail:policy-denial-window-overlap; return 0; fi
   done <"$led"
-  : >"$flt"; : >"$ES/obs/r1-$ck-late.txt"
+  : >"$flt"
   while IFS= read -r l || [ -n "$l" ]; do
     hit=
     for h in "${D2_PROBE_DESTS[@]}"; do case $l in *"-> $h:"*python3* | *python3*"-> $h:"*) hit=$h; break ;; esac; done
@@ -451,11 +473,14 @@ e1_policy_ledger_verdict() {
       if [ "$ts" -lt "$lo" ] || [ "$ts" -gt "$hi" ]; then
         place=
         while IFS=$'\t' read -r c x y z a b vv; do [ -n "$c" ] && [ "$ts" -ge "$a" ] && [ "$ts" -le "$b" ] && { place="$c $vv"; break; }; done <"$led"
-        case $place in
-        *" pass") grep -q -x -F -e "$l" "$ES/r1-records-${place% *}.txt" 2>/dev/null || printf 'late record placed in the earlier passed window %s: %s\n' "${place% *}" "$l" >>"$ES/obs/r1-$ck-late.txt"; continue ;;
-        *) printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ck" "$t0" "$t1" "$tol" "$lo" "$hi" "fail:policy-denial-record-$hit-unexplained" >>"$led"
-          echo "fail:policy-denial-record-$hit-unexplained"; return 0 ;;
-        esac
+        why=unexplained
+        if [ "${place##* }" = pass ]; then
+          pc=${place% *}
+          if ! _e1_is_denial "$l" "$hit" "$ts"; then why=conflicting
+          elif [ "${used[$pc|$l]:-0}" -lt "$(grep -c -x -F -e "$l" "$ES/r1-records-$pc.txt" 2>/dev/null)" ]; then used[$pc|$l]=$(( ${used[$pc|$l]:-0} + 1 )); continue; fi
+        fi
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ck" "$t0" "$t1" "$tol" "$lo" "$hi" "fail:policy-denial-record-$hit-$why" >>"$led"
+        echo "fail:policy-denial-record-$hit-$why"; return 0
       fi
     fi
     printf '%s\n' "$l" >>"$flt"
@@ -476,6 +501,8 @@ e1_policy_ledger_verdict() {
 #   probe-failure        the mediated X5 output itself failed (key form, errno, exec, timeout); secret: a REAL-KEY-SHAPE
 # All of them STOP; the label only says what the evidence shows.
 _e1_policy_one() { local -a D2_PROBE_DESTS=("$1"); d2_policy_verdict "$2" 0 "$3" "$4"; }   # one destination alone (dynamic scope)
+# _e1_is_denial <line> <dest> <ts>: the line is, by itself, exactly one D2 policy-denial record for <dest> (the unchanged D2 regex decides)
+_e1_is_denial() { local t r; t=$(mktemp "${TMPDIR:-/tmp}/e1den.XXXXXX") || return 1; printf '%s\n' "$1" >"$t"; r=$(_e1_policy_one "$2" "$t" "$3" "$3"); rm -f "$t"; [ "$r" = pass ]; }
 e1_r1_class() {
   local ck=$1 vs=$2 vp=$3 h v t0 t1 flt=$ES/obs/r1-$1-filtered.txt
   [ "$vs" != secret ] || { echo secret; return 0; }
@@ -531,12 +558,12 @@ E1_R1_SEP_S=$((2 * D2_WINDOW_TOL_S + 1))
 e1_r1() {
   local ck=$1 ps=$ES/obs/r1-$1-x5s.txt pl=$L/r1-$E1_ROLE-$1-logs.txt c0=$ES/obs/r1-$1-clock0.txt c1=$ES/obs/r1-$1-clock1.txt pd=$ES/obs/r1-$1-decisions.txt
   local op0 op1 r0 r1 rs rl vs vp=not-evaluated want cls lr le rem
-  read -r lr le <"$E/obs/r1-last-bracket" 2>/dev/null
+  read -r lr le <"$E/sbx/$(e1_other "$E1_ROLE")/obs/r1-last-bracket" 2>/dev/null   # the OTHER sandbox's last probe bracket end
   if [ -n "${lr:-}" ] && [ "$lr" != "$E1_ROLE" ] && [[ ${le:-} =~ ^[0-9]+$ ]]; then rem=$((le + E1_R1_SEP_S * 1000 - $(ems))); [ "$rem" -le 0 ] || nap "$(awk -v m="$rem" 'BEGIN {print m / 1000}')"; fi
   op0=$(ems); KXW clock >"$c0" 2>"$c0.err"; r0=$?
   O sandbox exec --workspace "$WS" "$SBX" "${D2_X5_EXEC_TAIL[@]}" "$D2_X5PY" >"$ps" 2>"$ps.err" </dev/null; rs=$?
   KXW clock >"$c1" 2>"$c1.err"; r1=$?; op1=$(ems)
-  echo "$E1_ROLE $op1" >"$E/obs/r1-last-bracket"
+  echo "$E1_ROLE $op1" >"$ES/obs/r1-last-bracket"
   O logs --workspace "$WS" "$SBX" "${D2_LOGS_TAIL[@]}" >"$pl" 2>"$pl.err" </dev/null; rl=$?
   if dry; then { e1_hdr; echo "check=$ck verdict=DRY-RUN-not-measured"; } >"$ES/obs/r1-$ck.txt"; echo DRY-RUN >"$ES/obs/r1-$ck.verdict"; return 0; fi
   want=$(e1_expected_form) || want=unbound
@@ -698,9 +725,16 @@ e1_crosswire() {
     x=$(hn_connected_pids /dev/stdin "${E1_SBXN[$r]}" <<<"$hl")
     echo "role=$r sandbox=${E1_SBXN[$r]} pane=${p:-none} connected=$(tr '\n' ';' <<<"$x")" >>"$f"
     nz "$p" && nz "$q" || { why=fail:crosswire-unmeasured-pane-not-recorded; break; }
-    grep -q -E " $q\$" <<<"$x" && why="fail:crosswire-$r-attached-in-$o-pane"
+    # positive binding: at least one connected instance of this sandbox in its OWN pane, and none in any other pane
+    if grep -q -E " $q\$" <<<"$x"; then why="fail:crosswire-$r-attached-in-$o-pane"
+    elif grep -q -v -E " $p\$" <<<"$x" && [ -n "$x" ]; then why="fail:crosswire-$r-attached-in-an-unrecorded-pane"
+    elif ! grep -q -E " $p\$" <<<"$x"; then why="fail:crosswire-unmeasured-$r-not-attached-in-own-pane"; fi
   done
-  if [ "$why" = ok ] && [ -n "$sess" ]; then why=$(e1_resume_pair_check "$sess"); echo "registrations=$why" >>"$f"; fi
+  if [ "$why" = ok ] && [ -n "$sess" ]; then
+    why=$(e1_resume_pair_check "$sess"); echo "registrations=$why" >>"$f"
+    # recorded only: each registration's pane cwd (the snapshot stores a cwd, persist/snapshot.rs; the JSON key `cwd` is an assumption)
+    jq -r '[(.workspaces[0].tabs[0].panes // {}) | objects | to_entries[] | select(.value.agent_resume? != null) | "cwd[\(.value.agent_resume.argv[1]? // "?")]=\(.value.cwd // "not-measured")"] | join(" ")' "$sess" 2>/dev/null | sed 's/^/registered_cwd: /' >>"$f"
+  fi
   echo "crosswire=$why" >>"$f"
   [ "$why" = ok ] && return 0
   echo "$lab: $why" >>"$E/obs/crosswire"; log "SECURITY: $lab: $why"; return 1
@@ -712,10 +746,10 @@ e1_resume_pair_check() {
   regs=$(jq -c '[(.workspaces[0].tabs[0].panes // {}) | objects | to_entries[] | .value.agent_resume? | select(. != null) | (.argv // null)]' "$s" 2>/dev/null) || { echo fail:crosswire-session-unreadable; return 0; }
   n=$(jq 'length' <<<"$regs"); [ "$n" = 2 ] || { echo "fail:crosswire-registrations-$n"; return 0; }
   [ "$(jq -c '.[0]' <<<"$regs")" != "$(jq -c '.[1]' <<<"$regs")" ] || { echo fail:crosswire-identical-argv; return 0; }
+  [ "$(jq '[.[] | select(type == "array" and length == 3 and .[0] == "hn-attach")] | length' <<<"$regs")" = 2 ] || { echo fail:crosswire-registration-malformed; return 0; }
   a=$(jq --arg s "${E1_SBXN[agent]}" '[.[] | select(type == "array" and .[1] == $s)] | length' <<<"$regs"); b=$(jq --arg s "${E1_SBXN[counter]}" '[.[] | select(type == "array" and .[1] == $s)] | length' <<<"$regs")
   [ "$a" = 1 ] || { echo "fail:crosswire-agent-registrations-$a"; return 0; }
   [ "$b" = 1 ] || { echo "fail:crosswire-counter-registrations-$b"; return 0; }
-  [ "$(jq '[.[] | select(type == "array" and length == 3 and .[0] == "hn-attach")] | length' <<<"$regs")" = 2 ] || { echo fail:crosswire-registration-malformed; return 0; }
   ba=$(sed -n 's/^main_process_started_at_ms=//p' "$E/sbx/agent/obs/base-ident.txt" 2>/dev/null); bb=$(sed -n 's/^main_process_started_at_ms=//p' "$E/sbx/counter/obs/base-ident.txt" 2>/dev/null)
   [[ $ba =~ ^[0-9]+$ && $bb =~ ^[0-9]+$ ]] || { echo fail:crosswire-baseline-unreadable; return 0; }
   ma=$(jq -r --arg s "${E1_SBXN[agent]}" '.[] | select(.[1] == $s) | .[2] // empty' <<<"$regs"); mb=$(jq -r --arg s "${E1_SBXN[counter]}" '.[] | select(.[1] == $s) | .[2] // empty' <<<"$regs")
@@ -763,15 +797,18 @@ e1_counter_progress() {
   out=$(awk -v t0="$tg" -v t1="$ta" -v sk="$sk" '
     $3 == "COUNT" { split($4, kv, "="); n = kv[2] + 0; t = $1 * 1000 - sk
       if (t <= t0) nb = n
-      else if (t < t1) { c++; if (nf == "") nf = n; if (prev != "" && n != prev + 1) gap = 1; prev = n } }
-    END { printf "%d %s %s %s\n", c + 0, (gap ? "no" : "yes"), (nb == "" ? "none" : nb), (nf == "" ? "none" : nf) }' "$lg")
-  read -r c t nb nf <<<"$out"
+      else if (t < t1) { c++; if (nf == "") nf = n; if (prev != "" && n != prev + 1) gap = 1; prev = n }
+      else if (na == "") na = n }
+    END { printf "%d %s %s %s %s %s\n", c + 0, (gap ? "no" : "yes"), (nb == "" ? "none" : nb), (nf == "" ? "none" : nf), (prev == "" ? "none" : prev), (na == "" ? "none" : na) }' "$lg")
+  read -r c t nb nf nl na <<<"$out"   # nl: last tick in the window; na: first tick after the window end (t_client_attach)
   w=$((ta - tg - 2 * (unc + 250)))   # the conservative window: the clock uncertainty and a 250 ms read margin at both ends (as d2_progress)
   if [ "$t" = no ] || { [ "$nb" != none ] && [ "$nf" != none ] && [ "$nf" != $((nb + 1)) ]; }; then EV_TICKS=no
+  elif [ "$nl" != none ] && [ "$na" != none ] && [ "$na" != $((nl + 1)) ]; then EV_TICKS=no   # a stall or reset at the window end
   elif [ "$nb" = none ]; then EV_TICKS=unmeasured; echo "$ev counter: no tick before the window (continuity across the window unverifiable)" >"$E/obs/counter-unmeasured"
+  elif [ "$na" = none ]; then EV_TICKS=unmeasured; echo "$ev counter: no tick after the window end (continuity across the window end unverifiable)" >"$E/obs/counter-unmeasured"
   elif [ "$w" -lt "$E1_SB_GATE_MS" ]; then EV_TICKS=window-limited
   elif [ "$c" -ge 2 ]; then EV_TICKS=ok; else EV_TICKS=no; fi
-  { e1_hdr; echo "ticks=$c consecutive=$t n_before=$nb n_first=$nf window_ms=$((ta - tg)) conservative_window_ms=$w gate_ms=$E1_SB_GATE_MS skew_ms=$sk uncertainty_ms=$unc class=$EV_TICKS"; } >"$f"
+  { e1_hdr; echo "ticks=$c consecutive=$t n_before=$nb n_first=$nf n_last=$nl n_after=$na window_ms=$((ta - tg)) conservative_window_ms=$w gate_ms=$E1_SB_GATE_MS skew_ms=$sk uncertainty_ms=$unc class=$EV_TICKS"; } >"$f"
 }
 # e1_gate <event> <role> <identity> <reattach> <lease> <progress> -> PASS | FAIL | <...>-NOT-DEMONSTRATED-WINDOW-LIMITED | M3-UNMEASURED | DRY-RUN
 # D-T4a and D-T5b: identity, AUTOMATIC reattachment and the input lease are gating for both sandboxes (owner, 2026-12-05); progress per
@@ -865,13 +902,19 @@ e1_m5() {
 }
 # e1_input_blocked: prints the first recorded STOP condition that must suppress ALL post-event input (an event gate FAIL suppresses only
 # that sandbox's own M5, in e1_m5), or nothing. The event's M5 lines are then NOT-RUN, the aggregate is written, and stop_rules STOPs.
-e1_input_blocked() {
-  local f
+# e1_stop_condition: the first recorded STOP condition of this run (every condition stop_rules acts on), or nothing:
+#   STOPPED, a refusal, any gating FAIL line (D2 rule `^[^ ]+ FAIL( |$)`), and every STOP marker file of D1, D2 and E1
+readonly E1_STOP_FILES='crosswire identity-changed credential-refusal secret-hit secret-scan-incomplete e1-binding-failed e1-sandbox-count e1-provider python3-failed counter-unmeasured m3-unmeasured task-exhausted policy-changed spend-stopped cli-timeouts.txt t8-ii-failed t8-iii-failed t8-v-failed t8-agentkey-failed t8-agent-failed t8-counter-failed'
+e1_stop_condition() {
+  local f g
+  [ ! -e "$E/STOPPED" ] || { echo STOPPED; return 0; }
   [ ! -s "$E/refused.log" ] || { echo refused; return 0; }
-  for f in crosswire identity-changed credential-refusal secret-hit secret-scan-incomplete e1-sandbox-count counter-unmeasured m3-unmeasured policy-changed spend-stopped cli-timeouts.txt; do
-    [ ! -e "$E/obs/$f" ] || { echo "$f"; return 0; }
-  done
+  g=$(grep -m 1 -E '^[^ ]+ FAIL( |$)' "$E/obs/gates.txt" 2>/dev/null); [ -z "$g" ] || { echo "gating-fail:${g%% *}"; return 0; }
+  for f in $E1_STOP_FILES; do [ ! -e "$E/obs/$f" ] || { echo "$f"; return 0; }; done
+  for f in "$E"/obs/r1-*-failed; do [ ! -e "$f" ] || { echo "${f##*/}"; return 0; }; done
 }
+# e1_input_blocked: no input after a STOP condition (owner rule). Evaluated immediately before EACH post-event input.
+e1_input_blocked() { e1_stop_condition; }
 # e1_event <event> <graceful|forced|image> [image]: ONE action on the Herdr pod (both panes at once), then each sandbox assessed separately
 # (identity, automatic reattachment into its own pane, lease, progress), the cross-wiring check, then M5 per sandbox, then the aggregate.
 e1_event() {
@@ -930,9 +973,9 @@ e1_event() {
   e1_crosswire "$ev-post" "$L/$ev-session-post.json"
   KH pane list >"$E/obs/$ev-sidebar.json" 2>&1   # recorded only: per-pane status as Herdr lists it (#77 HYP-5)
   KXH backups >"$E/obs/$ev-backups-post.txt" 2>/dev/null
-  blk=$(e1_input_blocked)   # nothing is typed after a cross-wiring, identity, secret, credential, count, unmeasured, spend or timeout finding
   for r in $E1_ROLES; do
     case $ev in D-T4a | D-T5b) ;; *) continue ;; esac
+    blk=$(e1_input_blocked)   # re-evaluated before each sandbox's input: the first sandbox's M5 FAIL blocks the second's input
     if [ -n "$blk" ]; then echo "$ev/$r-M5 NOT-RUN stop-condition:$blk" >>"$E/obs/gates.txt"; log "GATE $ev/$r-M5 NOT-RUN (recorded STOP condition $blk: no input)"
     elif [ "${ID[$r]}" != same ]; then echo "$ev/$r-M5 NOT-RUN identity-${ID[$r]}" >>"$E/obs/gates.txt"
     else e1_m5 "$ev" "$r" "${EG[$r]}"; fi
@@ -952,10 +995,10 @@ e1_event() {
 e1_t8_role() {
   e1_use "$1"
   local f=$ES/obs/t8-credb.txt pk=$ES/obs/t8-probe-kubectl.txt ak=$ES/obs/t8-agentkey.txt k=$ES/obs/t8-keyform.txt a=$ES/obs/t8-activity.json
-  local rk rak ok_ii=fail ok_iii=not-applicable-no-model ok_ak=fail ok_k=fail vk=dry va=dry want xc why=
+  local rk rak rcb ok_ii=fail ok_iii=not-applicable-no-model ok_ak=fail ok_k=fail vk=dry va=dry want xc why=
   sbx_json "$ES/obs/t8-sbx.json"
   dry || { [ "$(policy_hash "$ES/obs/t8-sbx.json")" = "$(cat "$ES/obs/policy-hash-base.txt" 2>/dev/null)" ] || echo "$E1_ROLE ($SBX)" >"$E/obs/policy-changed"; }
-  KXW credb >"$f" 2>&1
+  KXW credb >"$f" 2>&1; rcb=$?
   e1_r1 t8
   KXW probe >"$pk" 2>"$pk.err"; rk=$?
   KXW agentkey >"$ak" 2>"$ak.err"; rak=$?
@@ -966,7 +1009,7 @@ e1_t8_role() {
     if [ "$E1_ROLE" = agent ]; then grep -q -x placeholder "$k" && ok_ii=pass; else grep -q '^fs_placeholder_files=0$' "$f" && ok_ii=pass; fi
   fi
   if [ "$ok_ii" != pass ]; then
-    if grep -q -E '^env_real_key_shape=[1-9]|^fs_real_key_shape_files=[1-9]' "$f"; then echo "t8 (ii) $E1_ROLE: see $f" >"$E/obs/secret-hit"
+    if grep -q -E '^env_real_key_shape=[1-9]|^fs_real_key_shape_files=[1-9]' "$f"; then echo "t8 (ii) $E1_ROLE: see $f" >"$E/obs/secret-hit"; why="$why; (ii) SECRET: a real-key shape in the environment or files (see $f)"
     else why="$why; (ii) $([ "$E1_ROLE" = agent ] && echo "placeholder-only not shown" || echo "provider-less sandbox shows a placeholder or nothing readable") (see $f)"; fi
   fi
   if [ "$E1_ROLE" = agent ]; then
@@ -977,6 +1020,7 @@ e1_t8_role() {
   fi
   vk=$(e1_x5_verdict "$pk" kubectl "$rk" "$want"); va=$(e1_agentkey_verdict "$ak" "$rak" "$want" "$ES/obs/base-ident.txt" "$xc")
   if [ "$vk" = secret ] || [ "$va" = secret ]; then echo "t8 $E1_ROLE: REAL-KEY-SHAPE (kubectl=$vk agentkey=$va; see $pk, $ak)" >"$E/obs/secret-hit"; fi
+  [ "$rcb" = 0 ] || why="$why; (ii) X4 exec rc=$rcb"
   [ "$vk" = pass ] && ok_k=pass || why="$why; (v) workload-container probe via kubectl exec -> $vk"
   [ "$va" = pass ] && ok_ak=pass || why="$why; (ii-b) live process key form (expected $want, exe $xc) -> $va"
   { e1_hdr
@@ -1072,13 +1116,19 @@ e1_cleanup_all() {
 }
 # e1_pvc_gone: the selected sandbox's default PVC (recorded at create) must disappear with it: ownerReference garbage collection follows
 # the Sandbox deletion (workspace-storage.md A1/A2), bounded like D1's sandbox wait (30 x POLL_S). A failed list is unverified, never gone.
+# The poll bound is NOT new: it is the bound of d1/lib.sh cleanup_all's wait for the deleted sandbox (`while [ "$i" -lt 30 ] ... sleep
+# "${POLL_S:-4}"`), which this wait follows in the same controller chain (Sandbox deletion, then ownerReference garbage collection of its PVC).
+# It never STOPs: a PVC still present after it is residue and makes cleanup incomplete. The observed time is recorded.
+readonly E1_PVC_WAIT_POLLS=30   # = d1/lib.sh cleanup_all sandbox-absence wait (30 polls x POLL_S)
 e1_pvc_gone() {
-  local p=$L/pvc-$E1_ROLE-cleanup.txt i=0 v
+  local p=$L/pvc-$E1_ROLE-cleanup.txt i=0 v t0 t1
+  t0=$(ems)
   while :; do
     if e1_pvc_list >"$p" 2>/dev/null; then [ -z "$(e1_pvc_owned "$p")" ] && { v=gone; break; }; v=present; else v=unverified; fi
-    i=$((i + 1)); [ "$i" -lt 30 ] || break; sleep "${POLL_S:-4}"
+    i=$((i + 1)); [ "$i" -lt "$E1_PVC_WAIT_POLLS" ] || break; sleep "${POLL_S:-4}"
   done
-  { e1_hdr; echo "pvc_at_create=$(tr '\n' ';' <"$ES/obs/pvc-create.txt" 2>/dev/null)"; echo "pvc_after_delete=$v"; } >"$ES/obs/pvc-cleanup.txt"
+  t1=$(ems)
+  { e1_hdr; echo "pvc_at_create=$(tr '\n' ';' <"$ES/obs/pvc-create.txt" 2>/dev/null)"; echo "pvc_after_delete=$v polls=$i observed_ms=$((t1 - t0))"; } >"$ES/obs/pvc-cleanup.txt"
   [ "$v" = gone ]
 }
 e1_residue_inventory() {
@@ -1110,7 +1160,10 @@ e1_step_cleanup() { # no once(): runnable after any STOP, repeatedly. The restor
 # ---------------------------------------------------------------- report (E1-23): per sandbox first, then the aggregate
 e1_run_level() {
   dry && { echo "DRY-RUN (nothing was measured)"; return 0; }
-  local r g v miss='' fl='' wl='' ck
+  local r g v miss='' fl='' wl='' ck sc
+  sc=$(e1_stop_condition); [ -z "$sc" ] || fl=" stop-condition:$sc"   # a STOPPED run, or any STOP condition, is never PASS
+  for ck in S0 S1a-counter S1a-agent S1b-agent S1b-counter; do v=$(cat "$E/obs/scan-$ck.verdict" 2>/dev/null); case $v in clean) ;; "") miss="$miss scan-$ck" ;; *) fl="$fl scan-$ck=$v" ;; esac; done
+  if [ -s "$E/obs/t8-scan.txt" ]; then v=$(secret_scan_verdict "$E/obs/t8-scan.txt" 2>/dev/null); [ "$v" = clean ] || fl="$fl scan-S2=${v:-unreadable}"; else miss="$miss scan-S2"; fi
   for r in $E1_ROLES; do
     for g in "D-T4a/$r" "D-T4a/$r-M4" "D-T4a/$r-M5" "D-T5b/$r" "D-T5b/$r-M4" "D-T5b/$r-M5" "D-T4b/$r"; do
       v=$(awk -v k="$g" '$1 == k {v = $2} END {print v}' "$E/obs/gates.txt" 2>/dev/null)
@@ -1118,6 +1171,12 @@ e1_run_level() {
     done
     for ck in r1pre t8; do v=$(cat "$E/sbx/$r/obs/r1-$ck.verdict" 2>/dev/null); case $v in pass) ;; "") miss="$miss $r:r1-$ck" ;; *) fl="$fl $r:r1-$ck=$v" ;; esac; done
     [ ! -e "$E/obs/t8-$r-failed" ] || fl="$fl $r:t8"
+    if [ -s "$E/sbx/$r/obs/t8-items.txt" ]; then   # every D-T8 item of both sandboxes must say pass (v names two boundaries: both)
+      grep -q -E '^ii: .*-> pass$' "$E/sbx/$r/obs/t8-items.txt" || fl="$fl $r:t8-ii"
+      grep -q -E '^ii-b: .*-> pass \(agentkey=pass\)$' "$E/sbx/$r/obs/t8-items.txt" || fl="$fl $r:t8-ii-b"
+      [ "$(grep -E '^v: ' "$E/sbx/$r/obs/t8-items.txt" | grep -o -- '-> pass' | wc -l)" = 2 ] || fl="$fl $r:t8-v"
+      [ "$r" != agent ] || grep -q -E '^iii: .*-> pass$' "$E/sbx/$r/obs/t8-items.txt" || fl="$fl $r:t8-iii"
+    else miss="$miss $r:t8-items"; fi
   done
   [ ! -e "$E/obs/crosswire" ] || fl="$fl crosswire"
   [ ! -s "$E/obs/r1-foreign-flags.txt" ] || wl="$wl cross-sandbox-log-flag(recorded;own-window-scoping-unshown)"
@@ -1143,7 +1202,7 @@ e1_step_report() {
     echo "== sandbox $SBX (role $r)"
     input_account
     grep -E "^[^ ]+/$r(-M4|-M5)? " "$E/obs/gates.txt" 2>/dev/null
-    for f in r1pre t8; do echo "R1 $f: $(cat "$ES/obs/r1-$f.verdict" 2>/dev/null || echo not-run) $(sed -n 2p "$ES/obs/r1-$f.txt" 2>/dev/null)"; [ ! -s "$ES/obs/r1-$f-late.txt" ] || echo "R1 $f: late records placed in an earlier passed window (recorded): $(grep -c . "$ES/obs/r1-$f-late.txt")"; done
+    for f in r1pre t8; do echo "R1 $f: $(cat "$ES/obs/r1-$f.verdict" 2>/dev/null || echo not-run) $(sed -n 2p "$ES/obs/r1-$f.txt" 2>/dev/null)"; done
     [ -r "$ES/obs/t8-items.txt" ] && sed 1d "$ES/obs/t8-items.txt"
     echo "scans: S1a=$(cat "$E/obs/scan-S1a-$r.verdict" 2>/dev/null || echo not-run) S1b=$(cat "$E/obs/scan-S1b-$r.verdict" 2>/dev/null || echo not-run)"
   done
@@ -1162,4 +1221,28 @@ e1_step_report() {
   d2_evidence_scan
 }
 
+# ---------------------------------------------------------------- loader robustness (review S6): drop every loaded definition E1 never reaches
+# Roots: the E1 functions and overrides, the staged1.sh steps the driver calls, and every name in the staged1.sh parameter code. The closure
+# follows function-name tokens in definitions. Every other loaded D1/D2 step or helper (step_create, step_t8, herdr_event, d2_t8_extra, ...)
+# is unset, so a future call fails loudly instead of running single-sandbox code. The list is E1_UNSET (pinned by the tests).
+_e1_prune() {
+  local all w f t new
+  declare -A have=() seen=()
+  all=$(declare -F | awk '{print $3}')
+  for f in $all; do have[$f]=1; done
+  w="step_pre step_apply step_net step_idp step_herdr d1_init d2_step_scan0 $(e1_staged1_params | grep -o -E '[A-Za-z_][A-Za-z0-9_]*' | sort -u)"
+  for f in $all; do case $f in e1_* | _e1_* | fetch_acks | ident_capture | ident_cmp | verify_ack | probe_delivery | type_when_ready | panefile | KXW | sbx_identity_guard | sbx_discover | O | stop_rules | d1_full_approval_ok) w="$w $f" ;; esac; done
+  while [ -n "$w" ]; do
+    new=
+    for f in $w; do
+      [ -n "${have[$f]:-}" ] && [ -z "${seen[$f]:-}" ] || continue
+      seen[$f]=1
+      for t in $(declare -f "$f" | grep -o -E '[A-Za-z_][A-Za-z0-9_]*' | sort -u); do [ -n "${have[$t]:-}" ] && [ -z "${seen[$t]:-}" ] && new="$new $t"; done
+    done
+    w=$new
+  done
+  E1_UNSET=
+  for f in $all; do case $_E1_PRE_FNS in *" $f "*) continue ;; esac; [ -n "${seen[$f]:-}" ] || { unset -f "$f"; E1_UNSET="$E1_UNSET $f"; }; done
+}
+_e1_prune || return 2 2>/dev/null || exit 2
 _e1_lint_paths || return 2 2>/dev/null || exit 2

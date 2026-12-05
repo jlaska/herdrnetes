@@ -20,6 +20,12 @@ overlay (#68 at `c45def3`) **without changing any file under `experiments/exp-00
    tree; `render_all` and `step_pre` start Herdr on H_A;
 4. it rebinds the per-sandbox state files of every loaded D1/D2 function from `$E/<f>` to `$ES/<f>` (`ES` = `$E/sbx/<role>`) by one
    mechanical substitution and lints that none is left. The unchanged D1 and D2 code therefore runs once per sandbox.
+   The rebound set (38 functions) is pinned by the tests, which also check that each rebound text differs from the loaded text only by that
+   substitution. Every other `$E/<name>` in loaded code must be on an explicit shared list (`E1_SHARED_E`), and a per-sandbox name in the
+   `${E}` or `"$E"/` forms fails the load. `$E/$n` in `d1/lib.sh` `sbx_discover` belongs to the network-preflight-only scope, which E1 never uses;
+5. it unsets every loaded D1/D2 definition that E1 never reaches (closure over function-name tokens from the E1 functions, the driver's
+   steps and the staged1.sh parameter code): the single-sandbox `step_create`, `step_t8`, `herdr_event`, `d2_t8_extra`, `kata_gate_passed`
+   and 39 others (44 in all; `E1_UNSET`, pinned by the tests), so a future call fails loudly.
 
 Why a separate driver and not `--stage e1` hooks in staged1.sh: zero edits under exp-008 (so the D1 and D2 behaviour and goldens are
 untouched by construction, and #68 could change underneath without merge conflicts), the dependency points from EXP-009 to EXP-008 only,
@@ -85,12 +91,16 @@ profile listings (C-05), no `--driver-config*` for either sandbox (`allow_driver
   `fail:crosswire-<role>-registrations-<n>`, `fail:crosswire-baseline-of-other-sandbox`, `fail:crosswire-session-unreadable`,
   `fail:crosswire-hn-attach-log-unreadable`, `fail:crosswire-registration-malformed`, `fail:crosswire-baseline-unreadable`,
   `fail:crosswire-unmeasured-pane-not-recorded`, `fail:crosswire-unmeasured-<role>-{log,pane}-unreadable`, `fail:crosswire-token-unknown`,
+  `fail:crosswire-<role>-attached-in-an-unrecorded-pane`, `fail:crosswire-unmeasured-<role>-not-attached-in-own-pane` (positive binding: at
+  every check each sandbox must have a connected instance in its own recorded pane and none in any other pane),
   `fail:crosswire-token-counter-reached-agent-transcript`, `fail:crosswire-token-agent-reached-counter-log`, `fail:crosswire-token-<role>-rendered-in-<other>-pane`.
 - Other: `fail:third-sandbox`, `fail:unexpected-provider`, `fail:sandbox-ids-not-distinct`, `fail:workload-pods-not-distinct`,
   `fail:python3-absent`, `fail:python3-check-{timeout,rc-<n>,malformed}`, gating `-M4 FAIL` lines, S-B progress unmeasured (`COUNTER-UNMEASURED`;
-  also when no tick precedes the window). After an identity, cross-wiring, secret, credential, sandbox-count, unmeasured, spend, CLI-timeout or
-  refusal finding no M5 input is typed into either pane (`e1_input_blocked`: `<event>/<role>-M5 NOT-RUN stop-condition:<f>`); the aggregate is
-  written and the run STOPs on the underlying reason.
+  also when no tick precedes the window or none follows it). No M5 input is typed into either pane after any recorded STOP condition
+  (`e1_stop_condition`: STOPPED, a refusal, any gating FAIL line including the other sandbox's, and every STOP marker file), re-evaluated
+  immediately before each sandbox's input: `<event>/<role>-M5 NOT-RUN stop-condition:<f>`. The aggregate is written and the run STOPs on the
+  underlying reason. The run level is never PASS while any STOP condition exists, and it also requires S0, S1a and S1b of both sandboxes, S2,
+  and every D-T8 item of both sandboxes to pass.
 
 ## Gating, recorded, window-limited, untested
 
@@ -100,23 +110,34 @@ profile listings (C-05), no `--driver-config*` for either sandbox (`allow_driver
 | M2 conversation identity | sid, transcript lineage | n/a | Gating |
 | M4 automatic reattachment into its own pane, with lease | D-T4a, D-T5b | D-T4a, D-T5b | Gating; recorded at D-T4b |
 | M5 usable input | D-T4a, D-T5b | D-T4a, D-T5b | Gating; not run at D-T4b |
-| Progress | M3, D2 classes | counter, >= 2 consecutive ticks when the window is >= 3 s | S-A window-limited never PASS; S-B gating, else window-limited |
+| Progress | M3, D2 classes | counter: >= 2 consecutive ticks inside the window, continuous from the last tick before it AND into the first tick after it, when the conservative window is >= 3000 ms | S-A window-limited never PASS; S-B gating, else window-limited. The 3000 ms gate rests on the 1 s cadence read from `counter.sh` (`read -t 1`): source-derived, not live-verified |
 | Cross-wiring and input ownership | yes | yes | Gating (security) |
 | R1 (R1-pre and D-T8) | placeholder | absent | Gating (security) |
 | D-T8 (ii), (ii-b), (v) | yes | yes | Gating; (iii) S-A only |
-| Sidebar, lease basis, PVC, workspace mode, allowDriverConfig, CreateSshSession, cross-sandbox log records | | | Recorded only |
+| Sidebar, lease basis, PVC, workspace mode, allowDriverConfig, CreateSshSession, cross-sandbox log records, registered pane cwd | | | Recorded only |
 | Live log delivery, real CLI output formats, S-B nonce continuity (optional in the design) | | | Untested / not implemented |
 
 ## R1 probe windows (design 3.5, review refinements)
 
 Per sandbox, `$ES/r1-windows.tsv` holds one line per check with a validated window: `check t0_s t1_s tol_s lo hi verdict` (tol 2 s). A record
 is placed by its own supervisor timestamp. A check counts only records in its own window; windows of one sandbox must not overlap; a
-probe-shaped record outside the window is ignored only inside an earlier window of the same sandbox that is recorded **and passed** (a record
-there that the earlier check did not see is noted as late in `obs/r1-<check>-late.txt`); in a failed window or in no window it is
-`unexplained`. The two sandboxes are probed one after the other, and the second waits until 2 x 2 s + 1 s have passed since the first's bracket
+probe-shaped record outside the window is ignored only when it lies inside an earlier window of the same sandbox that is recorded **and
+passed**, is itself a policy-denial record in the exact D2 form, and is accounted for by that window's recorded satisfying records compared as
+a **multiset** (each recorded line exempts one occurrence). Anything else placed there fails: an ALLOWED or other-reason record is
+`conflicting`, an extra or duplicate denial (for example one that arrived after that check read the log) is `unexplained`; in a failed window or
+in no window a record is `unexplained`. The two sandboxes are probed one after the other, and the second waits until 2 x 2 s + 1 s have passed since the first's bracket
 ended. Whether a sandbox's log holds only its own records is a **hypothesis**: `e1_r1_foreign` records any probe-shaped record inside the
 other sandbox's windows and overlapping windows; the report flags them and a flag keeps run-level PASS from being established. Residual attribution risk (record pid `(0)`) is accepted by the owner
 for this controlled experiment only and is not mitigated here.
+
+## Other recorded-only details
+
+- **Registered pane cwd** (design 3.4, E-6): recorded from the Herdr session JSON at every cross-wiring check with a session (`registered_cwd:`
+  in `obs/<label>-crosswire.txt`). The Herdr snapshot stores a cwd (`persist/snapshot.rs`, research #77), but the JSON key `cwd` is an
+  assumption not confirmed from a pinned fixture; when absent it is recorded as `not-measured`. It is never gating (distinct argv carry the check).
+- **PVC disappearance** (E1-20): the poll bound is inherited, not new: d1/lib.sh `cleanup_all` waits up to 30 x `POLL_S` for a deleted sandbox
+  to be absent, and E1 waits the same bound (`E1_PVC_WAIT_POLLS=30`) for its default PVC, which ownerReference garbage collection removes after
+  the Sandbox. The observed time is recorded; it never STOPs; a surviving PVC is residue and makes cleanup incomplete.
 
 ## Running the offline tests
 

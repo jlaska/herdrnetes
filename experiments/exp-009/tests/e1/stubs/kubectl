@@ -13,6 +13,8 @@
 #   $SIM/h/session               the Herdr session.json (default: one registration per attached sandbox, baselines 1000 / 2000)
 #   $SIM/h/rollout-sleep         seconds the StatefulSet rollout takes (the Herdr-absent window)
 #   $SIM/<r>/pvc-sticky          the sandbox's default PVC survives its deletion
+#   $SIM/h/mirror-<pane>         a counter ACK rendered in <pane> is also rendered in the pane named in this file
+#   $SIM/b/hang-x5|hang-credb|hang-agentkey, credb-rc   S-B workload-path X5, X4 and C-06a calls hang (client timeout) or fail
 H=$(cd "$(dirname "$0")" && pwd); TD=$(cd "$H/../../../../exp-008/stage-d/tests" && pwd)
 D1S=$TD/d1/stubs/kubectl D2S=$TD/d2/stubs/kubectl AGS=$TD/d2/stubs/agentsim.py
 a="$*"
@@ -37,7 +39,8 @@ counter_mark() { # counter_mark <pane> <word>: the S-B counter ACKs `mark <word>
   m=$(awk '{ if (match($0, / n=[0-9]+/)) { v = substr($0, RSTART + 3, RLENGTH - 3) + 0; if (v > m) m = v } } END { printf "%.0f\n", m + 0 }' "$SIM/b/counter.log" 2>/dev/null)
   n=$(( (b > ${m:-0} ? b : ${m:-0}) + 1 ))
   id="pid=$(sed -n 's/^pid=//p' "$SIM/b/ident") start=$(sed -n 's/^start=//p' "$SIM/b/ident") nonce=$(sed -n 's/^nonce=//p' "$SIM/b/ident")"
-  echo "$(date +%s.%N) t ACK $2 $id n=$n" >>"$SIM/b/counter.log"; printf 'mark %s\nACK %s %s n=%s\n' "$2" "$2" "$id" "$n" >>"$SIM/h/pane-$1"; }
+  echo "$(date +%s.%N) t ACK $2 $id n=$n" >>"$SIM/b/counter.log"; printf 'mark %s\nACK %s %s n=%s\n' "$2" "$2" "$id" "$n" >>"$SIM/h/pane-$1"
+  [ ! -s "$SIM/h/mirror-$1" ] || printf 'ACK %s %s n=%s\n' "$2" "$id" "$n" >>"$SIM/h/pane-$(cat "$SIM/h/mirror-$1")"; }   # knob: the ACK also renders in another pane
 restart() { # Herdr pod replaced: fresh hn-attach log (tmpfs), then each registered resume starts in its pane (expected = its baseline)
   local k s p r q
   k=$(( $(cat "$SIM/h/restarts" 2>/dev/null || echo 0) + 1 )); echo "$k" >"$SIM/h/restarts"
@@ -71,10 +74,11 @@ case $a in
   esac
   if [ "$r" = a ]; then SIM=$SIM/a SIM_SBX=$SIM_SBX_A exec "$D2S" "$@"; fi
   case $a in
-  *agent_key_form*) cat "$SIM/b/agentkey" 2>/dev/null || printf 'agent_pid=200\nagent_exe=counter\nagent_environ=readable\nagent_environ_vars=9\nagent_key_count=0\nagent_key_form=absent\nagent_real_shape_vars=0\nagent_start_before=5252\nagent_start_after=5252\n'
+  *agent_key_form*) [ -e "$SIM/b/hang-agentkey" ] && { sleep 300 & wait; exit 0; }; cat "$SIM/b/agentkey" 2>/dev/null || printf 'agent_pid=200\nagent_exe=counter\nagent_environ=readable\nagent_environ_vars=9\nagent_key_count=0\nagent_key_form=absent\nagent_real_shape_vars=0\nagent_start_before=5252\nagent_start_after=5252\n'
     exit "$(cat "$SIM/b/agentkey-rc" 2>/dev/null || echo 0)" ;;
-  *"-- sh -c python3 -I -c "*) cat "$SIM/b/x5" 2>/dev/null || printf 'probe_key_form=absent\ndisallowed_host=blocked:gaierror:-3\nanthropic_from_python=blocked:gaierror:-3\n'; exit "$(cat "$SIM/b/x5-rc" 2>/dev/null || echo 0)" ;;
-  *environ_readable*) cat "$SIM/b/credb" 2>/dev/null || printf 'environ_readable=7 environ_unreadable=2\nenv_real_key_shape=0\nfs_real_key_shape_files=0\nfs_placeholder_files=0\n'; exit 0 ;;
+  *"-- sh -c python3 -I -c "*) [ -e "$SIM/b/hang-x5" ] && { sleep 300 & wait; exit 0; }; cat "$SIM/b/x5" 2>/dev/null || printf 'probe_key_form=absent\ndisallowed_host=blocked:gaierror:-3\nanthropic_from_python=blocked:gaierror:-3\n'; exit "$(cat "$SIM/b/x5-rc" 2>/dev/null || echo 0)" ;;
+  *environ_readable*) [ -e "$SIM/b/hang-credb" ] && { sleep 300 & wait; exit 0; }
+    cat "$SIM/b/credb" 2>/dev/null || printf 'environ_readable=7 environ_unreadable=2\nenv_real_key_shape=0\nfs_real_key_shape_files=0\nfs_placeholder_files=0\n'; exit "$(cat "$SIM/b/credb-rc" 2>/dev/null || echo 0)" ;;
   esac
   case $a in *"tail -n 20000"*)   # the counter stamps its log with its OWN clock: the same offset as its workload clock reads
     o=$(cat "$SIM/b/clock-offset-ms" 2>/dev/null || echo 0); SIM=$SIM/b SIM_SBX=$SIM_SBX_B "$D1S" "$@" | awk -v o="$o" '{ $1 = sprintf("%.3f", $1 + o / 1000); print }'; exit "${PIPESTATUS[0]}" ;; esac
@@ -107,7 +111,7 @@ case $a in
   *hn-attach.log*) [ -e "$SIM/h/fail-hnlog" ] && { echo "error: unable to upgrade connection (injected)" >&2; exit 1; }; cat "$SIM/h/hnlog" 2>/dev/null; exit 0 ;;
   *session.json*) if [ -e "$SIM/h/session" ]; then cat "$SIM/h/session"; else
       printf '{"version":3,"workspaces":[{"tabs":[{"panes":{%s}}]}]}\n' "$(i=0; for r in a b; do [ -e "$SIM/h/pane-of-$r" ] || continue; i=$((i + 1))
-        printf '"%s":{"cwd":"/home/herdr","agent_resume":{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","%s","%s"]}}\n' "$i" "$(nm "$r")" "$(ms_of "$r")"; done | paste -sd, -)"; fi; exit 0 ;;
+        printf '"%s":{"cwd":"/home/herdr/s%s","agent_resume":{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","%s","%s"]}}\n' "$i" "$r" "$(nm "$r")" "$(ms_of "$r")"; done | paste -sd, -)"; fi; exit 0 ;;
   esac ;;
 *"delete pod herdr-0"*) [ -e "$SIM/h/fail-delete-pod" ] && exit 1; restart; exit 0 ;;
 *"set image"*) restart; exit 0 ;;
