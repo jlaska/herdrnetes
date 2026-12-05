@@ -12,6 +12,7 @@ GitHub Issues coordinate work. These Markdown records capture reproducible proce
 | EXP-006 | Independent agent execution / OpenShell/Kata | [06-isolated-execution](06-isolated-execution.md) |
 | EXP-007 | Full-cluster hibernation and recovery | [07-cluster-hibernation](07-cluster-hibernation.md) |
 | EXP-008 | OpenShell-owned execution with Herdr as a disposable client | [08-openshell-execution](08-openshell-execution.md) |
+| EXP-009 | Two OpenShell sandboxes under one disposable Herdr (proposed) | [09-multi-sandbox](09-multi-sandbox.md) |
 
 ## Record for every run
 

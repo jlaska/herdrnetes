@@ -46,10 +46,13 @@ network.
   unmeasured task.
 - **Spend.** Below $1.60 passes. $1.60, unreliable, decreasing, or unlocatable after the baseline STOPs. `not-yet-locatable` is tolerated
   before the baseline. The parameters are readonly and the environment cannot change them.
-- **D-T8.** (ii), (iii) and (v) failures each STOP. (ii) requires at least one readable environ, records the unreadable count, and treats
+- **D-T8.** (ii), (iii) and (v) failures each STOP. *(Amendment 4: (v) as first implemented was defective. It required `placeholder` on the `kubectl exec` path, where no placeholder is ever injected, and the stub hid this by returning `placeholder`. RUN `1204-0645` STOPped on it. R1 replaces it with two boundaries; see the proposal's Amendment 4.)* (ii) requires at least one readable environ, records the unreadable count, and treats
   empty output as a failure. A real-key shape is a secret hit.
 - **Restoration.** With the provider still present: `INCOMPLETE pending-owner-delete`. After the owner deletes it and `cleanup` is re-run:
-  `matches-pre`. Unrelated changes are `NOT-CLEAN`. The run provider present before the run is UNEXPECTED. Failed listings are
+  `matches-pre` as a separate **final accounting**: the first measured verdict seals `obs/restoration.txt` and `inv/post` (write-once; the sealed input `obs/residue.txt` is
+  also kept as `obs/residue-original.txt`). A later `cleanup` captures `inv/final-<k>/` and writes `obs/restoration-final-<k>.txt` (original verdict verbatim, final accounting,
+  basis, UTC time, a fixed "original unchanged, not reclassified" note); `report` prints both. Pre-existing runs (e.g. RUN `1204-0645`) have no such record: their
+  equivalent was the manual §5.2 resource-absence check, which is not re-run and does not change `restoration=NOT-CLEAN`. Unrelated changes are `NOT-CLEAN`. The run provider present before the run is UNEXPECTED. Failed listings are
   UNVERIFIABLE.
 - **Evidence.** A key shape in the local evidence is DO-NOT-PUBLISH. A missing directory or a grep error is INCOMPLETE, never clean.
 
@@ -123,3 +126,82 @@ helpers. A load-order guard refuses to source it too early.
 - No change to Stage C or C4 files.
 - No ADR or requirement change.
 - No merge.
+
+## 6. Issue #76: R1 hardening (agent-generated, offline; proposals for owner review)
+
+Follow-up to the RUN `1204-0645` closeout and Amendment 4 (draft PR #68). Offline only: stubs and sanitized fixtures, no cluster,
+gateway, credential, provider or model. The proposal annotation is **A4-1** in `STAGE-D2-PROPOSAL.md`. It does not change the text of Amendment 4.
+
+### 6.1 What changed
+
+| Item | Change | Status |
+|---|---|---|
+| Mediated path attribution | `d2_x5_verdict` (sandbox path) accepts only `blocked:PermissionError:13` for both destinations. `gaierror`, timeouts, refused/reset connections and any other class fail as `fail:<dest>-blocked-unattributed`. `d2_policy_verdict` additionally needs, per destination, exactly one python3 `DENIED ... transparent_tcp_policy_denied` supervisor record inside the probe's node-clock bracket | Implemented offline. The log source is **unverified live** (6.2) |
+| Live agent key form | `WXS[agentkey]` and `d2_agentkey_verdict`: the key form of the identified agent process, bound to the baseline `pid` and `procstart`, enumerated output only | Implemented offline. **New workload script: needs owner approval** |
+| Logs read | `_d2_O_logs`: one fixed read-only `openshell logs` form | Implemented offline. **New allowlist entry C-04b: needs owner approval** |
+| Client timeouts | `d2_tmo`, `_kargv`, `_exec` override: `timeout --kill-after=5` around every non-stream kubectl and every openshell call | Implemented offline |
+
+### 6.2 How attribution is established, and what is not
+
+- **S (OpenShell v0.1.9 source).** A denied transparent TCP connect returns `EACCES` for `PolicyDenied`, `IdentityUnavailable` and
+  `InvalidDestination` (`crates/openshell-sandbox/src/network_broker.rs`, `tcp_denial_errno`). So the client's `PermissionError:13` proves
+  an OpenShell broker denial and excludes DNS and connectivity failures, but it does **not** distinguish policy from the other two reasons.
+  Only the supervisor decision record (`crates/openshell-supervisor-network/src/proxy.rs`, reason `transparent_tcp_policy_denied`) does.
+- **O (Stage C 1125-2153, 1126-1017).** The client errno and the two policy-denial records were both seen for the probe, once the records
+  were extracted by hand from the supervisor log.
+- **S (v0.1.9, verified).** `log_push.rs` pushes OCSF events to the gateway (source `sandbox`, level `OCSF`, shorthand message), `validation.rs:1163`
+  keeps `OCSF` at INFO rank, and `openshell logs` prints them. So the records are expected in the fixed `logs` form.
+- **Not established live.** The push is best-effort (`try_send`; lines dropped when the channel is full) and the read is a `-n 1000` tail, so the probe's own
+  record may be missing, which STOPs (fail closed). Minimal live observation, owner-approved and read-only: one fixed probe plus one fixed `logs`
+  read in a throwaway sandbox, recording whether both records appear and in which node-clock bracket.
+- **Residual false-pass direction.** The shorthand pid is always `(0)`; attribution to this probe rests on binary, host, port, reason and the node-clock
+  bracket (`WXS[clock]` before and after the exec, validated by `d2_clock_verdict` and `d2_window_verdict`; t0 - 2 s .. t1 + 2 s, `D2_WINDOW_TOL_S=2`, for second truncation, ms timestamps and exec latency). A foreign python3 connect to the
+  same host:port in those seconds plus a dropped probe record would pass. A per-probe discriminator (unique port or marker host) would close it but
+  changes the approved probe, so it is a proposal for owner review only.
+- The check can therefore **only pass live if the log source works**. That is deliberate: no retroactive PASS and no weaker fallback.
+
+### 6.3 STOP reasons added or sharpened (each asserted by a test)
+
+`fail:<dest>-blocked-unattributed`, `fail:cli-timeout`, `fail:policy-denial-record-missing`, `fail:policy-denial-record-<host>-count-<n>`,
+`fail:policy-denial-record-<host>-conflicting`, `fail:policy-denial-record-<host>-out-of-window`, `fail:policy-denial-logs-rc-<n>`,
+`fail:policy-denial-logs-timeout`, `fail:policy-denial-window-unknown`; for the agent key form: `fail:agent-key-form-<form>-expected-<form>`,
+`fail:agent-key-form-malformed`, `fail:key-count-form-mismatch`, `fail:agent-environ-unreadable`, `fail:agent-environ-empty`, `fail:agent-real-shape-count-malformed`,
+`fail:agent-exe-<other|unreadable>`, `fail:agent-identity-changed`, `fail:agent-raced`, `fail:agent-identity-unreadable`, `fail:no-agent-pid`,
+`fail:baseline-identity-unreadable`, `fail:unexpected-line`, `fail:<key>-count-<n>`, `fail:no-output`, `fail:exec-rc-<n>`. A raw key or JWT shape
+anywhere in a probe or agent-key output is `secret` (a secret hit). The new STOP lines are `t8 (ii-b): ...` and `operator CLI call timed out ...`.
+
+### 6.4 Limitations
+
+- Nothing was run live. The agent-key script was executed only against a synthetic `/proc` in a temporary directory.
+- The agent environ may be unreadable to the `kubectl exec` user in the real workload (Stage C recorded `nonce=unreadable` as an accepted
+  alternative for the agent's nonce). The new check treats that as a STOP, so a live run may STOP here. If it does, the evidence needed is
+  which uid owns the agent process and whether the exec user can read its environ; reading it through the OpenShell-mediated exec path is
+  a separate allowlist proposal.
+- The window uses the node clock (`WXS[clock]`), so operator/node skew does not matter. Each read is strictly validated (rc, one 13-digit line, plausible range; never stripped or repaired), and the pair is checked for reversal and for a node bracket longer than the operator-observed elapsed time + 1 s (no skew bound, no new deadline); failures are `fail:policy-denial-window-<reason>` and STOP. The M3 skew read uses the same validator (failure -> `0 unknown`); `--since 15m` is operator-clock computed and its margin is large.
+  The records carry no harness nonce (see the residual false-pass direction above).
+- Residual risks of the skew-independent window (not detected): a frozen or stale but internally consistent clock pair, and a clock read from a different node than the one whose supervisor stamps the records (a stale pair fails closed through out-of-window in most cases). A crash between `inventory post` and the first verdict leaves nothing sealed, so the "original" verdict is the first one actually written; an empty or non-`restoration=` first line is not a verdict and does not seal.
+- A `t8` rerun is a conservative STOP: `obs/cli-timeouts.txt` is sticky, and stale records from an earlier probe fall outside the bracket (out-of-window).
+- `--timeout=` is parsed as `Ns`, `Nm` or `Nh`; any other form gets the 60 s default.
+- `timeout --kill-after` kills the whole group while the monitored CLI is alive. A TERM-ignoring *grandchild* that outlives an already-exited CLI is not killed (not a known behaviour of kubectl or openshell); the test covers a CLI and child that ignore TERM.
+- A remote command that itself exits 124 or 137 is indistinguishable from a client timeout and would STOP (fail closed).
+- `d2/lib-d2.sh` duplicates the `o` branch of the D1 `_exec` so that openshell runs under a timeout without editing `d1/`. A test pins the
+  sha256 of the D1 `_exec`, so a D1 change forces a review of the D2 copy.
+- The raw supervisor log is kept in the local raw directory only; the evidence tree holds just the two decision lines.
+
+- Review (Sonnet) findings not fixed, for owner review:   `openshell logs` may drop lines or lag the probe (a false record-missing STOP is possible, no retry); the agent exe check needs the resolved
+  path `/usr/local/bin/claude` (a symlinked or node-wrapped install STOPs); only `ANTHROPIC_API_KEY` is classified and `sk-ant-` counted (no
+  OAuth/JWT variable counts); a local timeout does not stop the remote `sh -c` in the pod; raw logs rely on `d2_evidence_scan` over the raw directory.
+  Fixed: record anchored to `[sandbox] [OCSF ] [ocsf]`, last-line-without-newline, octal `--timeout=` parse, an invented fixture reason.
+
+### 6.5 Inputs for EXP-009 (per-sandbox R1)
+
+Bind each observation to run, sandbox and role: the agent key form from that sandbox's own pid and baseline, the probe and log read naming that
+sandbox. A provider-less sandbox is the negative control: expected `absent` (`d2_agentkey_verdict <file> <rc> absent <baseline>`), and its
+mediated probe must still show the broker denial for both destinations. See A4-1 in the proposal.
+
+### 6.6 Results
+
+Baselines verified at `cf729ea` before editing: D2 381/0/0, D1 1739/0/2, scanner 80/0/0. After the changes (D2 run on the final tree after
+review fixes; D1 and scanner run on the commit before the review fixes, which touch only D2 files): **D2 563/0/0**, **D1 1739/0/2**, **scanner 80/0/0**.
+The D1 golden is unchanged (no file under `d1/` or `k8s/` differs); the D2 golden gained only the `O logs` line and the `agentkey` script
+(12 added lines, none removed).
