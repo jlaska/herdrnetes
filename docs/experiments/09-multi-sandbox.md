@@ -124,8 +124,19 @@ avoids a second round of owner credential work. The cost is a larger harness del
 5. **Instrumentation** (read-only, section 3.4): per-pane registered resume argv and cwd from Herdr session state; sidebar status;
    gateway `CreateSshSession` audit counts; lease state; each sandbox's PVC name/owner/class and `workspace_mode`; and a per-pane
    **usable-input check** after D-T4a and D-T5b (3.4).
-6. **Prerequisite check.** The X5 probe runs `python3 -I`. E1 checks that the S-B counter image ships `python3`. If not, the S-B
-   negative control is unrunnable and OD-9c must choose another (stop, do not substitute silently).
+6. **Prerequisite check.** The X5 probe runs `python3 -I`. E1 ([#79](https://github.com/jlaska/herdrnetes/issues/79), offline, under
+   review) resolved this **negatively from repo sources** (SRC): the EXP-006 counter image (`experiments/exp-006/exec-image/Containerfile`:
+   trixie-slim plus tini, tmux, openssh-server, procps) installs no `python3`, so S-B's X5 probe cannot run. E1 fails closed: STOP before
+   any sandbox with a provider is created. Not substituted silently; the choice is **OD-9f (open, owner)**, section 9.
+   - **E1 resolutions of choices the design left open** (PROP, offline, owner may override):
+     - Create order: counter (S-B) first, so the python3, capacity and Kata checks STOP before the provider-backed S-A exists.
+     - Distinct pane cwds are **recorded only**: there is no allowlisted way to set a pane cwd without typing `cd`.
+     - Pane-to-sandbox binding is taken from each pane's `hn-attach` log (session panes are keyed by number).
+     - The agent-to-counter token-crossing direction is weak via the counter log (it records only `mark` lines), so pane-render and
+       `hn-attach` checks carry that direction.
+     - R1 probes for the two sandboxes run sequentially with a 5 s separation (2 x 2 s tolerance + 1 s), so windows are disjoint.
+     - Sandbox names `exp009e-<RUN>-{agent,counter}` in workspace `exp008d` (reusing the D1/D2 workspace; a new workspace is an owner
+       decision, **OD-9g, open**). The H_A baseline requires `h_a_approved=1`, as in D2.
 7. **Per-sandbox verdict code**: aggregate PASS is computed from per-sandbox results and must not hide an individual failure or
    cross-wiring (each criterion below is evaluated twice, not once over a pooled value).
 8. **Goldens and stubs:** E1 golden; stub cases for every new fail-closed rule, with the STOP reason asserted (section 3.5).
@@ -150,8 +161,8 @@ avoids a second round of owner credential work. The cost is a larger harness del
 
 ### 3.2 Events: a justified bounded matrix
 
-Baseline Herdr image **H_A**, pinned as in D2 (VERSIONS.md 2b; Herdr `herdrdev/herdr` v0.9.5, commit `2ecf19a9`, release-asset digests
-as recorded there). Exactly three events, each acting on the Herdr pod and therefore on both panes at once (so per-pane results are
+Baseline Herdr image **H_A** (Herdr 0.9.4) and upgrade image **H_B** (Herdr 0.9.5), pinned as in D1/D2 by the registry manifest digests in
+[VERSIONS.md](../../experiments/exp-008/stage-d/VERSIONS.md) section 2b (tags are labels only); D-T5b is the 0.9.4 to 0.9.5 upgrade. Exactly three events, each acting on the Herdr pod and therefore on both panes at once (so per-pane results are
 two observations per event, not two events):
 
 | Event | Why it is in the matrix |
@@ -267,7 +278,7 @@ established: not demonstrated (window-limited)".
 3. **Owner credentials:** Authentik app password for the Herdr client, Console key, provider/profile steps, as in D2.
 4. **Cluster:** Kata capacity for two sandboxes plus Herdr (3.1 capacity stop); a read-only capacity check that the gateway's default PVC size and free Longhorn capacity fit two sandboxes; any change to the gateway default is a new owner proposal (section 7), not part of this one.
 5. **E0 closure** (owner records "not enabled"), independent and first.
-6. S-B image has `python3` (2.1 item 6).
+6. S-B image has `python3`: **not met by the EXP-006 counter image**; needs the owner's OD-9f choice (2.1 item 6, section 9).
 
 ## 6. STOP and cleanup
 
@@ -321,6 +332,8 @@ live approval of the implemented allowlist, and fresh live authorization (sectio
 | OD-9c | **Approved for offline implementation**, including the narrowly scoped second-sandbox `create` (from the counter image without `--provider`, exact argv) and `delete` forms and per-role identity binding: allowlist for exactly the two recorded sandboxes, approval record binding `{run, sandbox, role, expected_key_form}`, `absent` accepted only for the provider-less counter. Live use needs approval of the implemented allowlist |
 | OD-9d | **All hardened R1 checks gating**; C-04b and C-06a **approved for offline implementation**. Residual attribution risk accepted for EXP-009 only (2.1 item 3). Log delivery verified in-run (3.5) |
 | OD-9e | **Caps unchanged** (two sandboxes, one model-backed agent, $2 budget, $1.60 STOP, $5 Console cap, three-event matrix of 3.2); OD-7 run-level control **retained**; timeout STOP retained; **no additional deadlines** |
+| OD-9f | **Open (owner):** S-B image, since the counter image has no `python3` (2.1 item 6). (a) a counter-image variant adding `python3-minimal` (new image build and digest pin, owner-run CI); (b) run the counter (`counter.sh`) in the already-pinned agent image (the counter base plus `python3-minimal` plus the agent CLI) with no provider; (c) a non-python probe (new design, new allowlist). Note: (b) needs no build but puts the agent CLI binary in the provider-less sandbox (inert without a provider or key; still the S-B negative control for injection); (a) keeps S-B minimal |
+| OD-9g | **Open (owner):** reuse workspace `exp008d` (E1 default) or a new workspace |
 
 Also decided 2026-12-05: post-upgrade reattachment and usable input gating at D-T5b for both sandboxes (3.2, section 4); REQ-014 established as
 Future (proposed), see [requirements](../requirements.md); thin Herdr plugin, broker implementation and external PVC experiments deferred.
