@@ -10,6 +10,19 @@ This repository records **evidence-driven architecture discovery** for a Kuberne
 4. Accepted [architecture decisions](docs/decisions/)
 5. Your assigned GitHub issue and corresponding [experiment](docs/experiments/)
 
+## Skills and task routing
+
+Task-specific context, dependencies, acceptance criteria and authority live in the **assigned GitHub issue** and the proposals or PRs it links, not in this file. Load only the skill that fits the task:
+
+| Skill | Use for |
+|---|---|
+| [`issue-orchestration`](.claude/skills/issue-orchestration/SKILL.md) | Coordinating several issues, sub-agents and worktrees |
+| [`experiment-engineering`](.claude/skills/experiment-engineering/SKILL.md) | Offline harness, test and security-validation changes |
+| [`architecture-research`](.claude/skills/architecture-research/SKILL.md) | Source-verified research, alternatives and ADR proposals |
+| [`evidence-closeout`](.claude/skills/evidence-closeout/SKILL.md) | Run reports, closeouts, independent review and publication |
+
+Authorization is explicit and per issue. Unless an issue or the owner states otherwise, work is **offline only**: no live cluster, gateway, provider, credential, model or infrastructure operation, no ADR acceptance and no PR merge.
+
 ## Current focus
 
 Replicate the unified Herdr terminal experience with **one trusted Herdr instance**, immutable pinned images, a persistent home/state volume, and **one shared workspace PVC**. The MVP may interrupt agents on Herdr upgrades; native restore behavior must be measured, not assumed.
