@@ -334,7 +334,9 @@ chk "policy record: the wrong port is not the probe" fail:policy-denial-record-e
 chk "policy record: a record without the CLI timestamp prefix is not accepted" fail:policy-denial-record-example.com-conflicting "$(pv "NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> example.com:443 [reason:transparent_tcp_policy_denied]\n$(pl api.anthropic.com)\n")"
 chk "policy record: a record from before this probe is outside the window" fail:policy-denial-record-example.com-out-of-window "$(pv "$(pl example.com transparent_tcp_policy_denied $((TS - 3600)))\n$(pl api.anthropic.com)\n")"
 chk "policy record: a record from after this probe is outside the window" fail:policy-denial-record-api.anthropic.com-out-of-window "$(pv "$(pl example.com)\n$(pl api.anthropic.com transparent_tcp_policy_denied $((TS + 3600)))\n")"
-chk "policy record: skew inside +/-60 s is tolerated" pass "$(pv "$(pl example.com transparent_tcp_policy_denied $((TS - 50)))\n$(pl api.anthropic.com transparent_tcp_policy_denied $((TS + 55)))\n")"
+chk "policy record: the bracket tolerance (2 s each side, timestamp resolution) is accepted" pass "$(pv "$(pl example.com transparent_tcp_policy_denied $((TS - 2)))\n$(pl api.anthropic.com transparent_tcp_policy_denied $((TS + 7)))\n")"
+chk "policy record: 3 s before the node-clock bracket is outside" fail:policy-denial-record-example.com-out-of-window "$(pv "$(pl example.com transparent_tcp_policy_denied $((TS - 3)))\n$(pl api.anthropic.com)\n")"
+chk "policy record: a foreign record 10 s after the bracket, with the probe record dropped, is not accepted" fail:policy-denial-record-example.com-out-of-window "$(pv "$(pl example.com transparent_tcp_policy_denied $((TS + 15)))\n$(pl api.anthropic.com)\n")"
 chk "policy record: other binaries (the agent's own denied update check) are ignored" pass "$(pv "${GOOD}[$((TS + 2)).123] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/local/bin/claude(0) -> api.anthropic.com:443 [reason:transparent_tcp_policy_denied]\n[$((TS + 2)).123] [sandbox] [OCSF ] [ocsf] NET:REFUSE [LOW] DENIED example.com [reason:policy_dns_ineligible]\n")"
 chk "policy record: a gateway-sourced line with the same text is not accepted" fail:policy-denial-record-example.com-conflicting "$(pv "[$((TS + 2)).123] [gateway] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> example.com:443 [reason:transparent_tcp_policy_denied]\n$(pl api.anthropic.com)\n")"
 chk "policy record: a final contradictory line without a newline is still seen" fail:policy-denial-record-example.com-conflicting "$(pv "${GOOD}[$((TS + 2)).123] [sandbox] [OCSF ] [ocsf] NET:OPEN [INFO] ALLOWED /usr/bin/python3.13(0) -> example.com:443 [engine:opa]")"
@@ -400,6 +402,8 @@ chk "agent key: the process vanished (no start time) fails" fail:agent-identity-
 ")"
 chk "agent key: no pid in the launcher record fails" fail:no-agent-pid "$(av 'agent_pid=none
 ')"
+chk "agent key: a malformed real-shape count (00) fails closed" fail:agent-real-shape-count-malformed "$(av "$(akl 100 claude readable 14 1 placeholder 00)
+")"
 chk "agent key: placeholder with no counted variable is contradictory" fail:key-count-form-mismatch "$(av "$(akl 100 claude readable 14 0 placeholder)
 ")"
 chk "agent key: absent with a counted variable is contradictory" fail:key-count-form-mismatch "$(av "$(akl 100 claude readable 14 1 absent)
@@ -500,6 +504,9 @@ evsetup2; printf '%s\n' "$KS" >"$SIM/logs"; r=$(runstep t8); chk "t8: a log stre
 newsim
 chk "timeout bound: kubectl default 60 s (3 x --request-timeout=20s)" 60 "$(L2 dry-run 'd2_tmo kubectl -n x get pod' 2>/dev/null | tail -n 1)"
 chk "timeout bound: a call with its own --timeout=90s gets 120 s" 120 "$(L2 dry-run 'd2_tmo kubectl -n x wait pod/p --timeout=90s' 2>/dev/null | tail -n 1)"
+chk "timeout bound: --timeout=2m is 150 s" 150 "$(L2 dry-run 'd2_tmo kubectl wait --timeout=2m' 2>/dev/null | tail -n 1)"
+chk "timeout bound: --timeout=1h is 3630 s" 3630 "$(L2 dry-run 'd2_tmo kubectl wait --timeout=1h' 2>/dev/null | tail -n 1)"
+chk "timeout bound: --timeout=08s parses as decimal" 38 "$(L2 dry-run 'd2_tmo kubectl wait --timeout=08s' 2>/dev/null | tail -n 1)"
 chk "timeout bound: openshell sandbox exec 90 s (60 s probe + 30 s)" 90 "$(L2 dry-run 'd2_tmo openshell sandbox exec --workspace x y' 2>/dev/null | tail -n 1)"
 chk "timeout bound: openshell sandbox create 300 s" 300 "$(L2 dry-run 'd2_tmo openshell sandbox create --workspace x' 2>/dev/null | tail -n 1)"
 chk "timeout bound: openshell sandbox delete 180 s" 180 "$(L2 dry-run 'd2_tmo openshell sandbox delete --workspace x y' 2>/dev/null | tail -n 1)"
@@ -515,6 +522,9 @@ alive() { [ -s "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null && echo alive || echo
 evsetup2; touch "$SIM/hang-exec"; s0=$SECONDS; r=$(D2_TMO_TEST_S=2 runstep t8); chk "t8 with a hung mediated exec: STOP (fail closed)" 3 "$r"; [ $((SECONDS - s0)) -lt 60 ] && ok "  ...within the bound (no 300 s hang)" || bad "  took $((SECONDS - s0)) s"
 has "  ...reason: the client timeout" "openshell sandbox exec -> fail:cli-timeout" "$(cat "$Ee/obs/t8-v-failed")"; [ -s "$Ee/obs/cli-timeouts.txt" ] && ok "  ...recorded in cli-timeouts.txt" || bad "  no cli-timeouts.txt"
 chk "  ...the child the hung CLI left behind was killed (process group)" dead "$(alive "$SIM/child-pid-exec")"
+evsetup2; touch "$SIM/hang-term-exec"; s0=$SECONDS; r=$(D2_TMO_TEST_S=2 runstep t8); chk "t8 with a mediated exec whose child ignores SIGTERM: STOP" 3 "$r"; chk "  ...the TERM-ignoring child was still killed (--kill-after)" dead "$(alive "$SIM/child-pid-exec")"
+newsim; o=$(L2 stub-exec 'D1_MODE=live; D1_SCOPE=net; _exec O o sandbox list; echo RC=$?; wc -l <"$E/refused.log"' 2>&1); has "D2 _exec refuses an O call under the network-preflight-only scope (D1 parity)" "RC=97" "$o"; has "  ...and logs the refusal" "only the KW forms of this scope" "$(cat "$Ee/refused.log" 2>/dev/null)"
+evsetup2; t=$(( $(date +%s) - 10 )); printf '[%s.001] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> example.com:443 [reason:transparent_tcp_policy_denied]\n[%s.002] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> api.anthropic.com:443 [reason:transparent_tcp_policy_denied]\n' "$t" "$t" >"$SIM/logs"; r=$(runstep t8); chk "t8: stale decision records from before the probe (a rerun) STOP as out-of-window" 3 "$r"; has "  ...reason" "fail:policy-denial-record-example.com-out-of-window" "$(cat "$Ee/obs/t8-v-failed")"
 evsetup2; touch "$SIM/hang-logs"; r=$(D2_TMO_TEST_S=2 runstep t8); chk "t8 with a hung supervisor-log read: STOP" 3 "$r"; has "  ...reason" "fail:policy-denial-logs-timeout" "$(cat "$Ee/obs/t8-v-failed")"; chk "  ...no orphaned child" dead "$(alive "$SIM/child-pid-logs")"
 evsetup2; touch "$SIM/hang-agentkey"; r=$(D2_TMO_TEST_S=2 runstep t8); chk "t8 with a hung kubectl exec (agent key): STOP" 3 "$r"; has "  ...reason" "fail:cli-timeout" "$(cat "$Ee/obs/t8-agentkey-failed")"; chk "  ...no orphaned child" dead "$(alive "$SIM/child-pid-agentkey")"
 newsim; o=$(L2 dry-run 'mkdir -p "$E/obs"; echo "2026-01-01T00:00:00.000Z O sandbox get rc=124 client-timeout=60s" >"$E/obs/cli-timeouts.txt"; d2_spend_check() { :; }; stop_rules; echo CONTINUES' 2>&1); has "stop_rules: any recorded client timeout STOPs the run" "operator CLI call timed out (client timeout, fail closed)" "$o"; hasnt "  ...and never continues" CONTINUES "$o"

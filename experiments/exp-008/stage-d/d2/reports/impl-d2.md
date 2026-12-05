@@ -133,7 +133,7 @@ gateway, credential, provider or model. The proposal annotation is **A4-1** in `
 
 | Item | Change | Status |
 |---|---|---|
-| Mediated path attribution | `d2_x5_verdict` (sandbox path) accepts only `blocked:PermissionError:13` for both destinations. `gaierror`, timeouts, refused/reset connections and any other class fail as `fail:<dest>-blocked-unattributed`. `d2_policy_verdict` additionally needs, per destination, exactly one python3 `DENIED ... transparent_tcp_policy_denied` supervisor record inside the probe window | Implemented offline. The log source is **unverified live** (6.2) |
+| Mediated path attribution | `d2_x5_verdict` (sandbox path) accepts only `blocked:PermissionError:13` for both destinations. `gaierror`, timeouts, refused/reset connections and any other class fail as `fail:<dest>-blocked-unattributed`. `d2_policy_verdict` additionally needs, per destination, exactly one python3 `DENIED ... transparent_tcp_policy_denied` supervisor record inside the probe's node-clock bracket | Implemented offline. The log source is **unverified live** (6.2) |
 | Live agent key form | `WXS[agentkey]` and `d2_agentkey_verdict`: the key form of the identified agent process, bound to the baseline `pid` and `procstart`, enumerated output only | Implemented offline. **New workload script: needs owner approval** |
 | Logs read | `_d2_O_logs`: one fixed read-only `openshell logs` form | Implemented offline. **New allowlist entry C-04b: needs owner approval** |
 | Client timeouts | `d2_tmo`, `_kargv`, `_exec` override: `timeout --kill-after=5` around every non-stream kubectl and every openshell call | Implemented offline |
@@ -146,10 +146,15 @@ gateway, credential, provider or model. The proposal annotation is **A4-1** in `
   Only the supervisor decision record (`crates/openshell-supervisor-network/src/proxy.rs`, reason `transparent_tcp_policy_denied`) does.
 - **O (Stage C 1125-2153, 1126-1017).** The client errno and the two policy-denial records were both seen for the probe, once the records
   were extracted by hand from the supervisor log.
-- **Not established.** That `openshell logs` carries those records live. Until that is observed, the mediated check returns **unverified
-  (STOP)** when the records are absent. Minimal additional evidence: one owner-approved observation (counts and the two decision lines only)
-  of the fixed probe followed by the fixed `openshell logs` form in a throwaway sandbox; if the records are not in that stream, the
-  alternative is the supervisor container log through the existing read-only `kubectl logs` verb, which needs its own fixed form.
+- **S (v0.1.9, verified).** `log_push.rs` pushes OCSF events to the gateway (source `sandbox`, level `OCSF`, shorthand message), `validation.rs:1163`
+  keeps `OCSF` at INFO rank, and `openshell logs` prints them. So the records are expected in the fixed `logs` form.
+- **Not established live.** The push is best-effort (`try_send`; lines dropped when the channel is full) and the read is a `-n 1000` tail, so the probe's own
+  record may be missing, which STOPs (fail closed). Minimal live observation, owner-approved and read-only: one fixed probe plus one fixed `logs`
+  read in a throwaway sandbox, recording whether both records appear and in which node-clock bracket.
+- **Residual false-pass direction.** The shorthand pid is always `(0)`; attribution to this probe rests on binary, host, port, reason and the node-clock
+  bracket (`WXS[clock]` before and after the exec, +/-2 s tolerance for second truncation, ms timestamps and exec latency). A foreign python3 connect to the
+  same host:port in those seconds plus a dropped probe record would pass. A per-probe discriminator (unique port or marker host) would close it but
+  changes the approved probe, so it is a proposal for owner review only.
 - The check can therefore **only pass live if the log source works**. That is deliberate: no retroactive PASS and no weaker fallback.
 
 ### 6.3 STOP reasons added or sharpened (each asserted by a test)
@@ -157,7 +162,7 @@ gateway, credential, provider or model. The proposal annotation is **A4-1** in `
 `fail:<dest>-blocked-unattributed`, `fail:cli-timeout`, `fail:policy-denial-record-missing`, `fail:policy-denial-record-<host>-count-<n>`,
 `fail:policy-denial-record-<host>-conflicting`, `fail:policy-denial-record-<host>-out-of-window`, `fail:policy-denial-logs-rc-<n>`,
 `fail:policy-denial-logs-timeout`, `fail:policy-denial-window-unknown`; for the agent key form: `fail:agent-key-form-<form>-expected-<form>`,
-`fail:agent-key-form-malformed`, `fail:key-count-form-mismatch`, `fail:agent-environ-unreadable`, `fail:agent-environ-empty`,
+`fail:agent-key-form-malformed`, `fail:key-count-form-mismatch`, `fail:agent-environ-unreadable`, `fail:agent-environ-empty`, `fail:agent-real-shape-count-malformed`,
 `fail:agent-exe-<other|unreadable>`, `fail:agent-identity-changed`, `fail:agent-raced`, `fail:agent-identity-unreadable`, `fail:no-agent-pid`,
 `fail:baseline-identity-unreadable`, `fail:unexpected-line`, `fail:<key>-count-<n>`, `fail:no-output`, `fail:exec-rc-<n>`. A raw key or JWT shape
 anywhere in a probe or agent-key output is `secret` (a secret hit). The new STOP lines are `t8 (ii-b): ...` and `operator CLI call timed out ...`.
@@ -169,16 +174,17 @@ anywhere in a probe or agent-key output is `secret` (a secret hit). The new STOP
   alternative for the agent's nonce). The new check treats that as a STOP, so a live run may STOP here. If it does, the evidence needed is
   which uid owns the agent process and whether the exec user can read its environ; reading it through the OpenShell-mediated exec path is
   a separate allowlist proposal.
-- The window check assumes operator and node clocks agree within 60 s. The decision records carry no harness nonce, so attribution to *this*
-  probe rests on exactly-one-record plus the window.
+- The window uses the node clock (`WXS[clock]`), so operator/node skew does not matter; `--since 15m` is operator-clock computed and its margin is large.
+  The records carry no harness nonce (see the residual false-pass direction above).
+- A `t8` rerun is a conservative STOP: `obs/cli-timeouts.txt` is sticky, and stale records from an earlier probe fall outside the bracket (out-of-window).
+- `--timeout=` is parsed as `Ns`, `Nm` or `Nh`; any other form gets the 60 s default.
+- `timeout --kill-after` kills the whole group while the monitored CLI is alive. A TERM-ignoring *grandchild* that outlives an already-exited CLI is not killed (not a known behaviour of kubectl or openshell); the test covers a CLI and child that ignore TERM.
 - A remote command that itself exits 124 or 137 is indistinguishable from a client timeout and would STOP (fail closed).
 - `d2/lib-d2.sh` duplicates the `o` branch of the D1 `_exec` so that openshell runs under a timeout without editing `d1/`. A test pins the
   sha256 of the D1 `_exec`, so a D1 change forces a review of the D2 copy.
 - The raw supervisor log is kept in the local raw directory only; the evidence tree holds just the two decision lines.
 
-- Review (Sonnet) findings not fixed, for owner review: the shorthand pid is always `(0)` and carries no command line, so the record is bound to
-  the probe only by binary, host, reason and window (a delayed or dropped probe record could be replaced by another python3 record in the window);
-  `openshell logs` may drop lines or lag the probe (a false record-missing STOP is possible, no retry); the agent exe check needs the resolved
+- Review (Sonnet) findings not fixed, for owner review:   `openshell logs` may drop lines or lag the probe (a false record-missing STOP is possible, no retry); the agent exe check needs the resolved
   path `/usr/local/bin/claude` (a symlinked or node-wrapped install STOPs); only `ANTHROPIC_API_KEY` is classified and `sk-ant-` counted (no
   OAuth/JWT variable counts); a local timeout does not stop the remote `sh -c` in the pod; raw logs rely on `d2_evidence_scan` over the raw directory.
   Fixed: record anchored to `[sandbox] [OCSF ] [ocsf]`, last-line-without-newline, octal `--timeout=` parse, an invented fixture reason.

@@ -19,7 +19,7 @@ The only owner-reported facts are provider and profile deletion (report §5.2) a
 
 ## What this checklist does not cover
 
-- **Offline remediation of the D-T8 (v) harness defect** is #68 (Amendment 4) with further R1 hardening in #76 (in progress). It is
+- **Offline remediation of the D-T8 (v) harness defect** is #68 (Amendment 4) with further R1 hardening in #76 (implemented offline in #68, fa5a90e and later; independently reviewed; not live-verified). It is
   offline only.
 - **Later live verification** of R1 and M6 is #70 (option (c)). It is not authorized and is not part of this checklist. There is no
   D2 rerun and no standalone mode.

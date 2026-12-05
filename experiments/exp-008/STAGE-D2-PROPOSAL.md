@@ -237,17 +237,24 @@ Nothing here was run live, and none of it changes the text of Amendment 4. Each 
 - *Rule implemented.* `d2_x5_verdict` on the sandbox path accepts only the exact client signature `blocked:PermissionError:13` for both
   destinations (so DNS-only blockage, as in RUN `1204-0645`, a timeout or any other class is never evidence). The errno is necessary, not
   sufficient: `d2_policy_verdict` additionally requires, for each destination, exactly one python3 `DENIED ... transparent_tcp_policy_denied`
-  record inside this probe's window (-60 s .. +60 s for unsynchronised clocks), and treats any other python3 record for those destinations
+  record inside the probe's node-clock bracket (+/-2 s), and treats any other python3 record for those destinations
   (another reason, ALLOWED, a duplicate, another port) as contradictory. A missing record, a failed or timed-out `logs` call, or an
   unparseable stream is **unverified and STOPs**.
-- *Gap (not established).* No recorded evidence shows that `openshell logs` (the gateway's log stream) carries the supervisor's OCSF `NET:OPEN`
-  records for a sandbox. The recorded rows were taken from "the supervisor log" and the harness never collected them. If the stream does not
-  carry them, the mediated check can only report **unverified** and the RUN STOPs, which is the intended fail-closed outcome.
-  **Minimal additional evidence (needs an owner-approved, read-only live observation; not done here):** in a throwaway sandbox that has a
-  provider attached and the Stage C network policy, run the fixed X5 probe once through `openshell sandbox exec`, then run the fixed
-  `openshell logs` form, and keep (counts and the two decision lines only) whether the two `transparent_tcp_policy_denied` records appear
-  with a `[epoch.ms]` prefix. If they do not appear, the alternative source is the supervisor container log read with `kubectl logs`
-  (already an allowlisted read-only verb), which needs its own fixed form. Either way the verdict function is unchanged.
+- *S (verified against the pinned source).* The supervisor pushes its OCSF events to the gateway: `crates/openshell-supervisor-process/src/log_push.rs`
+  (about lines 112-150: the shorthand becomes the message, source `sandbox`, level `OCSF`, event time `now_ms()` at emission), the server keeps level
+  `OCSF` at INFO rank (`crates/openshell-server/src/grpc/validation.rs:1163`), they are served by `GetSandboxLogs`, and `openshell logs` prints them
+  (`run.rs`, `format_log_line`). So the decision records are expected in the fixed `logs` form.
+- *Remaining live uncertainties (not established; O needed).* The push channel is best-effort (`try_send`, lines are dropped when it is full), so the
+  probe's own record can be missing (a fail-closed STOP); `-n 1000` is a tail over gateway and sandbox sources; `--since 15m` is computed on the
+  operator clock (`run.rs` `sandbox_logs`), a margin that is large against any realistic skew. **Minimal live observation (owner-approved, read-only,
+  not done here):** in a throwaway sandbox with a provider attached, run the fixed X5 probe once and then the fixed `logs` form, and record only
+  whether both `transparent_tcp_policy_denied` records appear with their `[epoch.ms]` prefixes and the node-clock bracket they fall in.
+- *Residual false-pass direction (documented, not closed).* The shorthand pid is always `(0)` and carries no command line. A record is bound to the probe only
+  by binary, host, port, reason and a narrow window. The window is now the **node-clock bracket** around the mediated exec (`WXS[clock]` read
+  immediately before and after, tolerance 2 s for the 1 s counter truncation, the ms record timestamp and exec latency), not an operator-clock
+  +/-60 s. A foreign python3 connect to the same host:port inside those few seconds, together with a dropped probe record, would still pass.
+  **Proposal for owner review, not implemented (it would change the approved probe):** a per-probe discriminator such as a unique destination port or
+  marker host, so the record can be matched to this probe exactly.
 
 **2. Live agent-process key form (C-06a).** `WXS[agentkey]` is a new fixed read-only workload script, run through the existing `KXW` guard
 (`wpod_ok` label and UID). It reads the launcher's recorded pid, checks that `/proc/<pid>/exe` is the agent binary, reads that one process's

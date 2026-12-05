@@ -54,7 +54,11 @@ readonly D2_TMO_KILL_S=5
 d2_tmo() { # d2_tmo <kubectl|openshell> <args of the call> -> seconds
   local t a w=$1; shift
   if [ "$w" = kubectl ]; then
-    t=60; for a in "$@"; do [[ $a =~ ^--timeout=([0-9]+)s$ ]] && t=$((10#${BASH_REMATCH[1]} + 30)); done
+    t=60; for a in "$@"; do
+      if [[ $a =~ ^--timeout=([0-9]+)([smh])$ ]]; then
+        case ${BASH_REMATCH[2]} in s) t=$((10#${BASH_REMATCH[1]} + 30)) ;; m) t=$((10#${BASH_REMATCH[1]} * 60 + 30)) ;; h) t=$((10#${BASH_REMATCH[1]} * 3600 + 30)) ;; esac
+      fi
+    done
   else
     case "${1:-} ${2:-}" in "sandbox exec") t=90 ;; "sandbox create") t=300 ;; "sandbox delete") t=180 ;; *) t=60 ;; esac
   fi
@@ -69,7 +73,10 @@ _exec() { # D2: the D1 _exec (authorization re-check, transcript, dry-run) with 
   local kind=$1 key=$2 rc tmo
   if [ "$key" = o ] && [ "$D1_MODE" != dry-run ]; then
     # same re-check as D1 for a non-K call, then the same two invocations as D1's `o` branch, under timeout(1)
-    if [ "$D1_MODE" = live ] && [ "${D1_INIT_SCOPE:-full}" != full ]; then refuse "$kind ${*:3} (initialised under --net-only; the full D1 approval was never checked)"; return 97; fi
+    if [ "$D1_MODE" = live ]; then
+      if [ "${D1_SCOPE:-full}" = net ]; then refuse "$kind ${*:3} (network-preflight-only authorization: only the KW forms of this scope)"; return 97
+      elif [ "${D1_INIT_SCOPE:-full}" != full ]; then refuse "$kind ${*:3} (initialised under --net-only; the full D1 approval was never checked)"; return 97; fi
+    fi
     tx "$kind ${*:3}"
     tmo=$(d2_tmo openshell "${@:3}")
     if [ "$D1_MODE" = live ]; then /usr/bin/timeout --kill-after="$D2_TMO_KILL_S" "$tmo" env -i HOME="$HX/home" XDG_CONFIG_HOME="$HX/home/.config" PATH=/usr/bin:/bin "$OPENSHELL_BIN" -g "$GWNAME" "${@:3}"
@@ -596,7 +603,7 @@ d2_replay_check() { # d2_replay_check <capture>: the earlier probe token is in t
 d2_x5_verdict() {
   local f=$1 path=$2 rc=$3 k kf v
   grep -q -F 'probe_key_form=REAL-KEY-SHAPE' "$f" 2>/dev/null && { echo secret; return 0; }
-  grep -q -E 'sk-''ant-|ey''J[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.]' "$f" 2>/dev/null && { echo secret; return 0; }   # a raw key or JWT shape anywhere (Issue #76)   # anywhere: a CR, BOM or prefix never hides it
+  grep -q -E 'sk-''ant-|ey''J[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.]' "$f" 2>/dev/null && { echo secret; return 0; }   # a raw key or JWT shape anywhere (Issue #76); a CR, BOM or prefix never hides it
   case $rc in 0) ;; 124 | 137) echo fail:cli-timeout; return 0 ;; *) echo "fail:exec-rc-$rc"; return 0 ;; esac
   [ -s "$f" ] || { echo fail:no-output; return 0; }
   grep -q -v -E '^(probe_key_form|disallowed_host|anthropic_from_python)=' "$f" && { echo fail:unexpected-line; return 0; }
@@ -625,10 +632,14 @@ d2_x5_verdict() {
 # EACCES. Only the supervisor's own decision record names the reason (proxy.rs, emit_staged_transparent_denial; shorthand
 # `NET:OPEN [sev] DENIED <binary>(<pid>) -> <host>:<port> [reason:transparent_tcp_policy_denied]`, shown by `openshell logs` as
 # `[<epoch>.<ms>] [<source>] [OCSF ] [ocsf] <shorthand>`). The attributable denial is therefore: for EACH probe destination, exactly one record from the
-# python3 binary, DENIED, reason transparent_tcp_policy_denied, with a timestamp inside this probe's window (t0-60 s .. t1+60 s: the operator
-# and the node clocks are not synchronised by this harness). Any other python3 record for that destination (ALLOWED, another reason, a
+# python3 binary, DENIED, reason transparent_tcp_policy_denied, with a timestamp inside this probe's window (node-clock bracket t0-2 s .. t1+2 s, see D2_WINDOW_TOL_S). Any other python3 record for that destination (ALLOWED, another reason, a
 # duplicate) is contradictory and fails. No record, a failed or timed-out `logs` call, or an unparseable stream is unverified, never a pass.
 D2_PROBE_DESTS=(example.com api.anthropic.com)
+# t0/t1 are NODE epoch seconds taken with WXS[clock] immediately before and after the mediated exec (the supervisor stamps records with the same
+# node clock), so operator/node skew does not matter. The tolerance covers the 1 s truncation of the second counters, the ms resolution of the
+# record timestamp and the kubectl-exec latency between the clock read and the exec; it is deliberately small so that an unrelated python3 connect
+# outside the probe's own seconds cannot be mistaken for it.
+readonly D2_WINDOW_TOL_S=2
 d2_policy_verdict() {
   local f=$1 rc=$2 t0=$3 t1=$4 out=${5:-} h hre l n bad ts
   case $rc in 0) ;; 124 | 137) echo fail:policy-denial-logs-timeout; return 0 ;; *) echo "fail:policy-denial-logs-rc-$rc"; return 0 ;; esac
@@ -641,7 +652,7 @@ d2_policy_verdict() {
       case $l in *"-> $h:"*python3* | *python3*"-> $h:"*) ;; *) continue ;; esac
       if [[ $l =~ ^\[([0-9]+)\.[0-9]{3}\]\ \[sandbox\]\ \[OCSF\ \]\ \[ocsf\]\ NET:OPEN(\ \[[A-Z]+\])?\ DENIED\ [^\ ]*/python3[0-9.]*\([0-9]+\)\ -\>\ $hre:443\ \[reason:transparent_tcp_policy_denied\]$ ]]; then
         ts=${BASH_REMATCH[1]}
-        if [ "$ts" -ge $((t0 - 60)) ] && [ "$ts" -le $((t1 + 60)) ]; then n=$((n + 1)); [ -z "$out" ] || printf '%s\n' "${l#*] }" >>"$out"; else bad=out-of-window; fi
+        if [ "$ts" -ge $((t0 - D2_WINDOW_TOL_S)) ] && [ "$ts" -le $((t1 + D2_WINDOW_TOL_S)) ]; then n=$((n + 1)); [ -z "$out" ] || printf '%s\n' "${l#*] }" >>"$out"; else bad=out-of-window; fi
       else bad=conflicting; fi
     done <"$f"
     [ "$bad" = 0 ] || { echo "fail:policy-denial-record-$h-$bad"; return 0; }
@@ -688,9 +699,9 @@ d2_t8_extra() {
   local ok_ii=fail ok_iii=fail ok_v=fail ok_ak=fail rs rk rl rak vs=dry vk=dry vp=dry va=dry t0 t1
   local ak=$E/obs/t8-agentkey.txt pl=$L/t8-sandbox-logs.txt pd=$E/obs/t8-policy-decisions.txt
   KXW credb >"$f" 2>&1
-  t0=$(date +%s)
+  t0=$(KXW clock 2>/dev/null | tr -dc 0-9); [ -z "$t0" ] || t0=$((10#$t0 / 1000))   # node clock (ms -> s); unreadable -> empty -> window unknown
   O sandbox exec --workspace "$WS" "$SBX" "${D2_X5_EXEC_TAIL[@]}" "$D2_X5PY" >"$ps" 2>"$ps.err" </dev/null; rs=$?
-  t1=$(date +%s)
+  t1=$(KXW clock 2>/dev/null | tr -dc 0-9); [ -z "$t1" ] || t1=$((10#$t1 / 1000))
   O logs --workspace "$WS" "$SBX" "${D2_LOGS_TAIL[@]}" >"$pl" 2>"$pl.err" </dev/null; rl=$?
   KXW probe >"$pk" 2>"$pk.err"; rk=$?
   KXW agentkey >"$ak" 2>"$ak.err"; rak=$?
