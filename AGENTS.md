@@ -1,31 +1,31 @@
 # Agent instructions
 
-This repository records **evidence-driven architecture discovery** for a Kubernetes-hosted Herdr environment. It is not a mandate to build an entire platform now.
+This repository records evidence-driven architecture discovery toward a Kubernetes-hosted Herdr MVP. An assigned issue defines the scope of work, not authority to build or deploy the entire platform.
 
-## Read before starting work
+## Start here
 
-1. [Project overview](README.md)
-2. [Requirements](docs/requirements.md)
-3. [Provisional architecture](docs/architecture.md)
-4. Accepted [architecture decisions](docs/decisions/)
-5. Your assigned GitHub issue and corresponding [experiment](docs/experiments/)
+1. Read [README](README.md), [requirements](docs/requirements.md), [architecture](docs/architecture.md), and relevant accepted [ADRs](docs/decisions/).
+2. Read your assigned GitHub issue, its dependencies, current PRs and relevant [experiment](docs/experiments/). Check current Git/issue state; do not rely on stale handoffs.
+3. Load only the relevant repository skills below. An issue carries task-specific facts, acceptance criteria and authorized scope; existing reports are the evidence. Do not reload every experiment or skill.
 
-## Current focus
+## Repository skills
 
-Replicate the unified Herdr terminal experience with **one trusted Herdr instance**, immutable pinned images, a persistent home/state volume, and **one shared workspace PVC**. The MVP may interrupt agents on Herdr upgrades; native restore behavior must be measured, not assumed.
+| Skill | Load for |
+| --- | --- |
+| [.claude/skills/issue-orchestration/SKILL.md](.claude/skills/issue-orchestration/SKILL.md) | Multi-issue coordination, delegation, dependencies, autonomous execution |
+| [.claude/skills/experiment-engineering/SKILL.md](.claude/skills/experiment-engineering/SKILL.md) | Harness design, implementation, regression tests, security assertions |
+| [.claude/skills/architecture-research/SKILL.md](.claude/skills/architecture-research/SKILL.md) | Pinned-source research, alternatives, requirements and proposed ADRs |
+| [.claude/skills/evidence-closeout/SKILL.md](.claude/skills/evidence-closeout/SKILL.md) | Findings, independent final review, sanitized publication and handoff |
 
-Future work includes surviving Herdr updates without stopping agent processes, dynamic per-repository PVCs, OpenShell/Kata isolation, and cluster hibernation. Optional services have independent pod lifecycles; whether to use one namespace or multiple is not yet decided.
+## Core rules
 
-## Rules for agents
-
-- Distinguish **accepted decisions**, **requirements**, **hypotheses**, **observed evidence**, and **proposals**.
-- Do not quietly change an accepted ADR or mark a proposal accepted. Propose changes for human review.
-- Record **exact image digests, Herdr/agent versions, environment, commands, test inputs, and observed behavior**.
-- Test clean restart, forced restart, image upgrades and rollback separately. Kubernetes readiness does not demonstrate that sessions recovered.
-- Link important findings to `REQ-###`, `EXP-###`, `FIND-###`, and `ADR-####` identifiers.
-- Never commit tokens, secrets, private keys, internal hostnames, or sensitive log contents to this **public** repository.
-- A failed hypothesis is a valid experimental result.
-- Avoid importing `agent-runner`, OpenShell, Kata, or dynamic per-repo PVC complexity into initial experiments without an approved decision.
+- Accepted ADRs and requirements govern the current architecture; new designs remain proposals until owner approval. ADR-0001's trusted MVP is not silently superseded by later experiments.
+- Distinguish accepted decisions, requirements, hypotheses, observed evidence and proposals. Link findings to REQ/EXP/FIND/ADR identifiers. A failed hypothesis is a valid result.
+- Record exact versions/digests, scope, commands, inputs and observations, with sensitive details sanitized. Readiness alone is not session recovery; distinguish restart, forced restart, upgrade and rollback.
+- Offline work is the default. Live experiments, credential/provider operations, cluster/gateway/security policy/GitOps mutations require explicit owner authorization for the specific scope and run. Do not assume an issue, proposal or merged PR grants live permission.
+- No artificial agent or experiment deadlines. Preserve approved STOP rules, spending caps, operational timeouts and retries; do not silently weaken safety controls.
+- Continue authorized work through test, review and remediation; report genuine blockers and keep unrelated work moving. Never fabricate a PASS or revise historical evidence to fit a result.
+- This is a public repository. Never commit tokens, keys, raw sensitive logs, internal hostnames or private infrastructure identifiers. Scan publication candidates; keep private evidence outside commits and PRs.
 
 ## Agent Git policy
 
@@ -35,9 +35,11 @@ Owner decision, 2026-11-23. Follow-up to [#29](https://github.com/jlaska/herdrne
 - **Unsigned commits.** Agent commits are unsigned. Disable signing explicitly on every agent Git command (`-c commit.gpgsign=false`), without changing global Git configuration.
 - **Identity.** Author agent commits with the GitHub noreply address, never a private address. Never forge the owner's authorship or signature. Agent commits currently use the owner's noreply identity. This is a temporary consequence of the shared-account workflow and does not imply human authorship or approval. Agent-created PRs must identify themselves clearly as agent-generated. A dedicated agent identity is planned.
 - **Credentials.** Push over the existing permitted HTTPS workflow with `SSH_AUTH_SOCK` unset. Never use the owner's GPG agent, SSH agent, hardware keys or YubiKeys, and never ask the owner to unlock one for an agent. If a signed commit is needed, the owner makes it in their own terminal. Disabling commit signing and unsetting `SSH_AUTH_SOCK` prevent incidental signing. They do **not** isolate agents from the owner's GPG agent or other credentials while agent processes share the owner's UID.
+- **Mechanical check.** Run `scripts/agent-git.sh --self-test` at the start of every agent session and run every agent Git command through `scripts/agent-git.sh`. The wrapper unsets `SSH_AUTH_SOCK`, disables the SSH transport, disables signing and sets the noreply identity on each command. It refuses `fetch`, `pull`, `push`, `ls-remote` and `clone` unless the target is an explicit `https://github.com/` URL; named remotes such as `origin` are refused because they may be SSH. A failed self-test blocks Git work until it is resolved. Never run a bare `git fetch origin`.
 - **Integration.** Agent changes reach `main` only through pull requests, and **squash merge** is the only approved method. Merge commits and rebase merges are not approved. The owner reviews and merges; agents do not merge their own PRs and do not bypass repository protections. A GitHub Verified signature on the squash commit is not a substitute for owner review.
 - **Future.** Scoped, short-lived agent credentials (see [EXP-004](docs/experiments/04-git-identity.md)) are planned. They will replace the shared HTTPS credential. They are not implemented yet.
 
-## Experiment completion
 
-An experiment can close after a reproducible result is committed, evidence is linked in its issue, architecture and requirements implications are reviewed, and follow-up work is recorded. It does **not** need to produce deployable code.
+## Completion
+
+An issue is ready when its acceptance criteria are verified, material review findings addressed or explicitly dispositioned, artifacts and evidence linked, and follow-ups recorded. Do not close a parent experiment that still requires live validation. Preparation-ready is not execution approval. The owner reviews and squash-merges; agents report remaining owner decisions only.
