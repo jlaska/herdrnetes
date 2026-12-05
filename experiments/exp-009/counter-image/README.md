@@ -141,20 +141,24 @@ A local podman build and the CI docker build produce **different digests**. Only
 
 ## Results
 
-**Pending local validation.** Fill in from the commands above; do not copy expected values.
+Local validation by the orchestrating agent on 2026-12-05 (UTC), on a Fedora 44 workstation running podman 5.8.9. The build pulled the
+base anonymously by digest. Every `validate.sh` container ran with `--network=none --pull=never`. A local build id is **not** a
+publication digest: only the digest that the owner-dispatched workflow pushes may be pinned.
 
 | Item | Value |
 |---|---|
-| Date, host, podman version | pending local validation |
-| Base image id (local) | pending local validation |
-| Local image id | pending local validation |
-| Manifest (`/usr/share/exp009-counter-manifest.txt`) | pending local validation |
-| Base layers / image layers | pending local validation |
-| Size delta | pending local validation |
-| Negative control (base): PASS / FAIL / SKIP, failing ids | pending local validation |
-| Variant: PASS / FAIL / SKIP | pending local validation |
-| T4 interval min / median / max (s) | pending local validation |
-| P3 X5 output (workload form) | pending local validation |
+| Date, host, podman version | 2026-12-05T17:33Z, Fedora 44 workstation, podman 5.8.9 |
+| Base image id (local) | `c295a1ecad26` (pulled by digest `sha256:9c8fc9d0…1a16`) |
+| Local image id | `fd826a7334c8` (local build only; not a pin) |
+| Manifest (`/usr/share/exp009-counter-manifest.txt`) | `libexpat1=2.9.0-1~deb13u1` (pulled dependency, unpinned), `libpython3.13-minimal=3.13.5-2+deb13u5`, `python3-minimal=3.13.5-1`, `python3.13-minimal=3.13.5-2+deb13u5` |
+| Base layers / image layers | 6 / 7 (+1); every base layer is preserved as a prefix |
+| Size delta | +19,183,335 B (18.3 MiB; podman local sizes) |
+| Negative control (base): PASS / FAIL / SKIP, failing ids | 14 / 7 / 4, exit 1. Failing: E5 (no python3-minimal), P1, P2 (twice), P3, P4 (rc 127), P5 (`python3=absent`). E, T1–T5 PASS. |
+| Variant: PASS / FAIL / SKIP | 28 / 0 / 0, exit 0 |
+| T4 interval min / median / max (s) | 1.0004 / 1.0010 / 1.0015 over 16 intervals (base: 1.0004 / 1.0010 / 1.0016) |
+| T2 executable identity | `exe=/usr/bin/bash`, `argv1=/usr/local/bin/counter.sh`, uid 1000; counter.sh and entrypoint sha256 equal the EXP-006 repo copies and the base |
+| P2 python3 | `/usr/bin/python3` resolves to `/usr/bin/python3.13` (realpath equals `/proc/self/exe`); Python 3.13.5; synthetic OCSF records with this path pass `d2_policy_verdict` |
+| P3 X5 output (workload form) | `probe_key_form=absent disallowed_host=blocked:gaierror:-3 anthropic_from_python=blocked:gaierror:-3`. `d2_x5_verdict` passes on the kubectl boundary. On the mediated boundary it gives `fail:disallowed_host-blocked-unattributed`, as expected without an OpenShell broker. The mediated `blocked:PermissionError:13` result and its OCSF record can only be shown live. |
 | Published digest (after the workflow) | pending publication |
 | validate.sh against the published digest | pending publication |
 
@@ -163,7 +167,7 @@ Offline lint on this commit (`tests/run.sh`, Fedora 44, shellcheck 0.11.0, pyyam
 PR #68; the comparison against git object `c45def3` passed. `yamllint -d relaxed` on the workflow reports only line-length
 warnings, as for the EXP-006 workflows. Six deliberate mutations, each caught by the lint, were run on scratch copies and are
 not committed: base by tag, a wildcard python3 pin, an added `push` trigger, login before validation, a disabled SOURCE_SHA
-check, and an added ENTRYPOINT. `validate.sh` itself has **not** been run against any real image.
+check, and an added ENTRYPOINT. `validate.sh` was then run against the base and the local build (results above).
 
 ## Publication (owner-operated)
 
