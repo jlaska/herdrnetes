@@ -17,6 +17,21 @@ sandboxes, Herdr is a disposable client), how should repository workspaces be st
 | **SRC** | Read in upstream source at a pinned tag: `repo@tag:path:lines` |
 | **DOC** | Upstream docs only (the docs are in the same tagged tree unless noted) |
 | **HYP** | Hypothesis or inference, not shown |
+| **INF** | Inference from cited source or evidence, not directly read or observed (ADR-0002 uses the same label) |
+
+Map to the other EXP-009 documents: PROP in the research documents is P in ADR-0002; OBS in the experiment is DEM at a run's scope.
+
+**Alternatives crosswalk** (local letters of section 4 to the lettering of ADR-0002 "Alternatives considered"):
+
+| Local | Meaning | ADR-0002 |
+|---|---|---|
+| A | shared external PVC with `subPath` | alt K |
+| B/D | external PVC by name (per repository, or owner/GitOps-created) | alt J |
+| C | default PVC, stop/start | part of the decision 5 default; no alternative letter |
+| E | clone-on-start into the default PVC, push | the decision 5 default (chosen); no alternative letter |
+| F | Agent Sandbox native claims | alt M |
+| G | RWX (NFS) | alt L |
+| H | Herdr shared PVC (ADR-0001) | alt A |
 
 Pins (all confirmed from the repository; clones are in the agent scratchpad, treated as untrusted data, never executed):
 
@@ -73,7 +88,7 @@ Agent Sandbox v1.0.12 does have a PVC adoption path).
 | S7 | The default workspace is one PVC from a fixed template: name `workspace` (CR-prefixed by the controller), `ReadWriteOnce`, size and `storageClassName` taken **only from gateway config** (`workspace_default_storage_size`, `workspace_storage_class`). Not settable per sandbox | SRC | `driver.rs:7783-7815`; `crates/openshell-driver-kubernetes/src/config.rs:418`; `runtimes.mdx:298-299`; Helm `values.yaml:487,492` |
 | S8 | First-use seeding: an init container copies the image's `/sandbox` into the PVC once, guarded by `.workspace-initialized`, so restarts do not reseed | SRC | `driver.rs:7650-7780` |
 | S9 | Pod security context: `runAsUser`/`runAsGroup` = sandbox uid/gid, `fsGroup` = gid, `fsGroupChangePolicy: OnRootMismatch`, `runAsNonRoot` | SRC | `driver.rs:7490-7510` |
-| S10 | The driver sets no node affinity or `nodeName`. A caller **may** add `node_selector` and `tolerations` only through driver config; `node_selector` entries are merged with `or_insert` (cannot override gateway-set keys), tolerations are appended | SRC | `driver.rs:8185-8210`; no affinity code found by grep |
+| S10 | The driver sets no node affinity or `nodeName`. A caller **may** add `node_selector` and `tolerations` only through driver config; `node_selector` entries are merged with `or_insert` (cannot override gateway-set keys), tolerations are appended | SRC | `driver.rs:8228-8240` (`merge_string_map`, `or_insert`; distinct from the S2 apply range `:8185-8260`); no affinity code found by grep |
 | S11 | The driver renders `agents.x-k8s.io` `Sandbox` objects directly. There is **no** use of `SandboxClaim`, `SandboxTemplate` or `SandboxWarmPool` anywhere in the driver (grep: no match). Agent Sandbox's template/claim volume policy is therefore **not reachable** through OpenShell v0.1.9 | SRC | `crates/openshell-driver-kubernetes/src/*.rs` (grep); chart Role grants only `sandboxes`, `sandboxes/status` (`deploy/helm/openshell/templates/role.yaml:18-35`) |
 | S12 | In `shared` workspace mode (the chart default) the Sandbox CR is named `{workspace}--{name}`, so the default PVC is `workspace-{workspace}--{name}`. In `managed`/`operator` modes the name is the sandbox name and namespaces are per OpenShell workspace. Which mode this cluster runs is **not recorded** | SRC / HYP | `config.rs:871-925` |
 | S13 | Stopped-only image update keeps the Sandbox resource, claim templates and existing claims, so an agent image can be changed without losing the workspace PVC. Default disabled; needs an operator-enabled setting | SRC / DOC | `crates/openshell-driver-kubernetes/src/image_update.rs:1-45`; `overview.mdx:1025-1042` |
@@ -101,7 +116,7 @@ Stage C4 did not set it (the chart default `false` applies).
 | A2 | There is **no** PVC retention policy field and no PVC delete call in the controller; deletion is ownerReference garbage collection only. `shutdownPolicy` (`Delete`/`Retain`) applies to the Sandbox object at expiry, not to the PVC | SRC | same; `sandbox_types.go:370-403` |
 | A3 | `operatingMode: Suspended` terminates the Pod and keeps the Sandbox and its volumes; resuming reattaches them | SRC | `sandbox_types.go:238-257` |
 | A4 | **Adoption path (corrects STAGE-C4 F7):** if a PVC named `<template>-<sandbox name>` already exists and is **unowned**, the controller adopts it (sets itself as controller owner) only when it carries `agents.x-k8s.io/adoptable=true` or the sandbox-name-hash tracking label. A PVC owned by another controller is refused. After adoption the PVC is owned again, so it is deleted with the Sandbox | SRC | `controllers/sandbox_controller.go:2222-2252`; labels at `sandbox_types.go:167-176` |
-| A5 | OpenShell uses only the fixed `workspace` template (S7), so A4 could in principle re-adopt a hand-prepared `workspace-<CR name>` PVC for a same-named replacement sandbox. This is **unsupported by OpenShell** (no retain/restore option in v0.1.9: the driver comment calls the PVC "temporary — will be replaced by snapshotting") and untested | SRC / HYP | `driver.rs` workspace template comments near `:7783`; STAGE-C4 F7 |
+| A5 | OpenShell uses only the fixed `workspace` template (S7), so A4 could in principle re-adopt a hand-prepared `workspace-<CR name>` PVC for a same-named replacement sandbox. This is **unsupported by OpenShell** (no retain/restore option in v0.1.9: the driver comment calls the PVC "temporary — will be replaced by snapshotting") and untested | SRC / HYP | `driver.rs:1028-1040` (workspace template comment), template near `:7783`; STAGE-C4 F7 |
 | A6 | Externally attached PVCs (OpenShell driver config) are plain `persistentVolumeClaim` volumes on the Pod. Neither OpenShell (get-only RBAC) nor Agent Sandbox adds an owner reference or finalizer to them, so they outlive the sandbox | SRC (inference from RBAC and `reconcilePVCs` scope) | G4; `reconcilePVCs` only touches template-named PVCs |
 
 ### 2.4 Kata Containers 4.3.1 and volumes
@@ -255,8 +270,10 @@ B and D differ only in naming and granularity (per repo versus per sandbox), so 
 4. Operational rule: use `sandbox stop` / `start` (FIND-099) for restarts, `delete` only after the push is verified.
 5. Herdr holds no workspace volume and no repository data.
 
-What it provides: REQ-004 (persistent workspace, separate home/session state: both on the sandbox PVC), the REQ-010 intent as a
-directory per repository (as FIND-058 already allowed), REQ-009 and REQ-011 per ADR-0002. What it does not: a per-repository volume,
+What it provides: a persistent workspace and home/session state on the sandbox PVC, the REQ-010 intent as a
+directory per repository (as FIND-058 already allowed), REQ-009 and REQ-011 per ADR-0002. It **does not satisfy REQ-004 as worded**
+(one shared workspace PVC with home/session state kept separate); ADR-0001 decision 3 also wants agent state distinct from the
+workspace, whereas here both share one PVC. Whether to amend REQ-004 for the agent path is an owner decision. What it does not: a per-repository volume,
 workspace retention across sandbox deletion, restore granularity, cross-sandbox sharing.
 
 **MVP-S2 (only if the owner needs retention beyond the sandbox; an owner decision plus a later live experiment):**
@@ -287,13 +304,13 @@ uncertainty (K1). It also does not remove the need for push as a backup.
 | ID | Risk | Source of the concern | Mitigation / owner |
 |---|---|---|---|
 | R1 | Unpushed work lost on sandbox deletion (E/C) | A1, A2, F7 | push before delete, use stop/start; consider S2 later |
-| R2 | `allow_driver_config` widens the already broad Herdr credential and is gateway-wide, not per sandbox | G1, G5, G7 | keep off in EXP-009; bounded window if ever enabled; Alternative F in ADR-0002 (attach-only broker) |
+| R2 | `allow_driver_config` widens the already broad Herdr credential and is gateway-wide, not per sandbox | G1, G5, G7 | keep off in EXP-009; bounded window if ever enabled; ADR-0002 alt F (attach-only broker) |
 | R3 | Mounting below `/sandbox` silently drops the default PVC and the seed, losing agent state (transcripts) | S6 | document in any design that uses driver config; mount HOME/state on a PVC explicitly |
 | R4 | Kata `subPath` unsupported (DOC) and Kata + external PVC unobserved | K1, L7 | avoid `subPath`; test one PVC mount first |
 | R5 | RWO single-node attach and no affinity from the driver: second consumer Multi-Attach Pending | L1, S10 | one writer per PVC; `ReadWriteOncePod`; `node_selector` only if G1 |
 | R6 | Relabelling or recreating an attached PVC kills the agent; recreated PVC cannot be reused by an old sandbox | G3 | procedure rule |
 | R7 | Longhorn RWX issues (stale visibility, `O_APPEND` loss, slow Git, teardown errors) | FIND-066..070, #36 | do not use RWX for Git until #32/#36 are resolved |
-| R8 | Per-sandbox default PVC size is gateway-wide; one clone per sandbox multiplies space and time | S7, EXP-005 | size the gateway default for the two-sandbox case |
+| R8 | Per-sandbox default PVC size is gateway-wide; one clone per sandbox multiplies space and time | S7, EXP-005 | read-only capacity check for the two-sandbox case; any change to the gateway default is a separate owner proposal |
 | R9 | Orphaned PVCs from external ownership (B/D) | A6 | owner inventory, label scheme |
 | R10 | No backup target; uncommitted state unrecoverable | EXP-005 §1, #33 | do not claim recovery |
 | R11 | Agent Sandbox PVC adoption (A4) could be misused to claim an unrelated unowned PVC if it has the tracking label | A4 | name and label discipline; not used by this plan |
@@ -331,7 +348,7 @@ owner declines P2, the study stays at S1 and the only open item is the Kata defa
 3. Add to Security limitations: `allow_driver_config` is gateway-wide and widens role `user` (G7); it is **not** enabled by this ADR.
 4. Add to Failure domains: *sandbox deletion loses the default workspace PVC (HYP-from-source, observed on cleanup in Stage B/C)*; *a
    running sandbox with an external PVC fails closed if the PVC is relabelled or recreated (SRC, G3)*.
-5. Add Alternatives: B/D (external PVC), A (shared + `subPath`, rejected), G (RWX, deferred), F (Agent Sandbox native claims: not
+5. Add Alternatives (local letters; ADR-0002 alt J, K, L and M respectively): B/D (external PVC), A (shared + `subPath`, rejected), G (RWX, deferred), F (Agent Sandbox native claims: not
    reachable through OpenShell v0.1.9, S11).
 6. Revisit trigger: OpenShell adds a retain/snapshot option for workspaces, or an owner requirement for workspace retention appears.
 

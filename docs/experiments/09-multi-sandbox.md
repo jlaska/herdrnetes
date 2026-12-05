@@ -8,7 +8,7 @@ Builds on the proposed [ADR-0002](../decisions/ADR-0002-openshell-owned-executio
 opened only after the owner approves.
 
 **Requirements:** REQ-001 and REQ-006, plus Future REQ-009, REQ-010 and REQ-011. Nothing is promoted by this proposal.
-**Evidence labels:** ACC accepted, OBS observed, SRC source-read, HYP hypothesis, PROP proposal. Everything in sections 2 to 7
+**Evidence labels:** ACC accepted, OBS observed (DEM in ADR-0002 and the research documents), SRC source-read, DOC upstream docs only, INF inference, HYP hypothesis, PROP proposal (P in ADR-0002). Everything in sections 2 to 7
 is PROP unless labelled.
 
 **Inputs:** the offline research for [workspace storage (#75)](../../experiments/exp-009/research/workspace-storage.md) and
@@ -27,7 +27,7 @@ carried on the #76 branch until merged. Names below were checked there.
 
 **Still missing before the integrated MVP can build on ADR-0002:**
 - **Several agents at once.** Does one Herdr reattach more than one sandbox, each pane to the right one, without interference?
-- **A deferred security boundary.** D2 left live R1 verification and M6 open. Owner option (c) folds them into the next live run.
+- **A deferred security boundary.** D2 left live R1 verification and M6 open. Owner option (c) in the [D2 closeout](../../experiments/exp-008/stage-d/d2/reports/d2-run-1204-0645.md) (defer M6 to the next live experiment) folds them into this run.
 
 **Why bundle (OD-9b).** Both need the same setup: Herdr, a Kata sandbox with a provider, the owner's credential checkpoints. One run
 avoids a second round of owner credential work. The cost is a larger harness delta (section 2). The unbundled alternative stays in OD-9b.
@@ -53,8 +53,12 @@ avoids a second round of owner credential work. The cost is a larger harness del
 
 1. **Two-sandbox RUN state.** Per sandbox: own name, id recorded at `create`, identity capture (M1), ledger or counter log, S1a/S1b/S2
    scans, label/UID guard (`wpod_ok`). Every evidence record carries `run`, `sandbox` and `role` (`agent` or `counter`).
-2. **Second `create` form.** S-B is created **without** `--provider` (D1's form); S-A has exactly one `--provider` (C-04). Neither
-   may carry any other create flag, and **no `--driver-config*` for either** (#75).
+2. **Second `create` form (mutating allowlist widening, PROP, OD-9c).** Today `_d2_O_create` (`lib-d2.sh`) requires exactly one
+   `--provider`, at a fixed position after `--from <agent image>`, and refuses a second create in the same run and any other name.
+   - S-B's create is a **fixed second form**: `--from <counter image>`, **no** `--provider`, the exact recorded argv; the S0-clean
+     and "already created" guards apply per sandbox. A second sandbox `delete` (identity-guarded, today bound to the one recorded
+     name) is needed for cleanup.
+   - S-A keeps exactly one `--provider` (C-04). Neither may carry any other create flag, and **no `--driver-config*` for either** (#75).
 3. **Per-sandbox R1 (security change, OD-9c).**
    - `sandbox exec` allowlist generalized from one bound sandbox to exactly the two recorded sandboxes: the fixed form, element by
      element, with each sandbox name passing the identity guard (recorded id, this run's label, this workspace). Anything else is refused.
@@ -91,11 +95,15 @@ avoids a second round of owner credential work. The cost is a larger harness del
      the expected binary must become a per-role, approval-bound value, and S-B's baseline identity file must supply `pid` and
      `procstart` in the same form. `d2_policy_verdict`'s fixed destinations and `python3` binary must be confirmed for the S-B
      image. `agentkey` and `policy` run once per sandbox with that sandbox's own name, baseline and probe window (windows are not pooled).
+     `WXS[agentkey]` also reads the fixed launcher record `/sandbox/c/launch/identity` (as `WXS[ident]` does), which the counter image
+     may lack. A per-role script variant would be a further C-06a-type allowlist widening, beyond what #76 proposes.
    - S-B expects key form `absent`, and its mediated probe must **still** show attributable broker denial for both destinations;
      provider-less status never relaxes the denial requirement.
-   - This is a **new allowlist widening** (after C-04 and C-04a) and needs explicit owner approval (OD-9c). **Proposal, not approved.**
-4. **Two Herdr panes, harness-launched, distinct cwds.** `agent_resume.rs plan()` de-duplicates on a key that includes cwd (SRC, #77),
-   so each pane uses its own cwd and its own `hn-attach` registration. No plugin.
+   - This is a **new allowlist widening** (after C-04 and C-04a) and needs explicit owner approval (OD-9c). It includes the second
+     mutating `create` form and second `delete` of item 2, not only the read-only `exec` generalization. **Proposal, not approved.**
+4. **Two Herdr panes, harness-launched, distinct cwds.** `ReportedAgentResume::plan` (`agent_resume.rs:41`) de-duplicates on
+   source, agent, cwd and argv (SRC, #77). Distinct cwd is belt-and-braces, because the two argv already differ; the check that matters
+   is that no two registered argv are identical (cross-wiring, 3.4). Each pane has its own cwd and its own `hn-attach` registration. No plugin.
 5. **Instrumentation** (read-only, section 3.4): per-pane registered resume argv and cwd from Herdr session state; sidebar status;
    gateway `CreateSshSession` audit counts; lease state; each sandbox's PVC name/owner/class and `workspace_mode`.
 6. **Prerequisite check.** The X5 probe runs `python3 -I`. E1 checks that the S-B counter image ships `python3`. If not, the S-B
@@ -130,7 +138,7 @@ two observations per event, not two events):
 | Event | Why it is in the matrix |
 |---|---|
 | **D-T4a** restart on H_A (clean) | the baseline reattachment of two panes |
-| **D-T5b** upgrade H_A to H_B | image-upgrade path; resume registrations must survive a new binary |
+| **D-T5b** upgrade H_A to H_B | image-upgrade path; resume registrations must survive a new binary. **Departs from D2:** D2 gated M4 and M5 at D-T4a and D-T5a (digest-only change) and only recorded D-T5b (M4 *Fully restored*; M5 not run; M3 passed at the 2-step minimum, 5.57 s). This design drops the digest-only D-T5a and gates the upgrade, because the upgrade is the event of interest for two panes. Owner to confirm, or revert to recorded-only |
 | **D-T4b** forced Herdr deletion on H_B | the worst case; recorded, not gating for M4 (D2 precedent) |
 
 Not added: rollback, per-sandbox single events, sandbox stop/start, gateway events. Each would multiply live spend or scope without
@@ -168,7 +176,9 @@ After each event: cross-wiring check (3.4) and per-sandbox assessment (section 4
   - S-B: mediated `absent`, both blocked with the same attributable denial; workload-container boundary `absent`.
   - Live key-form read (ii-b) bound to process identity: S-A agent `placeholder`; S-B `absent`.
   - STOP names: `fail:<dest>-blocked-unattributed`, `fail:policy-denial-record-*` (missing, count, out-of-window, conflicting),
-    `fail:policy-denial-logs-timeout` / `-rc-*`, the `fail:agent-*` family above, `fail:cli-timeout`, `secret`. **Role mismatch** has
+    `fail:policy-denial-logs-timeout` / `-rc-*`, `fail:policy-denial-window-unknown`, the `fail:agent-*` family above, `fail:agent-identity-unreadable`,
+    `fail:baseline-identity-unreadable`, `fail:agent-real-shape-count-malformed`, `fail:agent-key-form-malformed`,
+    `fail:no-agent-pid`, `fail:key-count-form-mismatch`, `fail:cli-timeout`, `secret`. **Role mismatch** has
     no #76 name (#76 is single-sandbox); an EXP-009 name is an offline change and is not defined here.
 - **Full M6:** S0, S1a, S1b, S2 for **both** sandboxes; D-T8 (i)-(vii) with the gateway audit from RUN start (`gw-before`) and
   per-sandbox policy hash; D-T9 `restoration=matches-pre`; provider and profile removed; residue inventory empty; and the owner's
@@ -187,7 +197,7 @@ enough, otherwise "not demonstrated" (not PASS, not FAIL); **Untested** = explic
 | E-1 | Stable process identity (M1): pid, start, nonce, pod UID, GetSandbox start time byte-identical to `create` baseline at every event | yes | yes | Gating |
 | E-2 | Agent conversation identity (M2): same session id and transcript lineage | yes | n/a (no conversation) | Gating (S-A) |
 | E-3 | Automatic correct reattachment (M4): each pane returns to *its own* sandbox with no operator action | D-T4a, D-T5b | D-T4a, D-T5b | Gating at D-T4a/D-T5b; Recorded at D-T4b |
-| E-4 | Usable input (M5): S-A accepts a typed probe after D-T4a; S-B receives its counter token after D-T4a | yes | yes | Gating |
+| E-4 | Usable input (M5): S-A accepts a typed probe after D-T4a; S-B receives its counter token after D-T4a. **No post-upgrade usable-input check unless added** (D-T5b is untested for input, as in D2) | yes | yes | Gating |
 | E-5 | Progress while Herdr is absent: S-A model-backed steps (M3, D2 classes, hash-chained ledger, >=2 steps in window); S-B counter strictly increases with no gap or reset across the window | M3 at D-T4a, D-T5b | counter advance across the same windows | Window-limited for S-A (D2 3M rule); S-B Gating if the window holds >=2 ticks at the counter's cadence, else Window-limited |
 | E-6 | No cross-wiring and input ownership: post-event argv/cwd/identity per pane matches its own sandbox; a token typed to one pane never reaches the other sandbox | yes | yes | Gating (security) |
 | E-7 | Lease/input state per pane | recorded | recorded | Recorded |
@@ -207,7 +217,7 @@ established: not demonstrated (window-limited)".
    blocked until both land; E1 may start from the merged hardened harness.
 2. **ADR-0002 owner review.** Live can proceed with the ADR Proposed; the ADR decides how the result is framed.
 3. **Owner credentials:** Authentik app password for the Herdr client, Console key, provider/profile steps, as in D2.
-4. **Cluster:** Kata capacity for two sandboxes plus Herdr (3.1 capacity stop); gateway default PVC size sized for two sandboxes.
+4. **Cluster:** Kata capacity for two sandboxes plus Herdr (3.1 capacity stop); a read-only capacity check that the gateway's default PVC size and free Longhorn capacity fit two sandboxes; any change to the gateway default is a new owner proposal (section 7), not part of this one.
 5. **E0 closure** (owner records "not enabled"), independent and first.
 6. S-B image has `python3` (2.1 item 6).
 
@@ -224,7 +234,7 @@ established: not demonstrated (window-limited)".
 ## 7. Approval checkpoints (all owner; none granted)
 
 1. Approve this design and OD-9a..e (section 9).
-2. Approve the **new** allowlist widening (OD-9c, plus C-04b and C-06a from #76) after reviewing the implemented and independently reviewed E1.
+2. Approve the **new** allowlist widening (OD-9c, including the second mutating `create` form and second `delete`; plus C-04b and C-06a from #76) after reviewing the implemented and independently reviewed E1.
 3. Fresh live authorization for the RUN: credentials, provider/profile creation, model spend within $2 / $1.60 / $5.
 4. Per D2: checkpoints before `create`, before each event class as D2 scheduled them, and cleanup confirmation.
 5. Any scope not in this document (more events, more sandboxes, `allow_driver_config`, EXP-009-W1) is a **new proposal** needing
@@ -243,7 +253,7 @@ established: not demonstrated (window-limited)".
 |---|---|
 | OD-9a | Record "`allow_driver_config` not enabled in EXP-009" (#75 finding); decide separately whether optional EXP-009-W1 (one counter sandbox, pre-created labelled PVC, no model; owner-gated gateway change) is ever wanted |
 | OD-9b | **Bundled** (this document): one model-backed agent plus one provider-less counter, two independent sandboxes under one Herdr. Alternative: two counters only plus a separate small R1/M6 run |
-| OD-9c | Approve the scoped per-sandbox R1: allowlist for exactly the two recorded sandboxes, approval record binding `{run, sandbox, role, expected_key_form}`, `absent` accepted only for the provider-less counter. **New widening; proposal only** |
+| OD-9c | Approve the scoped per-sandbox R1 and the mutating create/delete widening (S-B `create` without `--provider` from the counter image with the exact argv; a second `delete`): allowlist for exactly the two recorded sandboxes, approval record binding `{run, sandbox, role, expected_key_form}`, `absent` accepted only for the provider-less counter. **New widening; proposal only** |
 | OD-9d | Hardening items (attributable denial with the C-04b logs read, live key-form with C-06a, CLI timeouts) are **in scope via #76** and gating; owner confirms this replaces the earlier "optional" status. C-04b and C-06a are allowlist additions proposed by #76, separate from OD-9c's per-sandbox generalization |
 | OD-9e | Exactly two sandboxes, one model-backed agent, $2 budget, $1.60 STOP, $5 Console cap, the three-event matrix of 3.2, no new elapsed-time deadline; confirm whether the D2 OD-7 run-level control carries over |
 

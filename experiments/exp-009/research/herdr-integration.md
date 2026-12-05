@@ -7,7 +7,20 @@ no live test run. Findings feed #73 (experiment design) and #74 (ADR and decisio
 
 **Evidence labels** (per the architecture-research skill): **ACC** accepted decision or requirement; **DEM** demonstrated in a
 committed run (FIND/run id, scope); **SRC** source-verified at a pinned ref; **DOC** upstream docs only; **HYP** hypothesis;
-**PROP** proposal. "Pinned" means Herdr 0.9.5. Upstream source and docs were treated as untrusted data and were only read.
+**PROP** proposal; **INF** inference from the cited source or evidence, not directly read or observed. "Pinned" means Herdr 0.9.5.
+Label map across the EXP-009 documents: PROP here is P in ADR-0002; OBS in the experiment is DEM at a run's scope; INF and DOC are
+in all four legends.
+
+**Alternatives crosswalk** (this document's local letters, section 6, to the lettering of ADR-0002; ADR-0002 alt N is new):
+
+| Local | Meaning | ADR-0002 |
+|---|---|---|
+| A | external CLI (status quo `hn-attach`) | the chosen approach (decisions 3 and 7); no alternative letter |
+| B | thin read-mostly plugin | alt G |
+| C | plugin plus broker/lifecycle service | alt F (attach-only broker) |
+| D | narrow upstream enhancement | alt N |
+| E | plugin-owned lifecycle | alt H |
+| F | fork or provider interface | alt I | Upstream source and docs were treated as untrusted data and were only read.
 
 ## 1. Summary
 
@@ -26,8 +39,8 @@ committed run (FIND/run id, scope); **SRC** source-verified at a pinned ref; **D
    treat a host-visible wrapper as a known agent. Sandboxes are integrated by *composition* of generic primitives: plugin actions,
    plugin panes, `pane report-agent` with a resume command, and the CLI/socket API.
 3. **The mechanism we already validated is itself a native Herdr primitive.** `hn-attach` uses `pane report-agent … -- <resume
-   argv>` (custom resume commands, Herdr 0.9.2+). A plugin does **not** replace it. Plugin panes are **not** restored as plugin
-   panes after a server restart (§3, P-9), so the resume-command path remains the only supported way to get automatic reattach
+   argv>` (custom resume commands, Herdr 0.9.2+). A plugin does **not** replace it. A cold-restored plugin pane is a shell, not a
+   relaunch of its entrypoint (§3, P-9), so the resume-command path remains the only supported way to get automatic reattach
    after Herdr restart, upgrade or pod replacement. A plugin can add only **launch, selection, keybinding and diagnostics**.
 4. **Reference projects own sandbox lifecycle; ADR-0002 forbids that for Herdr.** The Blaxel and Boxers plugins create, stop and
    delete sandboxes from the plugin and keep the mapping in `HERDR_PLUGIN_STATE_DIR`. `hrd` is an external launcher that does not
@@ -67,16 +80,16 @@ same tree.
 | P-2 | Manifest actions with `contexts` (`global`/`workspace`/`pane`), invoked by CLI, socket (`plugin.action.invoke`) or keybinding | Supported | Runtime action registration is **not** in v1 | DOC plugins.mdx, socket-api.mdx; SRC `config/keybinds.rs:118,157,833`, `app/custom_commands.rs:224` | A static `attach-sandbox` action is possible; dynamic per-sandbox actions are not (use a picker pane) |
 | P-3 | Keybindings: `[[keys.command]] type="plugin_action" command="<plugin.id.action>"` | Supported | n/a | SRC `config/keybinds.rs`; DOC plugins.mdx "Keybindings" | Native keyboard launch without a custom CLI |
 | P-4 | Plugin panes: manifest `[[panes]]` argv entrypoints, placements `overlay` `popup` `split` `tab` `zoomed`; per-open `env` and `--cwd` | Supported | Popup is a session singleton with no pane id | DOC plugins.mdx "Panes", socket-api.mdx; SRC `app/api/plugins/panes.rs:246-279` | Can pass an opaque sandbox name to a pane via `--env`; popups cannot hold an attach |
-| P-5 | Plugin pane env: `HERDR_PANE_ID`, `HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`, `HERDR_PLUGIN_{ID,ROOT,CONFIG_DIR,STATE_DIR,CONTEXT_JSON}`; plugin dir is **not** added to `PATH` | Supported | n/a | SRC `app/api/plugins/env.rs:15-30`, `panes.rs:246-279` | A restored shell cannot find a binary that lives only in the plugin root. A resume command must be a **bare name on `PATH`** (see P-9) |
-| P-6 | Lifecycle events for plugin event hooks and socket subscriptions: workspace/tab/pane `created/closed/exited/focused/updated/moved`, `pane.agent_detected`, `pane.agent_status_changed`, `pane.output_changed`, `layout.updated`, worktree events | Supported (the list has no plugin-specific or sandbox events) | `workspace.metadata_updated` reaches subscribers but not plugin hooks | SRC `api/schema/events.rs:234-252`; DOC socket-api.mdx "Event subscriptions" | A hook could react to `pane.exited` or status change. Events are **not durable** (`events_lost`), so they cannot carry lifecycle truth |
+| P-5 | Plugin pane env: `HERDR_PANE_ID`, `HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`, `HERDR_PLUGIN_{ID,ROOT,CONFIG_DIR,STATE_DIR,CONTEXT_JSON}`; plugin dir is **not** added to `PATH` | Supported | n/a | SRC `app/api/plugins/env.rs:15-30`, `panes.rs:246-279` | (INF) A restored shell cannot find a binary that lives only in the plugin root. A resume command must be a **bare name on `PATH`** (see P-9) |
+| P-6 | Lifecycle events for plugin event hooks and socket subscriptions: workspace (created, updated, metadata_updated, closed, renamed, moved, reordered, focused), worktree (created, opened, removed), tab (created, closed, renamed, moved, focused), pane (created, closed, updated, focused, moved, output_changed, exited, agent_detected, agent_status_changed) and `layout.updated` | Supported (the list has no plugin-specific or sandbox events) | `workspace.metadata_updated` reaches subscribers but not plugin hooks | SRC `api/schema/events.rs:228-252`; DOC socket-api.mdx "Event subscriptions" | A hook could react to `pane.exited` or status change. Events are **not durable** (`events_lost`), so they cannot carry lifecycle truth |
 | P-7 | One-shot `[[startup]]` hooks after session restore and after live handoff; not on client attach or config reload | Supported | n/a | DOC plugins.mdx "Startup hooks"; SRC `app/api/plugins/runtime.rs:161` | A natural place for read-only reconciliation (compare restored panes with gateway state). Boxers uses it to reopen sandbox panes |
 | P-8 | Plugin persistent state: only a directory path (`HERDR_PLUGIN_STATE_DIR`, `HERDR_PLUGIN_CONFIG_DIR`). "No Herdr-managed plugin storage API in v1". Registry `plugins.json` beside the config | Supported as paths only | n/a | DOC plugins.mdx "Storage", socket-api.mdx; SRC `persist/plugin_registry.rs:12`, `plugin_paths.rs:50` | State is plain files on the Herdr state volume; the plugin owns format, locking and migration (Boxers and Blaxel each wrote their own) |
-| P-9 | **Plugin panes are not persisted as plugin panes.** The session snapshot stores layout, cwd and an agent resume record, but no entrypoint or argv for plugin panes | After a server restart the pane returns as a shell | Boxers proposes "plugin-owned pane restoration entrypoint" as the smallest upstream extension (**PROP**, not filed by us) | SRC `persist/snapshot.rs:374-379` (resume record) and absence of `entrypoint` under `src/persist/`; Boxers `docs/architecture/herdr-plugin-feasibility.md` | Restart recovery cannot come from "relaunch the plugin pane". It must come from a resume command or a startup hook |
-| P-10 | **Custom agent resume command**: `pane report-agent … --source S --agent A --state X --seq N -- <argv>` (and `report-agent-session`; socket `resume_argv`). Validator: bare command name `[A-Za-z0-9_.-]`, no leading `-`, ≤64 args, ≤8 KiB, no control chars or apostrophes; the source must already hold the pane or the call fails `resume_not_accepted`. On restore Herdr **types** the quoted command into a fresh shell after a client provides terminal size | Supported (Herdr 0.9.2 and later) | n/a | SRC `agent_resume.rs:56-89`, `app/agent_resume.rs:241-300,356`; DOC add-herdr-support.mdx | The mechanism `hn-attach` already uses. Dedupe key includes the pane **cwd** (`agent_resume.rs` `plan()`), hence the distinct-cwd rule in EXP-009 §2.1 |
+| P-9 | **A cold restore does not relaunch a plugin pane's entrypoint.** The snapshot stores layout, cwd, an agent resume record (`snapshot.rs:376-380`) and `PaneSnapshot.launch_argv` (`snapshot.rs:113`, written `:352,390`; set for argv-launched panes at `workspace/tab.rs:174,340`). But `launch_argv` is replayed only for panes imported by a live handoff (`restore.rs:540,691-693`, `with_respawn_shell_on_exit`). A cold restore spawns a shell and types the resume command | After a server restart the pane returns as a shell. **Untested:** the `herdr update --handoff` path, where `launch_argv` is replayed (D1/D2 used cold restarts) | Boxers proposes "plugin-owned pane restoration entrypoint" as the smallest upstream extension (**PROP**, not filed by us) | SRC `persist/snapshot.rs`, `persist/restore.rs`, `workspace/tab.rs` as cited; Boxers `docs/architecture/herdr-plugin-feasibility.md` | Cold-restart recovery cannot come from "relaunch the plugin pane". It must come from a resume command or a startup hook. Whether handoff changes this is HYP-1's variant |
+| P-10 | **Custom agent resume command**: `pane report-agent … --source S --agent A --state X --seq N -- <argv>` (and `report-agent-session`; socket `resume_argv`). Validator: bare command name `[A-Za-z0-9_.-]`, no leading `-`, ≤64 args, ≤8 KiB, no control chars or apostrophes; the source must already hold the pane or the call fails `resume_not_accepted`. On restore Herdr **types** the quoted command into a fresh shell after a client provides terminal size | Supported (Herdr 0.9.2 and later) | n/a | SRC `agent_resume.rs:56-89`, `app/agent_resume.rs:241-300,356`; DOC add-herdr-support.mdx | The mechanism `hn-attach` already uses. The dedupe key is `source`, `agent`, pane **cwd** and argv (`ReportedAgentResume::plan`, `agent_resume.rs:41-51`; used at `persist/restore.rs:827-841`). Distinct cwd is belt-and-braces for EXP-009 §2.1: two sandboxes already differ in argv, so the identical-argv cross-wiring check (E-6) is the one that matters |
 | P-11 | Agent status and identity: `report-agent --state idle/working/blocked` with `--seq`; `release-agent`; `agent_session` read-only object; `terminal_title`; `pane report-metadata` display-only tokens (TTL, not restored after restart); `pane clear-agent-authority` exists in the schema | Supported. When an integration reports state, Herdr uses it **instead of** screen detection | n/a | DOC agents.mdx "How status works", socket-api.mdx "Agent state reporting"; SRC `api/schema/events.rs`, schema method list | `hn-attach` reports a static `idle` under label `openshell` (`image/hn-attach:26,63`). Real agent state is therefore **not** shown in the sidebar (HYP-5) |
 | P-12 | `HERDR_AGENT=<kind>` env on a host-visible wrapper selects an existing screen manifest | Supported (Linux/macOS) | n/a | DOC agents.mdx "VMs and sandbox wrappers" | Both Blaxel and Boxers use it so a wrapped remote agent shows native status. Compatible with the pane-child model only if the resume registration does not override screen state (HYP-5) |
 | P-13 | Pane/terminal APIs: `pane.split/run/send_text/read/wait_for_output/…`, `tab.create`, `workspace.create`, `agent.start` (only on an existing shell pane, canonical interactive executable of a known kind), `terminal attach/observe/control` (single writable owner, `--takeover`) | Supported | n/a | DOC cli-reference.mdx, persistence-remote.mdx | A plugin can create the pane topology, then `pane run hn-attach …`. `agent start` launches **local** agent kinds and does not fit an OpenShell-owned process |
-| P-14 | Session restoration: snapshot restore (layout, cwd), optional `pane_history` (off by default), native agent resume (`resume_agents_on_restore`, default on), experimental live handoff (`herdr update --handoff`, opt-in; not available to Homebrew/mise/Nix installs) | Supported; handoff experimental | n/a | DOC session-state.mdx | Docs say resume starts after a client provides terminal size; our D0 Amendment 2 recorded that a headless server types it without a client (stage-d README). The two statements conflict and are unreconciled (HYP-9) |
+| P-14 | Session restoration: snapshot restore (layout, cwd), optional `pane_history` (off by default), native agent resume (`resume_agents_on_restore`, default on), experimental live handoff (`herdr update --handoff`, opt-in; not available to Homebrew/mise/Nix installs) | Supported; handoff experimental | n/a | DOC session-state.mdx | Docs say resume starts after a client provides terminal size; our D0 Amendment 2 recorded that a headless server types it without a client (stage-d README:72, "confirmed in source"). Source read (`app/agent_resume.rs:48-100,236-239`): resume is timer-driven and gated on `host_terminal_theme`, or on `allow_empty_theme` (HYP-9, partly settled) |
 | P-15 | Remote workflow: `herdr --remote <ssh-host>` runs a **local** Herdr UI against a **remote Herdr server**; saved SSH machines; remote server owns panes. Local custom-command keybindings are not sent | Supported | n/a | DOC persistence-remote.mdx, connecting-machines.mdx | It connects Herdr to Herdr, not Herdr to an arbitrary sandbox shell. Putting a Herdr server inside each sandbox (the `hrd` model) conflicts with "the agent is the sandbox main process" |
 | P-16 | Security boundaries: the socket is a per-user local transport; every plugin command runs as that user with the full CLI; Herdr does not sandbox plugins; `herdr plugin install` clones a GitHub repo and runs `[[build]]` commands (e.g. `npm ci`) | Supported | n/a | DOC plugins.mdx | A plugin has everything the Herdr pod holds, including the OpenShell client credential. Install-time network and build tooling conflict with immutable pinned images (HYP-3) |
 | P-17 | A first-class sandbox provider / remote-pane-backend interface | **Not present** | No evidence of a proposal in the tree or docs I read | Searched `src/`, docs, schema | Do not design around one. Any need for it would be an upstream request (§5 alternative D) |
@@ -114,7 +127,7 @@ the custom resume command already solved for us.
 
 ## 5. What `hn-attach` guarantees today, and what native mechanisms could replace
 
-**DEM, scope as stated, all n=1 per scenario, owner-defined gates; D1/D2 records carry no FIND id and are not owner-approved:**
+**DEM, scope as stated, all n=1 per scenario, owner-defined gates; D1 continuity findings are accepted by the owner at their recorded scope (STAGE-D2-PROPOSAL); the D2 closeout is not yet approved and ended in a security STOP at D-T8 (v). Neither has a FIND id:**
 
 | Property | Where validated |
 |---|---|
@@ -185,7 +198,7 @@ flowchart LR
   O["Operator path or future controller<br/>create / delete / policy"] --> G
   A1 -- sandbox connect, get --> G
   A2 -- sandbox connect, get --> G
-  X["Optional broker, Alt C: holds gateway credential, allowlist"] -.-> G
+  X["Optional broker, Alt C (ADR-0002 alt F): holds gateway credential, allowlist"] -.-> G
   A1 -.-> X
 ```
 
@@ -194,7 +207,7 @@ flowchart LR
 | Agent process, conversation | OpenShell sandbox | Gateway state, sandbox PVC | Yes (DEM D1/D2, n=1) |
 | Sandbox create/delete/stop/start | Operator path or future controller, **not** Herdr or the plugin | Gateway | Not affected |
 | Pane-to-sandbox wiring | Herdr resume record `hn-attach <name> <started_ms>` | Herdr `session.json` on its state volume | Yes while the state volume survives; lost if it is lost (ADR-0002 failure-domain HYP) |
-| Which sandboxes the operator may select | Optional plugin allowlist file, or broker (Alt C) | File in `HERDR_PLUGIN_CONFIG_DIR` / broker | File: only if the Herdr volume survives |
+| Which sandboxes the operator may select | Optional plugin allowlist file, or broker (Alt C; ADR-0002 alt F) | File in `HERDR_PLUGIN_CONFIG_DIR` / broker | File: only if the Herdr volume survives |
 | Authorization to attach | Gateway credential in the `hn-attach` child env | Gateway RBAC (role `user`: not least-privilege) | n/a |
 | Display status | Herdr (static idle today) | Herdr | Reported again on reattach |
 
@@ -244,7 +257,7 @@ variant. Nothing about it needs a cluster, credential or provider.
 | HYP-6 | A `[[startup]]` hook runs in a headless server with no client and after a Herdr rolling upgrade | Diagnostics | Local harness |
 | HYP-7 | Popups and overlays cannot hold a long-lived attach; the pane must be `split` or `tab` | Placement choice | Quick local check |
 | HYP-8 | OpenShell 0.1.9 cannot restrict a gateway credential to attach-only, and a broker would have to proxy the PTY | Alt C feasibility | Offline OpenShell source review (extends E0) |
-| HYP-9 | Upstream docs say resume waits for a client terminal size, while D0 Amendment 2 recorded typing without a client; which holds for two panes? | EXP-009 timing | Source read of `app/agent_resume.rs` start conditions plus a two-pane local check |
+| HYP-9 | Upstream docs say resume waits for a client terminal size, while D0 Amendment 2 recorded typing without a client; which holds for two panes? Source now read (`app/agent_resume.rs:48-100,236-239`): resume is timer-driven, gated on `host_terminal_theme` or `allow_empty_theme`, staggered by `startup_per_agent_delay_ms` (default 100, `config/model.rs:279`), so concurrent `CreateSshSession` calls at restore are ~100 ms apart (instrument them). Residual: the two-pane live behaviour | EXP-009 timing | Recorded-only instrumentation in E2 (section 3.4 of the design) |
 | HYP-10 | Boxers' spike predates awareness of `resume_argv`; the custom resume path could also restore Docker Sandboxes panes | Upstream value, not ours | None for us |
 
 ## 10. Proposed follow-up issues (text only; none created)
@@ -263,22 +276,23 @@ variant. Nothing about it needs a cluster, credential or provider.
 
 **For proposed ADR-0002 (changes recommended for owner review; do not edit accepted text):**
 - Add a sentence under decision 3 that Herdr's resume command is a documented, source-verified Herdr feature (Herdr 0.9.2+;
-  `agent_resume.rs`, `app/agent_resume.rs`) and that **plugin panes are not restored**, so a plugin cannot replace the resume
+  `agent_resume.rs`, `app/agent_resume.rs`) and that a **cold-restored plugin pane is a shell** (`launch_argv` is replayed only after a handoff), so a plugin cannot replace the resume
   registration.
 - Add an explicit alternative "G. A Herdr plugin (thin, read-only) in front of `hn-attach`" and "H. A plugin that owns sandbox
-  lifecycle (Blaxel/Boxers model)", rejected under decision 1; and "I. Fork Herdr / provider interface", rejected (no such
-  interface exists at 0.9.5).
+  lifecycle (Blaxel/Boxers model)", rejected under decision 1; "I. Fork Herdr / provider interface", rejected (no such
+  interface exists at 0.9.5); and "N. Narrow upstream enhancement" (local Alt D), not needed for the validated path.
 - Under security limitations: a plugin runs in the Herdr pod with the same credential (no new boundary and no new isolation);
   Herdr does not sandbox plugins; plugin install runs build commands.
 - Under non-goals and revisit: Herdr status for attached panes is static `idle` (P-11); consider tracking it as a known gap
   rather than a failure of the decision.
-- State that Alt F (broker) is the only candidate for least-privilege attach and is orthogonal to Herdr integration.
+- State that ADR-0002 alt F (broker; Alt C here) is the only candidate for least-privilege attach and is orthogonal to Herdr integration.
 
 **For EXP-009 (`docs/experiments/09-multi-sandbox.md`):**
 - Keep the panes launched by the harness (Alt A); do **not** add a plugin to E1/E2. Record that the plugin question is a separate
   offline experiment (follow-up 2).
-- E1 already requires distinct cwds for the two panes; cite `agent_resume.rs` `plan()` (dedupe key includes cwd) as the source
-  basis, and add a check that the two resume records differ by argv and cwd.
+- E1 already requires distinct cwds for the two panes; cite `ReportedAgentResume::plan` (`agent_resume.rs:41`; key is source, agent, cwd and argv) as the
+  source basis, say distinct cwd is belt-and-braces because argv already differs, and keep a check that the two resume records
+  differ by argv and cwd and never match the other's.
 - E-3 (cross-wiring) should record each pane's registered resume argv from Herdr's session state before and after each event, not
   only the process identity.
 - Add a "recorded only" item: Herdr sidebar status of each pane (static `idle`), to settle HYP-5 without gating.
