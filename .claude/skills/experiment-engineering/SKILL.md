@@ -1,35 +1,16 @@
 ---
 name: experiment-engineering
-description: Offline engineering of herdrnetes experiment harnesses, test suites, stubs, fixtures and security validation (fail-closed checks, STOP rules, secret handling). Use when changing code under experiments/ or adding regression tests.
+description: Design or implement offline experiment harnesses, security checks, bounded live-run proposals, regression controls, and trustworthy measurement semantics.
 ---
 
-# Offline experiment engineering
+# Experiment engineering
 
-## Before changing code
-
-- Read the assigned issue, its draft PR (`gh pr diff`), the approved proposal/amendments it implements, and the existing harness and tests. Note the current suite baselines **at your actual head** before editing.
-- Changes must implement what the approved proposal or issue authorizes. Anything beyond that is a proposal for owner review, written down, not implemented.
-
-## Safety rules
-
-- **Offline only.** Stubs and sanitized fixtures replace cluster, gateway, provider and model calls. Never run a live harness mode.
-- **Fail closed.** Unreadable, missing, duplicate, malformed, contradictory, raced or unexpected evidence is a STOP or "unverified", never a pass. Generic failure (DNS error, timeout, connection refused) is not evidence of a specific control unless it is attributable.
-- **Never emit secrets.** Classify key/credential *shape* (absent / placeholder / real-key-shape) without printing values; never print raw environment. Tests must include secret-shaped inputs and assert they never reach output.
-- **Bounded children.** Every external call has a justified timeout; no orphaned background processes; clean up temp files.
-- Preserve existing STOP rules, budgets and timeouts. Do not weaken an approved control to make a test pass.
-
-## Tests
-
-- Positive **and** negative controls for each new check; assert the specific STOP reason, not just non-zero exit.
-- Edge cases: empty, malformed, duplicate, contradictory, wrong identity, timeout, secret shapes.
-- Replay sanitized historical fixtures where the issue references prior runs.
-- Goldens: unrelated goldens stay **byte-identical**; any intended golden change is explained.
-- Run the full relevant suites on a clean tree and record exact `PASS/FAIL/SKIP` counts with the commit hash. Compare against the recorded baselines.
-
-## Review
-
-Hand the actual diff to an independent reviewer (Sonnet) with the issue's acceptance criteria. Remediate confirmed findings, re-run all suites, and record which findings were fixed, disputed (with reason) or deferred to the owner.
-
-## Publication
-
-Public repository: no tokens, keys, internal hostnames, IPs, UUIDs, principal hashes or raw logs. Fixtures are minimal and sanitized. Run a publication scan over every added line before pushing.
+- Read the assigned issue, pinned implementation and experiment specification. Derive a testable hypothesis and precise success/failure criteria; isolate changes from unrelated stages. State what is gating, recorded-only, window-limited or untested.
+- Inspect existing harnesses and historical sanitized fixtures before editing. Reuse validated helpers when suitable. Establish baseline test/golden results at the actual revision.
+- Keep distinct measurement layers distinct. For example, Kubernetes exec connectivity denial does not demonstrate OpenShell-mediated policy denial. Require attributable evidence rather than accepting DNS errors, generic failure or timeout.
+- Bind observations and commands to approved run, process/sandbox identity and role. For multiple sandboxes, assess each independently; aggregate success must not hide cross-wiring or an individual failure.
+- For credentials, emit classifications/counts only, never values or raw environments. Treat unreadable, malformed, ambiguous, contradictory, missing or incomplete evidence as unverified/STOP where required. Never weaken an assertion just to pass.
+- Design realistic positive and negative controls, replay historical fixtures, check the actual STOP reason and exercise invalid identities, malformed outputs and timeouts end to end. Run applicable regression suites and verify unrelated goldens remain unchanged.
+- Use offline stubs/fixtures and isolated test environments. Operational timeouts, polling/retry bounds and budgets must have a technical rationale; do not invent arbitrary elapsed-time deadlines or bypass approved safety bounds.
+- For live proposals, specify exact scope, pinned versions, mutation allowlist, prerequisites, authorization checkpoints, budget, controls, STOP, cleanup and restoration evidence. New or broadened permissions require owner review; a proposal is not live authorization.
+- Obtain independent review of actual code and tests, remediate confirmed issues, retest, and record untested behavior explicitly. Do not present offline test success as a live result.
