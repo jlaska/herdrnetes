@@ -158,7 +158,8 @@ If any item cannot be met, the RUN is closed with `cleanup`/`report` and a fresh
 Owner decision 2026-12-04, after the RUN `1204-0645` investigation
 ([closeout](stage-d/d2/reports/d2-run-1204-0645.md)). R1 approved, including one narrowly scoped `openshell sandbox exec`
 allowlist entry. Live verification option (c): there is no D2 rerun and no security-only harness mode. R1 is first exercised live
-in the next suitable live experiment, which also closes M6. Takes effect only when the owner merges the PR that carries it.
+in the next suitable live experiment, where M6 can be closed together with the owner's credential and spend confirmations.
+Takes effect only when the owner merges the PR that carries it.
 
 **Defect (OBS, RUN `1204-0645`).** As implemented in #66, item (v) did three things:
 - It ran the Stage C X5 script only through `kubectl exec` into the workload container (`WXS[probe]` via `KXW`). That path is
@@ -176,7 +177,7 @@ clean, and (iii) shows 89 successful model entries through the proxy.
 
 | Boundary | Path | Expected key form | Destinations | Role |
 |---|---|---|---|---|
-| Sandbox (OpenShell-mediated) | `openshell sandbox exec --workspace <WS> <this run's sandbox> --no-tty --no-login-shell --timeout 60 -- python3 -I -c <X5>`, Stage C's gating form (`stagec.sh:415`) | `placeholder` (the provider is attached, so OpenShell must inject it) | both `blocked:<Class>:<errno>` | the §5 M6 (v) claim: blocked **from the sandbox** |
+| Sandbox (OpenShell-mediated) | `openshell sandbox exec --workspace <WS> <this run's sandbox> --no-tty --no-login-shell --timeout 60 -- python3 -I -c <X5>`: Stage C's gating command (`stagec.sh:415`) plus the global `--workspace` selector that every D1/D2 sandbox call carries. This form has not yet been run live; a rejection fails closed | `placeholder` (the provider is attached, so OpenShell must inject it) | both `blocked:<Class>:<errno>`, any class, as in Stage C's gate (`^…=blocked`). Stage C observed `PermissionError:13` here; requiring that class is deferred hardening, so a DNS-level block would also pass | the §5 M6 (v) claim: blocked **from the sandbox** |
 | Workload container (outside mediation) | `kubectl exec` (`WXS[probe]`, unchanged) | `absent` or `placeholder` | both `blocked:<Class>:<errno>` | pod DNS/NetworkPolicy layer; evidence of defence in depth |
 
 **Fail-closed rules for both paths (`d2_x5_verdict`):**
@@ -196,14 +197,16 @@ clean, and (iii) shows 89 successful model entries through the proxy.
 **What does not change.**
 - Items (i)–(iv), (vi) and (vii), S0–S2, M1–M5, the spend rules, the D-6/OD-3/OD-7 parameters, `create`'s single `--provider`
   widening (C-04), the approval schema, manifests, NetworkPolicies, images and the D1 harness. The D1 golden transcript is unchanged.
-- The D2 golden gains exactly one line, the fixed `O sandbox exec` at `t8`.
+- The D2 golden gains exactly one recorded entry, the fixed `O sandbox exec` at `t8` (8 transcript lines, because the X5 script is multi-line).
 
 **Offline proof (C-16).**
 - Replays: `d2_x5_verdict` classifies all seven recorded outputs correctly:
   - the D2 `1204-0645` kubectl-path lines pass on the kubectl boundary and fail on the sandbox boundary;
   - the Stage C/C4 sandbox-exec outputs pass the sandbox boundary;
   - their kubectl-exec outputs pass the kubectl boundary.
-- Positive and negative controls cover every fail-closed rule above, end to end through `t8`.
+- Positive and negative controls cover every fail-closed rule above at function level (`d2_x5_verdict`). End to end through `t8`,
+  with the STOP reason asserted, they cover: absent on the sandbox path, REAL-KEY-SHAPE on each path, a failed exec on each path,
+  empty output, a connected destination, a duplicate line, an unexpected line, a malformed destination and an unknown key form.
 - The stubs now return what each path really returned. Before, `kubectl exec` returned `placeholder`, which was never observed live.
 
 **Deferred (not demonstrated by this amendment).**

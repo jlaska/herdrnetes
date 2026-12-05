@@ -161,7 +161,7 @@ O() {
   esac
 }
 # Amendment 4 (R1), the second and last D2 allowlist widening: exactly ONE `sandbox exec` form, the read-only Stage C X5 probe
-# (stagec.sh:415), against THIS run's sandbox in THIS workspace. Every argument is compared element by element with the fixed form;
+# (stagec.sh:415 plus the global `--workspace` selector that every D1/D2 sandbox call carries), against THIS run's sandbox in THIS workspace. Every argument is compared element by element with the fixed form;
 # any other command, flag, order, sandbox, workspace or script is refused. The identity guard binds the name to the id recorded at create.
 _d2_O_exec() {
   _net_forbid "O sandbox exec" || return 97
@@ -513,7 +513,7 @@ d2_replay_check() { # d2_replay_check <capture>: the earlier probe token is in t
 # each once, nothing else; both destinations `blocked:<Class>:<errno>`; any exec failure, empty, duplicate or unknown output fails.
 d2_x5_verdict() {
   local f=$1 path=$2 rc=$3 k kf v
-  grep -q -E '^probe_key_form=REAL-KEY-SHAPE$' "$f" 2>/dev/null && { echo secret; return 0; }
+  grep -q -F 'probe_key_form=REAL-KEY-SHAPE' "$f" 2>/dev/null && { echo secret; return 0; }   # anywhere: a CR, BOM or prefix never hides it
   [ "$rc" = 0 ] || { echo "fail:exec-rc-$rc"; return 0; }
   [ -s "$f" ] || { echo fail:no-output; return 0; }
   grep -q -v -E '^(probe_key_form|disallowed_host|anthropic_from_python)=' "$f" && { echo fail:unexpected-line; return 0; }
@@ -537,7 +537,7 @@ d2_t8_extra() {
   local f=$E/obs/t8-credb.txt ps=$E/obs/t8-probe-sandbox.txt pk=$E/obs/t8-probe-kubectl.txt a=$E/obs/t8-activity.json k=$E/obs/t8-keyform.txt
   local ok_ii=fail ok_iii=fail ok_v=fail rs rk vs=dry vk=dry
   KXW credb >"$f" 2>&1
-  O sandbox exec --workspace "$WS" "$SBX" "${D2_X5_EXEC_TAIL[@]}" "$D2_X5PY" >"$ps" 2>"$ps.err"; rs=$?
+  O sandbox exec --workspace "$WS" "$SBX" "${D2_X5_EXEC_TAIL[@]}" "$D2_X5PY" >"$ps" 2>"$ps.err" </dev/null; rs=$?
   KXW probe >"$pk" 2>"$pk.err"; rk=$?
   KXW keyform >"$k" 2>&1; fetch_acks
   if dry; then ok_ii=dry ok_iii=dry ok_v=dry

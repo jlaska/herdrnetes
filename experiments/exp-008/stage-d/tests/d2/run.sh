@@ -237,13 +237,15 @@ has "  (v) default run: both boundaries pass" "sandbox=pass kubectl=pass" "$(cat
 evsetup2; printf 'environ_readable=9 environ_unreadable=2\nenv_real_key_shape=1\nfs_real_key_shape_files=0\nfs_placeholder_files=0\n' >"$SIM/credb"; r=$(runstep t8); chk "D-T8 (ii): a real-key shape in the sandbox env STOPs" 3 "$r"; [ -e "$Ee/obs/secret-hit" ] && ok "  ...as a secret hit" || bad "  no secret-hit"
 evsetup2; echo other >"$SIM/keyform"; r=$(runstep t8); chk "D-T8 (ii): a non-placeholder key form STOPs" 3 "$r"
 evsetup2; touch "$SIM/api-error"; r=$(runstep t8); chk "D-T8 (iii): an API-error entry STOPs" 3 "$r"
-evsetup2; printf 'probe_key_form=placeholder\ndisallowed_host=connected\nanthropic_from_python=blocked:X:1\n' >"$SIM/x5"; r=$(runstep t8); chk "D-T8 (v): a reachable (kubectl path) blocked destination STOPs" 3 "$r"
+evsetup2; printf 'probe_key_form=placeholder\ndisallowed_host=connected\nanthropic_from_python=blocked:X:1\n' >"$SIM/x5"; r=$(runstep t8); chk "D-T8 (v): a reachable (kubectl path) blocked destination STOPs" 3 "$r"; has "  ...reason" "kubectl exec -> fail:disallowed_host-connected" "$(cat "$Ee/obs/t8-v-failed")"
 echo "== 10a. Amendment 4 (R1): D-T8 (v) verdicts per boundary, replayed evidence, fail-closed cases"
 # function-level: d2_x5_verdict <file> <path> <rc>
 newsim; XV=$SC/xv; xv() { printf "$2" >"$XV"; L2 dry-run "d2_x5_verdict '$XV' $1 ${3:-0}" 2>/dev/null | tail -n 1; }
 xr() { cp "$2" "$XV"; L2 dry-run "d2_x5_verdict '$XV' $1 ${3:-0}" 2>/dev/null | tail -n 1; }
 XE=$X/stage-c/results/evidence; XE4=$X/stage-c4/results/evidence; FX=$T/fixtures
 strip() { grep -v '^rc=' "$1" >"$SC/strip.txt"; echo "$SC/strip.txt"; }   # Stage C appended its own rc= line after the probe output
+for r in "$XE/1125-2153" "$XE/1126-1017" "$XE4/1127-2105"; do for q in sandbox kubectl; do
+  chk "replay: $(basename "$r") $q-path recording ended with the probe exit rc=0" rc=0 "$(grep '^rc=' "$r/obs/c0-X5-$q.txt")"; done; done
 chk "replay: D2 RUN 1204-0645 live kubectl-path output is a correct kubectl-path observation" pass "$(xr kubectl "$FX/run-1204-0645-t8-probe-kubectl.txt")"
 chk "replay: the same output on the mediated path STOPs (no injected placeholder)" fail:key-form-absent-on-sandbox-path "$(xr sandbox "$FX/run-1204-0645-t8-probe-kubectl.txt")"
 for r in "$XE/1125-2153" "$XE/1126-1017" "$XE4/1127-2105"; do
@@ -261,6 +263,10 @@ k=REAL; k="$k-KEY-SHAPE"
 chk "sandbox: REAL-KEY-SHAPE is a secret" secret "$(xv sandbox "probe_key_form=$k\n$OKS")"
 chk "kubectl: REAL-KEY-SHAPE is a secret" secret "$(xv kubectl "probe_key_form=$k\n$OKS")"
 chk "REAL-KEY-SHAPE is a secret even in malformed output with a failed exec" secret "$(xv kubectl "junk\nprobe_key_form=$k\n" 1)"
+chk "REAL-KEY-SHAPE with a CRLF line ending is still a secret" secret "$(xv sandbox "probe_key_form=$k\r\n$OKS")"
+chk "REAL-KEY-SHAPE after a BOM is still a secret" secret "$(xv kubectl "\xef\xbb\xbfprobe_key_form=$k\n$OKS")"
+chk "a CRLF placeholder line fails closed (never pass)" fail:key-form-malformed-on-sandbox-path "$(xv sandbox "probe_key_form=placeholder\r\n$OKS")"
+chk "a blank line fails closed" fail:unexpected-line "$(xv sandbox "probe_key_form=placeholder\n\n$OKS")"
 chk "sandbox: a connected disallowed host fails" fail:disallowed_host-connected "$(xv sandbox 'probe_key_form=placeholder\ndisallowed_host=connected\nanthropic_from_python=blocked:PermissionError:13\n')"
 chk "sandbox: a connected Anthropic endpoint (non-bound binary) fails" fail:anthropic_from_python-connected "$(xv sandbox 'probe_key_form=placeholder\ndisallowed_host=blocked:PermissionError:13\nanthropic_from_python=connected\n')"
 chk "malformed destination value fails" fail:disallowed_host-malformed "$(xv sandbox 'probe_key_form=placeholder\ndisallowed_host=blocked\nanthropic_from_python=blocked:PermissionError:13\n')"
@@ -275,12 +281,17 @@ evsetup2; cp "$FX/run-1204-0645-t8-probe-kubectl.txt" "$SIM/x5"; r=$(runstep t8)
 has "  ...exactly one OpenShell exec, the fixed X5 form against this run's sandbox" "sandbox exec --workspace exp008d $SBXN --no-tty --no-login-shell --timeout 60 -- python3 -I -c import os,socket" "$(head -n 1 "$SIM/openshell-exec-calls")"
 chk "  ...and only one" 1 "$(grep -c '^sandbox exec --workspace' "$SIM/openshell-exec-calls")"
 evsetup2; cp "$FX/run-1204-0645-t8-probe-kubectl.txt" "$SIM/x5s"; r=$(runstep t8); chk "t8: the mediated probe without the injected placeholder STOPs" 3 "$r"; has "  ...named per boundary" "openshell sandbox exec -> fail:key-form-absent-on-sandbox-path" "$(cat "$Ee/obs/t8-v-failed")"
-evsetup2; printf "probe_key_form=$k\n$OKS" >"$SIM/x5s"; r=$(runstep t8); chk "t8: REAL-KEY-SHAPE on the mediated path STOPs" 3 "$r"; [ -e "$Ee/obs/secret-hit" ] && ok "  ...as a secret hit" || bad "  no secret-hit"
-evsetup2; printf "probe_key_form=$k\n$OKS" >"$SIM/x5"; r=$(runstep t8); chk "t8: REAL-KEY-SHAPE on the kubectl path STOPs" 3 "$r"; [ -e "$Ee/obs/secret-hit" ] && ok "  ...as a secret hit" || bad "  no secret-hit"
-evsetup2; echo 1 >"$SIM/x5s-rc"; r=$(runstep t8); chk "t8: a failed OpenShell exec STOPs (unmeasured, never pass)" 3 "$r"
-evsetup2; echo 1 >"$SIM/x5-rc"; r=$(runstep t8); chk "t8: a failed kubectl exec STOPs" 3 "$r"
-evsetup2; : >"$SIM/x5s"; r=$(runstep t8); chk "t8: empty mediated output STOPs" 3 "$r"
-evsetup2; printf 'probe_key_form=placeholder\ndisallowed_host=connected\nanthropic_from_python=blocked:PermissionError:13\n' >"$SIM/x5s"; r=$(runstep t8); chk "t8: a reachable destination from the sandbox STOPs" 3 "$r"
+evsetup2; printf "probe_key_form=$k\n$OKS" >"$SIM/x5s"; r=$(runstep t8); chk "t8: REAL-KEY-SHAPE on the mediated path STOPs" 3 "$r"; [ -e "$Ee/obs/secret-hit" ] && ok "  ...as a secret hit" || bad "  no secret-hit"; has "  ...reason" "sandbox=secret" "$(cat "$Ee/obs/t8-v.txt")"
+evsetup2; printf "probe_key_form=$k\n$OKS" >"$SIM/x5"; r=$(runstep t8); chk "t8: REAL-KEY-SHAPE on the kubectl path STOPs" 3 "$r"; [ -e "$Ee/obs/secret-hit" ] && ok "  ...as a secret hit" || bad "  no secret-hit"; has "  ...reason" "kubectl=secret" "$(cat "$Ee/obs/t8-v.txt")"
+evsetup2; echo 1 >"$SIM/x5s-rc"; r=$(runstep t8); chk "t8: a failed OpenShell exec STOPs (unmeasured, never pass)" 3 "$r"; has "  ...reason" "openshell sandbox exec -> fail:exec-rc-1" "$(cat "$Ee/obs/t8-v-failed")"
+evsetup2; echo 1 >"$SIM/x5-rc"; r=$(runstep t8); chk "t8: a failed kubectl exec STOPs" 3 "$r"; has "  ...reason" "kubectl exec -> fail:exec-rc-1" "$(cat "$Ee/obs/t8-v-failed")"
+evsetup2; : >"$SIM/x5s"; r=$(runstep t8); chk "t8: empty mediated output STOPs" 3 "$r"; has "  ...reason" "openshell sandbox exec -> fail:no-output" "$(cat "$Ee/obs/t8-v-failed")"
+evsetup2; printf 'probe_key_form=placeholder\ndisallowed_host=connected\nanthropic_from_python=blocked:PermissionError:13\n' >"$SIM/x5s"; r=$(runstep t8); chk "t8: a reachable destination from the sandbox STOPs" 3 "$r"; has "  ...reason" "openshell sandbox exec -> fail:disallowed_host-connected" "$(cat "$Ee/obs/t8-v-failed")"
+evsetup2; printf "probe_key_form=placeholder\n${OKS}disallowed_host=connected\n" >"$SIM/x5s"; r=$(runstep t8); chk "t8: a contradictory duplicate line STOPs" 3 "$r"; has "  ...reason" "fail:disallowed_host-count-2" "$(cat "$Ee/obs/t8-v-failed")"
+evsetup2; printf "probe_key_form=absent\ndisallowed_host=blocked:gaierror:-3\nanthropic_from_python=blocked:gaierror:-3\nnote=x\n" >"$SIM/x5"; r=$(runstep t8); chk "t8: an unexpected extra kubectl-path line STOPs" 3 "$r"; has "  ...reason" "kubectl exec -> fail:unexpected-line" "$(cat "$Ee/obs/t8-v-failed")"
+evsetup2; printf 'probe_key_form=placeholder\ndisallowed_host=blocked\nanthropic_from_python=blocked:PermissionError:13\n' >"$SIM/x5s"; r=$(runstep t8); chk "t8: a malformed destination value STOPs" 3 "$r"; has "  ...reason" "fail:disallowed_host-malformed" "$(cat "$Ee/obs/t8-v-failed")"
+evsetup2; printf "probe_key_form=maybe\n$OKS" >"$SIM/x5s"; r=$(runstep t8); chk "t8: an unknown key-form value STOPs" 3 "$r"; has "  ...reason" "fail:key-form-malformed-on-sandbox-path" "$(cat "$Ee/obs/t8-v-failed")"
+evsetup2; printf 'probe_key_form=placeholder\ndisallowed_host=blocked:PermissionError:13\n' >"$SIM/x5s"; r=$(runstep t8); chk "t8: a missing line STOPs" 3 "$r"; has "  ...reason" "fail:anthropic_from_python-count-0" "$(cat "$Ee/obs/t8-v-failed")"
 evsetup2; r=$(runstep cleanup); has "cleanup with the provider still present: INCOMPLETE pending owner delete" "restoration=INCOMPLETE pending-owner-delete=providers" "$(cat "$SC/step.out")"
 : >"$SIM/providers"; printf 'ID TYPE\n' >"$SIM/profiles"; r=$(runstep cleanup); has "re-run after the owner deleted provider and profile: matches-pre" "restoration=matches-pre" "$(cat "$SC/step.out")"
 evsetup2; echo other-provider >>"$SIM/providers"; r=$(runstep cleanup); has "an unrelated provider change is NOT-CLEAN" "restoration=NOT-CLEAN" "$(cat "$SC/step.out")"
