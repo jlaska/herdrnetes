@@ -98,6 +98,10 @@ jobs:
       - name: Build
         run: docker build --file "$CONTEXT/Containerfile" --tag "$IMAGE:$TAG" "$CONTEXT"
 
+      # validate.sh reads the E8/E11 exports with the host's Python (standard library only); record which one.
+      - name: Host Python for validate.sh
+        run: python3 --version
+
       # All containers run with --network=none and --pull=never. A failure stops the job, so nothing is published.
       - name: Validate (validate.sh)
         env:

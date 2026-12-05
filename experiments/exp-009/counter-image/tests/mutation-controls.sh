@@ -28,7 +28,7 @@
 #   base-modified   chmod g+w /usr/bin; touch /usr/bin/tmux                        E8              /usr/bin, /usr/bin/tmux
 #   etc-new         a new file /etc/exp009-extra                                   E8              that file
 #   state-drop      /var/lib/dpkg/info/evil.postinst and /var/lib/apt/evil         E8              both files
-#   conffile        a line appended to the pinned conffile sitecustomize.py        E10             -
+#   conffile        a line appended to the pinned conffile sitecustomize.py        E10 E11         -
 #   excluded-recreated  libexpat1's path-excluded copyright written anyway (present, hash differs)  E9   -
 #   owned-modified  a line appended to a pinned, installed module (stringprep.py)  E9              -
 #   delete-pinned   a pinned module removed (quopri.py; not used by the P checks)  E9              -
@@ -36,6 +36,9 @@
 #                                                                                  E8 E9           that cfg file
 #   empty-md5sums   python3-minimal's .md5sums emptied                             E9 E11          -
 #   list-append     /usr/bin/exp009-evil installed and appended to python3-minimal's .list  E11    -
+#   symlink-retarget  /usr/bin/py3versions pointed at /bin/true                    E11             -
+#   conffile-and-status  sitecustomize.py changed AND its Conffiles hash in /var/lib/dpkg/status rewritten
+#                                                                                  E11 (E10 passes) -
 # Not covered: a pin at another Debian version (E5a-E5d) needs another .deb version, which cannot be built offline.
 # Prints one line per mutant and "PASS n / FAIL n"; exit 0 only when every mutant behaves as listed.
 set -uo pipefail
@@ -59,7 +62,7 @@ OUT=${OUT_DIR:-$(mktemp -d)}; mkdir -p "$OUT"
 echo "mutation-controls.sh: variant $VARIANT; base $BASE; outputs in $OUT; $(podman --version)"
 
 declare -A BODY EXPECT E8PATHS
-NAMES='control counter-byte counter-tick extra-file user-root entrypoint extra-pkg pyc-planted base-modified etc-new state-drop conffile excluded-recreated owned-modified delete-pinned hide-exclude empty-md5sums list-append'
+NAMES='control counter-byte counter-tick extra-file user-root entrypoint extra-pkg pyc-planted base-modified etc-new state-drop conffile excluded-recreated owned-modified delete-pinned hide-exclude empty-md5sums list-append symlink-retarget conffile-and-status'
 root() { printf 'USER 0\nRUN %s\nUSER 1000:1000' "$1"; }   # a RUN as root, then the variant's user again
 # shellcheck disable=SC2016 # Containerfile text; expanded by the build container's sh
 BODY[control]='LABEL io.herdrnetes.exp009.mutation=control'
@@ -81,6 +84,8 @@ BODY[delete-pinned]=$(root 'f=/usr/lib/python3.13/quopri.py; test -f "$f" && rm 
 BODY[hide-exclude]=$(root 'f=/usr/lib/python3.13/getopt.py; test -f "$f" && echo "path-exclude $f" >/etc/dpkg/dpkg.cfg.d/exp009-hide && rm -f "$f"')
 BODY[empty-md5sums]=$(root 'f=/var/lib/dpkg/info/python3-minimal.md5sums; test -s "$f" && : >"$f"')
 BODY[list-append]=$(root 'printf "#!/bin/sh\nexit 0\n" >/usr/bin/exp009-evil && chmod 0755 /usr/bin/exp009-evil && echo /usr/bin/exp009-evil >>/var/lib/dpkg/info/python3-minimal.list')
+BODY[symlink-retarget]=$(root 'test -L /usr/bin/py3versions && ln -sfn /bin/true /usr/bin/py3versions')
+BODY[conffile-and-status]=$(root 'f=/etc/python3.13/sitecustomize.py; echo "# exp009 mutation" >>"$f" && h=$(md5sum "$f" | cut -d" " -f1) && sed -i "s#^ $f [0-9a-f]\\{32\\}\$# $f $h#" /var/lib/dpkg/status && grep -q -x -F " $f $h" /var/lib/dpkg/status')
 EXPECT[control]=''
 EXPECT[counter-byte]='E3a E3c E8'
 EXPECT[counter-tick]='E3a E3c E8 T3 T4'
@@ -92,13 +97,15 @@ EXPECT[pyc-planted]='E8'
 EXPECT[base-modified]='E8'
 EXPECT[etc-new]='E8'
 EXPECT[state-drop]='E8'
-EXPECT[conffile]='E10'
+EXPECT[conffile]='E10 E11'
 EXPECT[excluded-recreated]='E9'
 EXPECT[owned-modified]='E9'
 EXPECT[delete-pinned]='E9'
 EXPECT[hide-exclude]='E8 E9'
 EXPECT[empty-md5sums]='E9 E11'
 EXPECT[list-append]='E11'
+EXPECT[symlink-retarget]='E11'
+EXPECT[conffile-and-status]='E11'
 E8PATHS[counter-byte]='/usr/local/bin/counter.sh'
 E8PATHS[counter-tick]='/usr/local/bin/counter.sh'
 E8PATHS[extra-file]='/usr/bin/exp009-extra'

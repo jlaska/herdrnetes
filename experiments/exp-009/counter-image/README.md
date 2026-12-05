@@ -73,7 +73,7 @@ scripts, downloaded from `deb.debian.org/debian/pool/main/` and checked against 
 | `validate.sh` | Offline validation of a locally present image (below). Never pulls, logs in or pushes. |
 | `proposed-workflow-exp009-counter-image.yml` | INACTIVE copy of the owner-dispatched build, validate, push and re-validate workflow. |
 | `tests/run.sh` | Offline lint of the files here: pins, workflow order and fail-closed steps (executed against shell-function stand-ins for `git` and `docker`), historical pins, hygiene. Runs no container. |
-| `tests/mutation-controls.sh` | Negative controls: builds eighteen scratch variants FROM the local variant (`--pull=never --network=none`) and asserts the exact FAIL id set validate.sh must report and, for E8, the offender paths it must name. Builds images, so it is not part of `tests/run.sh`. |
+| `tests/mutation-controls.sh` | Negative controls: builds twenty scratch variants FROM the local variant (`--pull=never --network=none`) and asserts the exact FAIL id set validate.sh must report and, for E8, the offender paths it must name. Builds images, so it is not part of `tests/run.sh`. |
 
 ## validate.sh
 
@@ -85,7 +85,10 @@ validate.sh --self-test
 Every container that runs runs with `--network=none --pull=never --read-only --cap-drop=ALL --security-opt=no-new-privileges`,
 a tmpfs `/tmp` and the image's own user. E8 and E11 run no image code at all: they `create` a container (never started,
 `--network=none --pull=never`), `export` its root filesystem and read the tar on the host with a short Python program
-(standard library only, `-I`; through `uv run --no-project --offline` when uv is present, else `python3`). An image that is not already in the local store is a FAIL. No kubeconfig, credential or secret is read
+(standard library only, `-I`; through `uv run --no-project --offline` when that starts a Python, else `python3`; each
+candidate is probed with `-c pass`). The reader caps its own address space at 1 GiB, the data it reads per wanted member at
+16 MiB, GNU long-name and pax headers at 64 KiB, names and link targets at 4096 bytes and the member count at 500000, and
+fails with a named reason above any of them. An image that is not already in the local store is a FAIL. No kubeconfig, credential or secret is read
 or mounted. Each run is bounded by 60 s, the same bound as the D2 X5 exec (`--timeout 60`), which covers the probe's two 15 s
 connect timeouts. Output is one PASS/FAIL/SKIP/INFO line per check, every check id is unique, and the PASS/FAIL/SKIP totals
 count check lines; exit 1 on any FAIL.
@@ -110,7 +113,7 @@ count check lines; exit 1 on any FAIL.
 | E8 | every path the added layer adds, removes or changes is allowed by the rules below; both exports must be read to the end |
 | E9 | `md5sum -c --strict` of each pin's files against its dpkg `.md5sums`. A file is skipped only if it is absent from disk AND matches the image's own dpkg `path-exclude` patterns and no `path-include` pattern; every skipped path must lie under `/usr/share/{doc,man,info,locale,lintian}/`, and the number skipped per pin must equal the pinned count (libexpat1 3, libpython3.13-minimal 3, python3-minimal 5, python3.13-minimal 4). Skipped paths are saved as `e9-skipped.tsv` |
 | E10 | each pin's conffiles (dpkg status `Conffiles:` hashes, at least `/etc/python3.13/sitecustomize.py`) are unmodified |
-| E11 | from the export (no image code): the sha256 of each pin's `.list` and `.md5sums` equals the pinned value, and the non-directory `.list` entries without a `.md5sums` line are exactly the eight pinned ones (five symlinks, the conffile, one path-excluded man-page symlink). Observed values are saved as `e11-observed.txt` |
+| E11 | from the export (no image code): the sha256 of each pin's `.list` and `.md5sums` and of the conffile `/etc/python3.13/sitecustomize.py` equals the pinned value, and the non-directory `.list` entries without a `.md5sums` line are exactly the eight pinned ones with their types and symlink targets (five symlinks, the conffile, one path-excluded man-page symlink). Observed values are saved as `e11-observed.txt` |
 | T1 | `counter.sh /tmp/out` (the S-B argv form) writes `identity`: pid, start equal to the live `/proc/<pid>/stat` starttime, 16-hex nonce |
 | T2a | while it runs, `/proc/<pid>/exe` is `/usr/bin/bash` and argv[1] is `/usr/local/bin/counter.sh` (E1 `E1_EXE_COUNTER`) |
 | T2b | the counter process uid is 1000 |
@@ -130,7 +133,9 @@ count check lines; exit 1 on any FAIL.
 mtime in whole seconds and link target of every path; a directory's mtime is not compared because it changes whenever an
 entry is added below it; a tar hard link is listed as a regular file with its target's size) and compares them path by path.
 It leaves out `/proc`, `/sys`, `/dev`, `/run/secrets` and the files an engine adds per container (`/etc/hosts`,
-`/etc/hostname`, `/etc/resolv.conf`, `/run/.containerenv`, `/.dockerenv`); `/tmp` is now included. A failed create or export,
+`/etc/hostname`, `/etc/resolv.conf`, `/run/.containerenv`, `/.dockerenv`); `/tmp` is now included. The skip is symmetric (the
+same paths are left out of both listings), so it is a coverage limit: a layer that adds or changes something below `/proc`,
+`/sys`, `/dev` or `/run/secrets`, or one of those five files, is not seen by E8. A failed create or export,
 a stream that ends before the last member's data and the end-of-archive blocks, or any row without exactly seven fields fails
 E8. The dpkg-owned set comes from the same export (each pin's `.list`), and E11 pins those `.list` files.
 
@@ -150,11 +155,14 @@ of them gets it back only by exact name after review. `VALIDATE_KEEP_DIR=<dir>` 
 `e8-offenders.tsv`, the two `ldconfig -p` outputs, `e9-skipped.tsv` and `e11-observed.txt`.
 
 **Integrity (E9, E10, E11) and its limits.** E9 and E10 check the pins' files against the hashes dpkg recorded, and E11 pins
-those records themselves: a layer that appends a path to a pin's `.list` (which E8 would otherwise accept as dpkg-owned) or
-rewrites a `.md5sums` changes a pinned sha256. E11's values hold only for exactly these four package versions and go stale
-with the version pins; refresh them from `e11-observed.txt` of a reviewed build. Remaining limits: E9 and E10 run `md5sum`
-and `dpkg-query` inside the image (image code), the conffile hashes in `/var/lib/dpkg/status` are not pinned (E10 trusts
-them; `status` is an allowed state file), and E8b trusts the image's own `ldconfig -p`.
+those records and the files no hash covers, from the export: a layer that appends a path to a pin's `.list` (which E8 would
+otherwise accept as dpkg-owned), rewrites a `.md5sums`, retargets one of the five symlinks, or changes the conffile together
+with its hash in `/var/lib/dpkg/status` changes a pinned value. The `.list`/`.md5sums` values and the symlink targets hold only
+for exactly these four package versions and go stale with the version pins; refresh them from `e11-observed.txt` of a
+reviewed build. The conffile value is the sha256 of `/etc/python3.13/sitecustomize.py` in the data archive of
+`libpython3.13-minimal_3.13.5-2+deb13u5_amd64.deb` (155 bytes; the package whose `.list` and `conffiles` name it), so it does
+not depend on the built image. Remaining limits: E9 and E10 run `md5sum` and `dpkg-query` inside the image (image code), and
+E8b trusts the image's own `ldconfig -p`.
 
 **E8 listing method.** An earlier revision listed the filesystem by running `find` inside the image as uid 0, which needed
 `DAC_READ_SEARCH` for apt's `_apt`-owned 0700 `archives/partial`. That ran image code with a capability that also allows
@@ -199,8 +207,8 @@ experiments/exp-009/counter-image/validate.sh ghcr.io/jlaska/herdrnetes-exec@sha
 # the variant against the base. Expected: every check PASS; exit 0
 VALIDATE_KEEP_DIR=<scratch dir>/e8 experiments/exp-009/counter-image/validate.sh --base ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16 localhost/exp009-counter:local
 
-# negative controls (builds eighteen localhost/exp009-mut-*:local images FROM the variant with --pull=never --network=none,
-# validates each against the base, removes them at the end; outputs and E8 files kept in OUT_DIR). Expected: PASS 18 / FAIL 0
+# negative controls (builds twenty localhost/exp009-mut-*:local images FROM the variant with --pull=never --network=none,
+# validates each against the base, removes them at the end; outputs and E8 files kept in OUT_DIR). Expected: PASS 20 / FAIL 0
 OUT_DIR=<scratch dir> experiments/exp-009/counter-image/tests/mutation-controls.sh
 ```
 
@@ -214,7 +222,10 @@ Local validation by the orchestrating agent on 2026-12-05 (UTC), on a Fedora 44 
 base anonymously by digest. Every `validate.sh` container ran with `--network=none --pull=never`. A local build id is **not** a
 publication digest: only the digest that the owner-dispatched workflow pushes may be pinned.
 
-These values are from the current revision (`7ce47ba` onward). The Containerfile is unchanged since `f05d8d7`. validate.sh
+These values are from `7ce47ba` (recorded in `2769bb0`). The next revision pins the conffile's sha256 and the symlink
+targets in E11, bounds the export reader's memory, probes the Python it uses and adds two mutants (20 in all); validate.sh
+and `tests/mutation-controls.sh` must be re-run on the same image, so new results are pending. Expected: variant 37/0/0, base
+14/14/8, mutation controls 20/0. The Containerfile is unchanged since `f05d8d7`. validate.sh
 uses the `create` + `export` listing (no image code) for E8 and E11, plus E8b, E9 (with skip constraints and pinned counts)
 and E10. PASS/FAIL/SKIP figures count recorded check **lines**, not unique ids. Earlier results are superseded:
 - `7a2902b`: variant 28/0/0, base 14/7/4;
@@ -260,11 +271,11 @@ marker (allowed), a non-empty marker and another file under `/var/lib/python` (b
 | Published digest (after the workflow) | pending publication |
 | validate.sh against the published digest (hard gate before any pin) | pending publication |
 
-Offline checks on the export-listing revision (Fedora 44, shellcheck 0.11.0, pyyaml through `uv --offline`): `tests/run.sh`
-`PASS 79 / FAIL 0 / SKIP 0`; `validate.sh --self-test` `PASS 38 / FAIL 0 / SKIP 1`, including the export reader on a tar
-built from a scratch tree (symlink, hard link, escaped tab, left-out paths, `.list` sha256, unhashed entries, and a stream
-cut short at several offsets) (the SKIP is the repo-copy comparison,
-because this `main` predates PR #68; the comparison against git object `c45def3` passed). Deliberate mutations of scratch copies,
+Offline checks on the current revision (Fedora 44, shellcheck 0.11.0, pyyaml through `uv --offline`): `tests/run.sh`
+`PASS 79 / FAIL 0 / SKIP 0`; `validate.sh --self-test` `PASS 41 / FAIL 0 / SKIP 1`, including the export reader on a tar built from a
+scratch tree (symlink with its target, hard link, escaped tab, left-out paths, `.list` sha256, an extra hashed file, unhashed
+entries, a stream cut short, a wanted member above the size cap and an oversized long-name header). The SKIP is the repo-copy
+parser comparison, because this `main` predates PR #68; the comparison against git object `c45def3` passed). Deliberate mutations of scratch copies,
 each caught by `tests/run.sh` and not committed: base by tag, a wildcard python3 pin, an added `push` trigger, login before
 validation, a disabled SOURCE_SHA check, an added ENTRYPOINT, a removed `refs/heads/main` check, a removed ancestry check, a
 tag check that accepts any error, and `set -eu` without pipefail in the push steps. The re-validate step is also executed
@@ -367,6 +378,11 @@ Decision: approve / decline: ________   SOURCE_SHA: ____________________________
   version, so the CI docker build is expected to match; if it does not, E11 fails before any push.
 - The export listing has not run against a real engine. Its first real run is the next local validation; podman or docker
   `export` of a created container may include engine-made paths not in the skip list, which would show as named E8 offenders.
+- The reader's header caps override CPython's private `TarInfo._proc_gnulong` and `_proc_pax` (present in 3.8 to 3.13). If
+  a future Python renames them, the overrides are silently unused and only the 1 GiB address-space limit and the name, member
+  and data caps remain.
+- The two new mutants (`symlink-retarget`, `conffile-and-status`) and the changed expectation for `conffile` (now E10 E11)
+  have not been built.
 - E9's exclusion matching uses shell `case` patterns, where `*` also matches `/`. That is the same as dpkg's fnmatch
   without `FNM_PATHNAME`. A file that is excluded but present on disk is still checked.
 - A pin at a different version (E5a–E5d) cannot be built offline and has no mutant.

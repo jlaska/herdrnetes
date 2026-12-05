@@ -71,12 +71,12 @@ else skip "pyyaml not available offline (structural YAML checks)"; STEPS=$(sed -
 pos() { grep -n -x -F -e "$1" <<<"$STEPS" | head -n 1 | cut -d: -f1; }
 ORDER=('Refuse a non-main dispatch or a placeholder SOURCE_SHA' 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
   'Verify the checkout is the pinned source commit on main' 'Verify the Containerfile base pin equals BASE_IMAGE'
-  'Pull the base image (anonymous, by digest, before any login)' 'Build' 'Validate (validate.sh)'
+  'Pull the base image (anonymous, by digest, before any login)' 'Build' 'Host Python for validate.sh' 'Validate (validate.sh)'
   'Refuse an existing tag (anonymous, before login)' 'Log in to GHCR (GITHUB_TOKEN)' 'Push and report digest'
   'Re-validate the published digest (empty local store, anonymous pull by digest)')
 got=; for st in "${ORDER[@]}"; do got="$got $(pos "$st")"; done
-chk "steps, in this exact order: main/placeholder refusal, checkout, verify on main, base pin, base pull, build, validate, tag-free check, login, push, re-validate" \
-  " 1 2 3 4 5 6 7 8 9 10 11|11" "$got|$(grep -c . <<<"$STEPS")"
+chk "steps, in this exact order: main/placeholder refusal, checkout, verify on main, base pin, base pull, build, host python, validate, tag-free check, login, push, re-validate" \
+  " 1 2 3 4 5 6 7 8 9 10 11 12|12" "$got|$(grep -c . <<<"$STEPS")"
 chk "no always(), continue-on-error or if: anywhere" 0 "$(grep -c -E 'always\(\)|continue-on-error|^ +if:' "$WF")"
 chk "the only secret is GITHUB_TOKEN" "secrets.GITHUB_TOKEN" "$(grep -o -E 'secrets\.[A-Za-z_]+' "$WF" | sort -u | tr '\n' ' ' | sed 's/ $//')"
 chk "docker login appears once, in the login step, after validation" 1 "$(grep -c 'docker login' "$WF")"
@@ -153,8 +153,8 @@ chk "HARDEN has --network=none and --pull=never" 1 "$(grep -c -E '^HARDEN=\(--ne
 chk "every container run uses HARDEN" "$(grep -c -E '"\$ENGINE" run ' <<<"$code")" "$(grep -E '"\$ENGINE" run ' <<<"$code" | grep -c -F '"${HARDEN[@]}"')"
 chk "E8/E11 listings: create (--network=none --pull=never), export, rm; never started, no uid 0, no added capability" "1 1|0" \
   "$(grep -c -E '"\$ENGINE" create --name "\$c" --network=none --pull=never "\$1"' <<<"$code") $(grep -c -E '"\$ENGINE" export "\$c" \| "\$\{PYRUN\[@\]\}"' <<<"$code")|$(grep -c -E '"\$ENGINE" +start\b|--user 0|--cap-add|LISTFLAGS|LISTSH' <<<"$code")"
-chk "dpkg database pins: 8 sha256 values, 8 unhashed entries, 4 excluded counts" "8 8 4" \
-  "$(grep -c -E '^  \[/var/lib/dpkg/info/[a-z0-9.+:-]+\.(list|md5sums)\]=[0-9a-f]{64}$' "$V") $(sed -n "/^PIN_NOMD5='/,/'$/p" "$V" | grep -c -E $'\t(l|f|absent)\t/') $(grep -o -E '\[[a-z0-9.+-]+\]=[0-9]+' <<<"$(grep '^declare -A PIN_EXCLUDED=' "$V")" | wc -l)"
+chk "dpkg database pins: 8 .list/.md5sums sha256 values + the conffile, 8 unhashed entries with targets, 4 excluded counts" "8 1 8 4" \
+  "$(grep -c -E '^  \[/var/lib/dpkg/info/[a-z0-9.+:-]+\.(list|md5sums)\]=[0-9a-f]{64}$' "$V") $(grep -c -E '^  \[/etc/python3\.13/sitecustomize\.py\]=[0-9a-f]{64}$' "$V") $(sed -n "/^PIN_NOMD5='/,/'$/p" "$V" | grep -c -E $'\t(l\t[^\t-][^\t]*|f\t-|absent\t-)\t/') $(grep -o -E '\[[a-z0-9.+-]+\]=[0-9]+' <<<"$(grep '^declare -A PIN_EXCLUDED=' "$V")" | wc -l)"
 chk "no engine pull, login, push, build or load" 0 "$(grep -c -E '"\$ENGINE" +(pull|login|push|build|load|import|tag)\b|(docker|podman) +(pull|login|push)\b' <<<"$code")"
 chk "repo copies compared: exp-006 counter.sh and entrypoint.sh" 2 "$(grep -c -E 'sha256sum "\$EXP006/(counter|entrypoint)\.sh"' <<<"$code" | awk '{print $1 * 2}')"
 o=$(env -i PATH="$PATH" HOME="${HOME:-/nonexistent}" VALIDATE_GIT="${VALIDATE_GIT:-git}" bash "$V" --self-test 2>&1); r=$?
@@ -169,7 +169,7 @@ bash -n "$M" && ok "bash -n mutation-controls.sh" || bad "bash -n mutation-contr
 chk "every build is podman build --pull=never --network=none" "$(grep -c -E '(podman|docker) build' <<<"$mc")" "$(grep -c -E 'podman build --pull=never --network=none ' <<<"$mc")"
 chk "no pull, push, login or run outside validate.sh" 0 "$(grep -c -E '(podman|docker) +(pull|push|login|run)\b' <<<"$mc")"
 chk "mutants build FROM the local variant only" 1 "$(grep -c -F "printf 'FROM %s\n%s\n' \"\$VARIANT\"" <<<"$mc")"
-chk "eighteen mutants, the control expecting no FAIL" "control counter-byte counter-tick extra-file user-root entrypoint extra-pkg pyc-planted base-modified etc-new state-drop conffile excluded-recreated owned-modified delete-pinned hide-exclude empty-md5sums list-append|" "$(sed -n "s/^NAMES='\(.*\)'$/\1/p" "$M")|$(sed -n "s/^EXPECT\[control\]='\(.*\)'$/\1/p" "$M")"
+chk "twenty mutants, the control expecting no FAIL" "control counter-byte counter-tick extra-file user-root entrypoint extra-pkg pyc-planted base-modified etc-new state-drop conffile excluded-recreated owned-modified delete-pinned hide-exclude empty-md5sums list-append symlink-retarget conffile-and-status|" "$(sed -n "s/^NAMES='\(.*\)'$/\1/p" "$M")|$(sed -n "s/^EXPECT\[control\]='\(.*\)'$/\1/p" "$M")"
 
 echo "-- historical pins unchanged"
 chk "D1 counter pin (sandbox-counter.env)" 1 "$(grep -c -x 'COUNTER_IMG=ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16' "$R/experiments/exp-008/stage-d/k8s/sandbox-counter.env")"

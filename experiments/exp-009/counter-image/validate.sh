@@ -241,9 +241,29 @@ ocsf_records() { # ocsf_records <binary path> <epoch> -> one synthetic DENIED re
 # have no .md5sums entry with their type (E11), and `__exp009_tar_ok <members>` only after the whole stream was read.
 # A truncated or unreadable stream exits non-zero and has no tar_ok line; either fails E8/E11.
 IFS= read -r -d '' TARLIST_PY <<'PY' || true
-import hashlib, sys, tarfile
-pins = sys.argv[1:]
-want = {}
+import hashlib, os, resource, sys, tarfile
+# Bounds for untrusted input. The address-space limit is set here, in the reader itself, so it applies the same way whether
+# it was started by uv or by python3 (an outer `ulimit -v` would also constrain uv's own process).
+MAX_AS = int(os.environ.get("TARLIST_MAX_AS", 1 << 30))          # 1 GiB address space for this process
+MAX_MEMBER = int(os.environ.get("TARLIST_MAX_MEMBER", 16 << 20))  # largest member whose data is read (wanted files)
+MAX_HDR = int(os.environ.get("TARLIST_MAX_HDR", 64 << 10))        # largest GNU longname/longlink or pax header block
+MAX_NAME = 4096                                                    # longest member name or link target
+MAX_MEMBERS = 500000                                               # most members in one export
+soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+lim = MAX_AS if hard == resource.RLIM_INFINITY else min(MAX_AS, hard)
+resource.setrlimit(resource.RLIMIT_AS, (lim, hard))
+class Capped(tarfile.TarInfo):  # refuse oversized extended headers before tarfile reads them into memory
+    def _proc_gnulong(self, tf):
+        if self.size > MAX_HDR:
+            sys.exit("tarlist: GNU long name/link header of %d bytes (cap %d)" % (self.size, MAX_HDR))
+        return super()._proc_gnulong(tf)
+    def _proc_pax(self, tf):
+        if self.size > MAX_HDR:
+            sys.exit("tarlist: pax header of %d bytes (cap %d)" % (self.size, MAX_HDR))
+        return super()._proc_pax(tf)
+args = sys.argv[1:]
+pins = [a for a in args if not a.startswith("+")]
+want = {a[1:]: "extra" for a in args if a.startswith("+")}  # +<path>: an extra file to hash (E11)
 for p in pins:
     for nm in (p, p + ":amd64"):
         for sfx in (".list", ".md5sums"):
@@ -266,9 +286,14 @@ class Counted:  # counts the bytes read, so that a stream cut short inside a mem
         return b
 src = Counted(sys.stdin.buffer)
 out = sys.stdout
-types, sizes, data, n = {}, {}, {}, 0
-with tarfile.open(fileobj=src, mode="r|") as tf:
+types, sizes, links, data, n = {}, {}, {}, {}, 0
+with tarfile.open(fileobj=src, mode="r|", tarinfo=Capped) as tf:
     for m in tf:
+        tf.members = []  # stream mode would otherwise keep every TarInfo
+        if len(m.name) > MAX_NAME or len(m.linkname) > MAX_NAME:
+            sys.exit("tarlist: member name or link target longer than %d" % MAX_NAME)
+        if n >= MAX_MEMBERS:
+            sys.exit("tarlist: more than %d members" % MAX_MEMBERS)
         path = norm(m.name)
         if path in skip_exact or any(path == t or path.startswith(t + "/") for t in skip_tree):
             continue
@@ -282,6 +307,8 @@ with tarfile.open(fileobj=src, mode="r|") as tf:
             t, size, link = "f", m.size, ""
             sizes[path] = m.size
             if path in want:
+                if m.size > MAX_MEMBER:
+                    sys.exit("tarlist: wanted member %s is %d bytes (cap %d)" % (path, m.size, MAX_MEMBER))
                 data[path] = tf.extractfile(m).read()
         elif m.islnk():
             t, size, link = "f", sizes.get(norm(m.linkname), -1), ""
@@ -289,6 +316,7 @@ with tarfile.open(fileobj=src, mode="r|") as tf:
                 data[path] = None
         elif m.issym():
             t, size, link = "l", 0, m.linkname
+            links[path] = m.linkname
             if path in want:
                 data[path] = None
         else:
@@ -311,7 +339,7 @@ for p in pins:
     lst = [x for x in lst if x is not None]
     md5 = [x for x in md5 if x is not None]
     if len(lst) != 1 or len(md5) != 1:
-        out.write("__exp009_nomd5 %s\tdb-files-missing-or-ambiguous\t-\n" % p)
+        out.write("__exp009_nomd5 %s\tdb-files-missing-or-ambiguous\t-\t-\n" % p)
         continue
     entries = lst[0].decode("utf-8", "surrogateescape").splitlines()
     for e in entries:
@@ -320,15 +348,17 @@ for p in pins:
     for e in entries:
         if e in ("/.", "") or e in hashed or types.get(e) == "d":
             continue
-        out.write("__exp009_nomd5 %s\t%s\t%s\n" % (p, types.get(e, "absent"), esc(e)))
+        out.write("__exp009_nomd5 %s\t%s\t%s\t%s\n" % (p, types.get(e, "absent"), esc(links.get(e, "-")), esc(e)))
 out.write("__exp009_tar_ok %d\n" % n)
 PY
-# pyrun_init: host Python for TARLIST_PY (uv if present, else python3; standard library only, isolated mode -I), and the
+# pyrun_init: host Python for TARLIST_PY (uv if it starts a Python, else python3; each probed with `-c pass`; standard
+# library only, isolated mode -I), and the
 # program written to $W/tarlist.py. PYRUN stays empty when neither exists, which fails E8 and E11.
 pyrun_init() {
   PYRUN=()
-  if command -v uv >/dev/null 2>&1; then PYRUN=(uv run --no-project --offline python -I)
-  elif command -v python3 >/dev/null 2>&1; then PYRUN=(python3 -I); fi
+  if command -v uv >/dev/null 2>&1 && uv run --no-project --offline python -I -c pass >/dev/null 2>&1; then
+    PYRUN=(uv run --no-project --offline python -I)
+  elif command -v python3 >/dev/null 2>&1 && python3 -I -c pass >/dev/null 2>&1; then PYRUN=(python3 -I); fi
   printf '%s' "$TARLIST_PY" >"$W/tarlist.py"
 }
 # layer_offenders <base listing> <image listing> <owned paths> <ld.so.cache ok: 1|0> -> one "<kind>\t<type>\t<path>" line
@@ -563,9 +593,20 @@ self_test() {
     ok_if X4 "export reader: sha256 of the .list" "$(sha256sum <"$t/var/lib/dpkg/info/python3-minimal.list" | cut -c1-16)" \
       [ "$(awk -F'\t' '$1 == "__exp009_hash /var/lib/dpkg/info/python3-minimal.list" {print $2}' "$W/t.out")" = "$(sha256sum <"$t/var/lib/dpkg/info/python3-minimal.list" | cut -d' ' -f1)" ]
     ok_if X4 "export reader: unhashed .list entries (symlink, absent) and the owned lines" "2 + 6" \
-      [ "$(sed -n 's/^__exp009_nomd5 //p' "$W/t.out" | sort | tr '\t\n' ' ;')|$(grep -c '^__exp009_owned ' "$W/t.out")" = "python3-minimal absent /usr/share/man/x.gz;python3-minimal l /usr/bin/python3;|6" ]
+      [ "$(sed -n 's/^__exp009_nomd5 //p' "$W/t.out" | sort | tr '\t\n' ' ;')|$(grep -c '^__exp009_owned ' "$W/t.out")" = "python3-minimal absent - /usr/share/man/x.gz;python3-minimal l python3.13 /usr/bin/python3;|6" ]
     head -c 2600 "$W/t.tar" >"$W/t-trunc.tar"; "${PYRUN[@]}" "$W/tarlist.py" python3-minimal <"$W/t-trunc.tar" >"$W/t2.out" 2>/dev/null; r=$?
     ok_if X4 "export reader: a truncated stream fails and has no tar_ok line" "rc=$r" [ "$(yn [ "$r" != 0 ])$(grep -c '^__exp009_tar_ok' "$W/t2.out")" = y0 ]
+    printf '%s\n' "$(head -c 3000 /dev/zero | tr '\0' x)" >>"$t/var/lib/dpkg/info/python3-minimal.md5sums"; tar -C "$t" -cf "$W/t3.tar" .
+    TARLIST_MAX_MEMBER=2048 "${PYRUN[@]}" "$W/tarlist.py" python3-minimal <"$W/t3.tar" >"$W/t3.out" 2>"$W/t3.err"; r=$?
+    ok_if X4 "export reader: a wanted member above the size cap fails with a named reason" "rc=$r $(head -n 1 "$W/t3.err")" \
+      [ "$(yn [ "$r" != 0 ])$(grep -c 'wanted member /var/lib/dpkg/info/python3-minimal.md5sums is' "$W/t3.err")$(grep -c '^__exp009_tar_ok' "$W/t3.out")" = y10 ]
+    ln=$(head -c 120 /dev/zero | tr '\0' n); mkdir -p "$t/usr/$ln/$ln"; printf 'z\n' >"$t/usr/$ln/$ln/$ln"; tar -C "$t" -cf "$W/t4.tar" .
+    TARLIST_MAX_HDR=200 "${PYRUN[@]}" "$W/tarlist.py" python3-minimal <"$W/t4.tar" >"$W/t4.out" 2>"$W/t4.err"; r=$?
+    ok_if X4 "export reader: an oversized long-name header fails with a named reason" "rc=$r $(head -n 1 "$W/t4.err")" \
+      [ "$(yn [ "$r" != 0 ])$(grep -c -E 'GNU long name/link header|pax header' "$W/t4.err")" = y1 ]
+    "${PYRUN[@]}" "$W/tarlist.py" python3-minimal "+/tmp/left" <"$W/t.tar" >"$W/t5.out" 2>/dev/null
+    ok_if X4 "export reader: +<path> adds an extra hashed file" "/tmp/left" \
+      [ "$(awk -F'\t' '$1 == "__exp009_hash /tmp/left" {print $2}' "$W/t5.out")" = "$(sha256sum <"$t/tmp/left" | cut -d' ' -f1)" ]
   fi
   # ldconfig comparison
   printf '3 libs found in cache\n\tlibc.so.6 (libc6,x86-64) => /lib/x86_64-linux-gnu/libc.so.6\n\tlibz.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libz.so.1\n' >"$W/ldb"
@@ -632,7 +673,10 @@ EXPECT_NAMES=$(sed 's/=.*//' <<<"$EXPECT_ADDED")
 # ---- dpkg database pins (E9, E11). They hold only for exactly the four package versions in PIN_DB_FOR and go stale with the
 # Containerfile's version pins: a version change needs new values (re-read them with VALIDATE_KEEP_DIR, e11-observed.txt).
 # .md5sums: sha256 of the control-archive md5sums of each .deb (dpkg installs it unchanged). .list: sha256 of the .list dpkg
-# wrote on the 2026-12-05 local build (read from that build's E8 run, VALIDATE_KEEP_DIR/owned, split per package).
+# wrote on the 2026-12-05 local build (read from that build's E8 run, VALIDATE_KEEP_DIR/owned, split per package); both were
+# confirmed by the next real run's e11-observed.txt. The conffile /etc/python3.13/sitecustomize.py: sha256 of the file in the
+# data archive of libpython3.13-minimal_3.13.5-2+deb13u5_amd64.deb (155 bytes), the package whose .list and conffiles name it;
+# E10 compares it with the hash in /var/lib/dpkg/status, which the layer may rewrite, so E11 pins it independently.
 PIN_DB_FOR='libexpat1=2.9.0-1~deb13u1 libpython3.13-minimal=3.13.5-2+deb13u5 python3-minimal=3.13.5-1 python3.13-minimal=3.13.5-2+deb13u5'
 declare -A PIN_DB_SHA256=(
   [/var/lib/dpkg/info/libexpat1:amd64.list]=80b4c958ed1358560964afeee740c76ec9c596c8c82fd8f33294cfa4ab655f66
@@ -643,16 +687,19 @@ declare -A PIN_DB_SHA256=(
   [/var/lib/dpkg/info/python3-minimal.md5sums]=7cb00240548dc5dd6e449cfdc8bf914ce9b22a75fc7264f85514cadcc71670ec
   [/var/lib/dpkg/info/python3.13-minimal.list]=00061ec987035184eeba25631ce5ea26d38a36524794be160b6556710c21d887
   [/var/lib/dpkg/info/python3.13-minimal.md5sums]=7b58089907b9dd6bdc5f0287e3e7a0ca46d5d6490540361984beedae15a11174
+  [/etc/python3.13/sitecustomize.py]=43d81125d92376b1a69d53a71126a041cc9a18d8080e92dea0a2ae23be138b1e
 )
-# the non-directory .list entries that have no .md5sums entry: symlinks, the conffile, and one path-excluded symlink (absent)
-PIN_NOMD5='libexpat1	l	/usr/lib/x86_64-linux-gnu/libexpat.so.1
-libexpat1	l	/usr/lib/x86_64-linux-gnu/libexpatw.so.1
-libpython3.13-minimal	f	/etc/python3.13/sitecustomize.py
-libpython3.13-minimal	l	/usr/lib/python3.13/_sysconfigdata__x86_64-linux-gnu.py
-libpython3.13-minimal	l	/usr/lib/python3.13/sitecustomize.py
-python3-minimal	absent	/usr/share/man/man1/python3.1.gz
-python3-minimal	l	/usr/bin/py3versions
-python3-minimal	l	/usr/bin/python3'
+CONFFILE=/etc/python3.13/sitecustomize.py
+# the non-directory .list entries that have no .md5sums entry: pin, type, symlink target ("-" if none), path. Five symlinks with
+# the targets their .deb data archives ship, the conffile, and one path-excluded man-page symlink (absent, so no target).
+PIN_NOMD5='libexpat1	l	libexpat.so.1.13.0	/usr/lib/x86_64-linux-gnu/libexpat.so.1
+libexpat1	l	libexpatw.so.1.13.0	/usr/lib/x86_64-linux-gnu/libexpatw.so.1
+libpython3.13-minimal	f	-	/etc/python3.13/sitecustomize.py
+libpython3.13-minimal	l	_sysconfigdata__linux_x86_64-linux-gnu.py	/usr/lib/python3.13/_sysconfigdata__x86_64-linux-gnu.py
+libpython3.13-minimal	l	/etc/python3.13/sitecustomize.py	/usr/lib/python3.13/sitecustomize.py
+python3-minimal	absent	-	/usr/share/man/man1/python3.1.gz
+python3-minimal	l	../share/python3/py3versions.py	/usr/bin/py3versions
+python3-minimal	l	python3.13	/usr/bin/python3'
 # .md5sums entries absent from disk because the base's dpkg path-exclude dropped them (observed 2026-12-05; E9)
 declare -A PIN_EXCLUDED=([libexpat1]=3 [libpython3.13-minimal]=3 [python3-minimal]=5 [python3.13-minimal]=4)
 rec INFO S0 "Containerfile pins (the exact expected added set)" "$(tr '\n' ' ' <<<"$EXPECT_ADDED")"
@@ -730,7 +777,7 @@ xlist() {
   [ "${#PYRUN[@]}" -gt 0 ] || return 1
   "$ENGINE" create --name "$c" --network=none --pull=never "$1" >/dev/null 2>&1 || return 1
   # shellcheck disable=SC2086 # EXPECT_NAMES is split into one argument per package
-  timeout "$RUN_TIMEOUT_S" "$ENGINE" export "$c" | "${PYRUN[@]}" "$W/tarlist.py" $EXPECT_NAMES >"$W/raw-$2" 2>"$W/raw-$2.err"
+  timeout "$RUN_TIMEOUT_S" "$ENGINE" export "$c" | "${PYRUN[@]}" "$W/tarlist.py" $EXPECT_NAMES "+$CONFFILE" >"$W/raw-$2" 2>"$W/raw-$2.err"
   rcs=${PIPESTATUS[*]}
   "$ENGINE" rm -f "$c" >/dev/null 2>&1
   grep -v '^__exp009_' "$W/raw-$2" >"$W/list-$2"; grep '^__exp009_' "$W/raw-$2" >"$W/meta-$2"
@@ -794,7 +841,7 @@ for f in "${!PIN_DB_SHA256[@]}"; do
 done
 nm=$(sed -n 's/^__exp009_nomd5 //p' <<<"$obs" | sort)
 [ "$nm" = "$(sort <<<"$PIN_NOMD5")" ] || e11="$e11 unhashed-list-entries-differ($(comm -3 <(sort <<<"$PIN_NOMD5") <(printf '%s\n' "$nm") | tr '\t\n' ' ;'))"
-ok_if E11 "sha256 of each pin's .list and .md5sums and the exact unhashed .list entries match the pins (from the export, no image code)" \
+ok_if E11 "sha256 of each pin's .list and .md5sums and of the conffile, and the exact unhashed .list entries with their symlink targets, match the pins (from the export, no image code)" \
   "${#PIN_DB_SHA256[@]} files, $(grep -c . <<<"$PIN_NOMD5") unhashed entries${e11:+; mismatch:$e11}" [ -z "$e11" ]
 
 # ---------------------------------------------------------------- T: counter.sh as S-B runs it (`counter.sh <outdir>`), stdin held open
