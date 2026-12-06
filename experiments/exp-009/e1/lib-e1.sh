@@ -717,7 +717,7 @@ e1_baseline_check() {
 # operator principal is not a platform admin, its exp008d membership. After the owner has revoked those or logged out, every operator listing
 # fails and a `final` would record listing errors (and, as the report uses the LATEST restoration-final-<k>, supersede a valid earlier record).
 # So, BEFORE any k is claimed or any inventory captured, one read-only probe with the form the residue inventory already uses. A failed probe
-# (rc != 0, an error/authentication/expiry/connection keyword on STDERR, or an error-message line shape on STDOUT) REFUSES (exit 4, no STOPPED
+# (rc != 0, an error/authentication/expiry/connection keyword on STDERR, or an error-message line shape on STDOUT: an optionally indented `Error:`, `Unable to ` or the OIDC credentials-missing line; a colon cannot occur in a sandbox name) REFUSES (exit 4, no STOPPED
 # entry: the final is repeatable once the owner can authenticate again) and records nothing but the per-attempt probe evidence. A client
 # timeout keeps its STOP behaviour (fail closed). stdout and stderr are captured separately because exp008d is shared: a legitimate sandbox row
 # may be named `error-svc`, `unable-x`, `forbidden-ws-sbx` or `my-unauthorized-sbx`, so stdout is matched only against error-MESSAGE line shapes
@@ -735,7 +735,7 @@ e1_final_probe() {
   case $rc in 124 | 137) stop "final: operator CLI listing timed out (client timeout, fail closed); nothing recorded" ;; esac
   if [ "$rc" != 0 ] \
     || sed -n '/^## stderr$/,$p' "$f" | sed 1d | grep -q -i -E 'error|unable|unauthenticated|unauthorized|forbidden|permission[ _]?denied|not[ _]member|credentials are missing|auth_failed|expired|failed to refresh|oidc|unavailable|could not connect|connection refused|deadline|login' \
-    || sed -n '/^## stdout$/,/^## stderr$/p' "$f" | grep -q -E '^(error|Error|ERROR)[: ]|^(unable|Unable) to |^OIDC credentials are missing'; then
+    || sed -n '/^## stdout$/,/^## stderr$/p' "$f" | grep -q -E '^[[:space:]]*(error|Error|ERROR):|^[[:space:]]*(unable|Unable) to |^[[:space:]]*OIDC credentials are missing'; then
     fail "final refused: operator CLI listing failed (authenticated inventory must precede operator credential revocation and logout); nothing recorded"
   fi
 }

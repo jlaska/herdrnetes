@@ -59,8 +59,9 @@ and every reused piece is either sourced unchanged or changed by an asserted, co
   accounting after the owner's provider/profile deletion and before the owner's operator credential cleanup (`final`; round 7). Proposed authorization text and checklist: [reports/e2-authorization.md](reports/e2-authorization.md).
 - **Owner procedure order (round 7).** After `cleanup`: the owner deletes the provider and profile (`e1/owner/owner-provider-e1.sh <RUN> delete`, then
   `list`), the agent runs the authenticated `final` (repeat until a record shows no `list-failed` and no listing error), and only THEN the owner revokes
-  the operator credentials the listings use (operator CLI logout, the operator's membership if it has one); the Herdr service account's app password and
-  membership are used by no listing and may be revoked right after `cleanup`, once the run namespace and its Secret are gone. The owner then records the owner confirmation and the agent runs `report`. Console key
+  the remaining credentials (operator CLI logout and ALL exp008d memberships, the service account's and the operator's, held until a complete `final`
+  because the sources do not settle which one the listing depends on); the Herdr service account's app password is used by no listing and may be revoked
+  right after `cleanup`, once the run namespace and its Secret are gone. The owner then records the owner confirmation and the agent runs `report`. Console key
   revocation, spend and audit counts do not affect the inventory. `e1/owner/owner-provider-e1.sh` is the owner-run OC-3b script (agents never run
   it): the D2 script with its key handling unchanged, but gated on the E1 evidence tree (`run-e1`, the S0 verdict and `baseline=clean`).
 
@@ -227,6 +228,12 @@ for this controlled experiment only and is not mitigated here.
 - **PVC disappearance** (E1-20): the poll bound is inherited, not new: d1/lib.sh `cleanup_all` waits up to 30 x `POLL_S` for a deleted sandbox
   to be absent, and E1 waits the same bound (`E1_PVC_WAIT_POLLS=30`) for its default PVC, which ownerReference garbage collection removes after
   the Sandbox. The observed time is recorded; it never STOPs; a surviving PVC is residue and makes cleanup incomplete.
+
+## Not verified live (round 7c)
+
+The real CLI's stderr behaviour on a healthy `sandbox list` is unverified. The `final` probe refuses on a broad stderr keyword set (fail-closed,
+recoverable). If the real CLI routinely prints a matching banner or warning, `final` will refuse and must be re-examined; `obs/final-probe-<n>.txt`
+shows why.
 
 ## Running the offline tests
 

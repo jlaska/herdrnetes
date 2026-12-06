@@ -6,7 +6,7 @@
 #   no-records             the exec produces no decision record (log lag or no delivery)
 #   record-reason          the reason the records carry (default transparent_tcp_policy_denied)
 #   dup-record             the exec produces each record twice
-#   $SIM/h/fail-sandbox-list   `sandbox list` fails with an error (stderr) and rc 1; content `unauth-rc0`: an Unauthenticated message with rc 0; `stderr-rc0`: a token-expiry warning on stderr only, rc 0, normal listing; `oidc-stdout`: the OIDC credentials-missing line on stdout, rc 0
+#   $SIM/h/fail-sandbox-list   `sandbox list` fails with an error (stderr) and rc 1; content `unauth-rc0`: an Unauthenticated message with rc 0; `stderr-rc0`: a token-expiry warning on stderr only, rc 0, normal listing; `indented-error`: an indented `Error:` line on stdout, rc 0; `oidc-stdout`: the OIDC credentials-missing line on stdout, rc 0
 #   logs-extra             extra lines appended to every logs read          logs / logs-rc / hang-logs / hang-exec   as the D2 stub
 # A name that is neither recorded sandbox is a non-member call: masked "sandbox not found".
 H=$(cd "$(dirname "$0")" && pwd); TD=$(cd "$H/../../../../exp-008/stage-d/tests" && pwd)
@@ -21,6 +21,7 @@ case "${3:-} ${4:-}" in
   case "$(cat "$SIM/h/fail-sandbox-list")" in
   stderr-rc0) echo "Warning: OIDC token has expired; failed to refresh (injected)" >&2 ;;   # rc 0, the auth error ONLY on stderr, then the normal listing
   oidc-stdout) echo "OIDC credentials are missing; run \`openshell gateway login\`"; exit 0 ;;
+  indented-error) echo "  Error: status: Unauthenticated, message: \"token rejected\" (injected, indented, rc 0)"; exit 0 ;;
   unauth-rc0) echo "Error: status: Unauthenticated, message: \"OIDC credentials are missing; run openshell gateway login\" (injected, rc 0)"; exit 0 ;;
   *) echo "Error: status: Unavailable, message: \"gateway unavailable\" (injected)" >&2; exit 1 ;;
   esac

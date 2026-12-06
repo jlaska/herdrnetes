@@ -764,7 +764,7 @@ chk "final whose listing prints an Unauthenticated message (rc 0) is refused too
 chk "  ...no inv/final-<k> directory" 0 "$(fin)"; chk "  ...no restoration-final-<k>" 0 "$(finr)"
 chk "  ...a second probe file; the first attempt's evidence is not overwritten" 2 "$(pr)"; has "  ...attempt 1 still shows its own rc" "attempt=1 rc=1" "$(cat "$Ee/obs/final-probe-1.txt")"
 chk "  ...obs/residue.txt is still byte-identical" "$RES0" "$(cksum <"$Ee/obs/residue.txt")"
-for m in stderr-rc0 oidc-stdout; do printf '%s' "$m" >"$SIM/h/fail-sandbox-list"; r=$(runstep final); RF=$(cat "$SC/step.out")
+for m in stderr-rc0 oidc-stdout indented-error; do printf '%s' "$m" >"$SIM/h/fail-sandbox-list"; r=$(runstep final); RF=$(cat "$SC/step.out")
   chk "final with the listing variant '$m' (rc 0) is refused (rc 4)" 4 "$r"; has "  ...the named refusal reason ($m)" "$RFS" "$RF"; chk "  ...no inv/final-<k> ($m)" 0 "$(fin)"; chk "  ...no restoration-final-<k> ($m)" 0 "$(finr)"; done
 rm -f "$SIM/h/fail-sandbox-list"; r=$(runstep final); CO=$(cat "$SC/step.out")
 chk "final with a working operator listing completes (rc 0)" 0 "$r"; chk "  ...restoration-final-1 written" 1 "$(finr)"; chk "  ...inv/final-1 claimed" 1 "$(fin)"
@@ -782,10 +782,10 @@ rm -f "$SIM/h/fail-sandbox-list"; r=$(runstep final); chk "the final accounting 
 # the probe's patterns (C-SF1): legitimate sandbox rows named with every keyword PASS; an empty listing PASSes; failures refuse
 pbe() { L1 stub-exec 'e1_final_probe; echo PROBE-OK' 2>&1 | tail -n 1; }
 rm -f "$SIM/h/fail-sandbox-list" "$SIM/h/sandboxes-extra"; chk "probe: an empty listing passes" PROBE-OK "$(pbe)"
-for w in error-svc unable-x forbidden-ws-sbx my-unauthorized-sbx unauthenticated-a permission-denied-a not-member-a credentials-are-missing-a auth_failed-a expired-a oidc-a unavailable-a login-a deadline-a; do
+for w in error Error error-svc unable-x forbidden-ws-sbx my-unauthorized-sbx unauthenticated-a permission-denied-a not-member-a credentials-are-missing-a auth_failed-a expired-a oidc-a unavailable-a login-a deadline-a; do
   printf '%s  Ready\nError-named-row-%s  Ready\n' "$w" "$w" >"$SIM/h/sandboxes-extra"; chk "probe: a sandbox row named $w passes (stdout is matched only against message line shapes)" PROBE-OK "$(pbe)"; done
 rm -f "$SIM/h/sandboxes-extra"
-for m in x stderr-rc0 oidc-stdout unauth-rc0; do printf '%s' "$m" >"$SIM/h/fail-sandbox-list"; o=$(pbe); [ "$o" != PROBE-OK ] && ok "probe: variant '$m' refuses" || bad "probe: variant '$m' passed"; done
+for m in x stderr-rc0 oidc-stdout unauth-rc0 indented-error; do printf '%s' "$m" >"$SIM/h/fail-sandbox-list"; o=$(pbe); [ "$o" != PROBE-OK ] && ok "probe: variant '$m' refuses" || bad "probe: variant '$m' passed"; done
 rm -f "$SIM/h/fail-sandbox-list"
 
 echo; echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"
