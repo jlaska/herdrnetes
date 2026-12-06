@@ -70,6 +70,38 @@ Nothing was disputed.
 
 Round 7 counts: E1 860/0/0 after round 7c (853 after round 7b, 819 after round 7; baseline 769/0/0 at `03e4068`), D2 685/0/0, D1 1739/0/2, scan 80/0/0, run sequentially under `env -i`. The D1, D2 and E1 goldens are unchanged (`git status` shows no golden modified); `git diff agent-https/main -- experiments/exp-008` is empty. One environmental note: the D1 suite asserts that `/tmp/x` does not exist; a stray file of that name (not created by this work) made that single assertion fail once, and D1 was re-run with the file moved aside and restored.
 
+## Round 8 (2026-12-05: #81 merged; counter-image publication readiness; offline only)
+
+- **Main merged.** #81 is squash-merged to main as `d7cfc4d73e39da554f26a2d8bcb6764807f699c1`, the approved publication `SOURCE_SHA`. Main was merged
+  into this branch at `2e18a84` without conflicts or history rewrite. The diff against main is the same 11 files under
+  `experiments/exp-009/{e1,tests/e1}`, and `git diff d7cfc4d HEAD -- experiments/exp-008` is empty. The `experiments/exp-009/counter-image/` tree
+  at `d7cfc4d` is identical to #81's reviewed head `4652ad1`.
+- **Reconciled (documentation only).**
+  - The README, the comment in `k8s/sandbox-counter-e1.env` and `e2-authorization.md` no longer say #81 is unmerged. This supersedes round 7
+    row 4's "after #81 merges".
+  - B1 now requires #80 and the counter pin commit; #81 is already on main.
+  - The counter-image prerequisite names `SOURCE_SHA` `d7cfc4d` and the one-line install diff, and says the published digest is pulled
+    anonymously.
+  - B3 states that the checklist marks item 7 (CLI logout) optional, but the approval record's `d2_owner_checklist_complete`
+    (`lib-e1.sh`) requires all seven, so it is required for E2. It also states that no owner evidence for any item is recorded on #39, #68
+    or #72.
+- **The counter pin is not changed.** `E1_COUNTER_IMG` is still the marked placeholder. The image is not published yet: the tag
+  `exp009-counter-py1` returns `manifest unknown` anonymously, and the workflow is not installed.
+- **Pre-publication checks at `d7cfc4d`:** `validate.sh --self-test` 41/0/0, including the D2 parser drift pin; `counter-image/tests/run.sh`
+  92/0/0.
+- **Review.** One independent Sonnet reviewer covered the owner publication instructions, the agent's post-publication gate script and
+  this reconciliation. No blocker. The confirmed SHOULD-FIXes are applied:
+  - the gate requires `PASS 37 / FAIL 0 / SKIP 0`, not only exit 0;
+  - the gate requires a clean, pinned validation checkout;
+  - podman pulls use an explicit empty `--authfile`;
+  - the local digest is checked;
+  - the owner instructions cover README approval step 5's records and say "set or confirm PUBLIC";
+  - the B3 wording is corrected.
+- **Counts at `2e18a84`** (sequential, `env -i`): E1 860/0/0, D2 685/0/0, D1 1739/0/2, scan 80/0/0. D1's first run was 1739/1/2: the only
+  FAIL was the known stray `/tmp/x` assertion (`tests/d1/run.sh:1160`). D1 was re-run with the file moved aside, and the file was
+  restored with sha256 and stat unchanged. The goldens are unchanged. The round 8 edits that follow are comment and documentation only;
+  the suites run again after the pin commit.
+
 ## Results
 
 | Suite | Result | Note |

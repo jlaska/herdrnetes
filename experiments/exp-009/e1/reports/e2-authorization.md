@@ -91,9 +91,9 @@ the owner confirmation record (B28) and `report` (B29). No other step is retried
 
 | # | Who | Step | Command or stage | Evidence | STOP point |
 |---|---|---|---|---|---|
-| B1 | owner | #80 (E1 harness) and #81 (counter image) merged, and the counter pin commit (B2 item 5) merged; the authorized commit is on main (#68, #69 and #78 are already on main) | GitHub; the owner checks `git branch --contains <COMMIT>` lists main | merge commits | missing: do not proceed |
+| B1 | owner | #80 (E1 harness) merged, and the counter pin commit (B2 item 5) merged; the authorized commit is on main (#68, #69, #78 and #81 (`d7cfc4d`) are already on main) | GitHub; the owner checks `git branch --contains <COMMIT>` lists main | merge commits | missing: do not proceed |
 | B2 | owner, agent | Counter image (PR #81) | see "Counter image prerequisite" below | workflow job summary, validate.sh output, the E1 pin commit | any failed gate: do not proceed |
-| B3 | owner | D2 owner checklist complete (OD-9g b): key revocation, spend confirmation, Authentik app password removal, membership removal, gateway generation check, t8(vii) counts, CLI logout | `experiments/exp-008/stage-d/d2/reports/owner-audit-checklist.md` | the owner's records | the approval record must attest it |
+| B3 | owner | D2 owner checklist complete (OD-9g b): key revocation, spend confirmation, Authentik app password removal, membership removal, gateway generation check, t8(vii) counts, CLI logout. The checklist marks item 7 (CLI logout) optional, but the approval record's `d2_owner_checklist_complete` requires all seven, so for E2 it is required (B7 then logs in afresh). As of 2026-12-05 the checklist lists every item OPEN and no owner evidence is recorded on #39, #68 or #72 | `experiments/exp-008/stage-d/d2/reports/owner-audit-checklist.md` | the owner's records | the approval record must attest it |
 | B4 | owner | `allow_driver_config` is disabled on the gateway (OD-9a) | owner, read-only, by the owner's own means | owner note | enabled: do not proceed |
 | B5 | owner | Approval record | owner writes `$HX/owner-approval-e1` (header `E1-approved-by-owner`, the 31 keys of `lib-e1.sh` `E1_KEYS`, mode 0600) and `$HX/site-d1.env` | the record (local) | the harness refuses any mismatch (`record:*`) |
 | B6 | agent | Offline regression at the authorized commit | `tests/e1/run.sh`, `exp-008/stage-d/tests/d2/run.sh`, `tests/d1/run.sh`, `tests/d1/scan.sh` (env -i) | suite counts | any FAIL |
@@ -129,13 +129,14 @@ owner-confirmed spend over $1.60 or $5; UNVERIFIED only when every STOP conditio
 
 ### Counter image prerequisite (B2)
 
-1. Agent (PR #81, once merged: `experiments/exp-009/counter-image/` on main): the image source, `validate.sh`, `tests/mutation-controls.sh` and an
+1. Agent (PR #81, squash-merged to main as `d7cfc4d73e39da554f26a2d8bcb6764807f699c1`, the approved publication `SOURCE_SHA`; `experiments/exp-009/counter-image/` on main): the image source, `validate.sh`, `tests/mutation-controls.sh` and an
    inactive publishing workflow. Before publication, `validate.sh` and the mutation controls have run only against a LOCAL build (results in the
    counter-image README).
-2. Owner: installs the inactive workflow and dispatches it (agents have no workflow scope).
+2. Owner: installs the inactive workflow as `.github/workflows/exp009-counter-image.yml` with `SOURCE_SHA: d7cfc4d73e39da554f26a2d8bcb6764807f699c1` (identical to the
+   proposed file except that line) and dispatches it on main (agents have no workflow scope).
 3. Workflow: builds, pushes `exp009-counter-py1` and re-validates the pushed digest itself. Its job summary is default-negative ("DO NOT
    PIN"). The digest is taken only from a job summary that also carries the "VALIDATED" line, never from a local build or a failed run.
-4. Owner or agent (on the owner's instruction): pulls that published digest and runs `experiments/exp-009/counter-image/validate.sh` (on main, after #81 merges)
+4. Owner or agent (on the owner's instruction): pulls that published digest anonymously (no registry credential) and runs `experiments/exp-009/counter-image/validate.sh` (on main at `d7cfc4d`)
    against it with `--base` set to the EXP-006 digest (`9c8fc9d0...7a16`). This is a hard gate: no pin unless it passes.
 5. Agent: pins the job-summary digest in `experiments/exp-009/e1/k8s/sandbox-counter-e1.env` in a reviewed commit; owner reviews and
    merges it. That commit must be on main before `<COMMIT>` is authorized.

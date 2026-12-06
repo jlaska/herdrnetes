@@ -34,7 +34,7 @@ and every reused piece is either sourced unchanged or changed by an asserted, co
 ## Owner decisions (owner instruction of 2026-12-05 on [#79](https://github.com/jlaska/herdrnetes/issues/79))
 
 - **OD-9f, counter image.** S-B uses a minimal EXP-009 counter image variant that adds `python3-minimal`; `counter.sh` and its behaviour are
-  preserved and historical pins are unchanged. It is built in PR #81 (branch `agent/exp009-counter-image`, not yet merged; `experiments/exp-009/counter-image/` on main once merged),
+  preserved and historical pins are unchanged. It is built from `experiments/exp-009/counter-image/` on main (PR #81, squash-merged as `d7cfc4d`, the publication `SOURCE_SHA`),
   image `ghcr.io/jlaska/herdrnetes-exec`, tag `exp009-counter-py1`, published only after owner approval. E1 reads the S-B image from its own
   `e1/k8s/sandbox-counter-e1.env` (exp-008's `sandbox-counter.env` is untouched); the file holds a marked placeholder digest until
   publication. The harness refuses a placeholder, a tag-only reference, the EXP-006 digest `9c8fc9d0...` and the agent image for S-B before
@@ -105,8 +105,8 @@ E1's S-B assumptions are read from `experiments/exp-006/exec-image/counter.sh`, 
   `E1_SB_GATE_MS` and `E1_SB_EDGE_WAIT_MS` rest on;
 - python3: the X5 probe runs `python3 -I` from PATH in both boundaries, and the supervisor's denial record must name a `.../python3[0-9.]*`
   binary (D2 regex); `python3-minimal` on Debian trixie provides `/usr/bin/python3` (-> `python3.13`). The C-06a variant does not use python.
-The offline evidence that the variant keeps these is `experiments/exp-009/counter-image/validate.sh` (added by PR #81; on main
-once #81 merges). The live create-b python3 preflight remains.
+The offline evidence that the variant keeps these is `experiments/exp-009/counter-image/validate.sh` (on main since PR #81,
+`d7cfc4d`). The live create-b python3 preflight remains.
 
 ## Change map
 
