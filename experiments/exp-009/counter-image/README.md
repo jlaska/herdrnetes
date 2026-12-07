@@ -1,6 +1,6 @@
 # EXP-009 counter image variant (python3-minimal)
 
-> **Status (2026-12-07): published and revalidated; pinned in E1 by #80, pending owner review.** Agent-generated. The owner-dispatched
+> **Status (2026-12-07): published and revalidated; pinned in E1 by #80, pending owner review and merge of #80.** Agent-generated. The owner-dispatched
 > publication run 47838397641 pushed `exp009-counter-py1` -> `sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c`,
 > and its post-push validation failed (E8, FIND-105). Its **DO NOT PIN** verdict stands. Under the owner's one-time recovery path A,
 > the read-only revalidation run 47888419080 reported **REVALIDATED** (37/0/0), and the agent's local podman gate gave 37/0/0
@@ -73,11 +73,11 @@ scripts, downloaded from `deb.debian.org/debian/pool/main/` and checked against 
 |---|---|
 | `Containerfile` | The variant (above). |
 | `validate.sh` | Offline validation of a locally present image (below). Never pulls, logs in or pushes. |
-| `proposed-workflow-exp009-counter-image.yml` | INACTIVE copy of the owner-dispatched build, validate, push and re-validate workflow. |
+| `proposed-workflow-exp009-counter-image.yml` | INACTIVE copy of the owner-dispatched build, validate, push and re-validate workflow. The owner's installed copy, `.github/workflows/exp009-counter-image.yml`, differs only on the `SOURCE_SHA` line and is disabled after run 47838397641. |
 | `tests/run.sh` | Offline lint of the files here: pins, workflow order and fail-closed steps (executed against shell-function stand-ins for `git` and `docker`), historical pins, hygiene. Runs no container. |
 | `tests/mutation-controls.sh` | Negative controls: builds twenty-two scratch variants FROM the local variant (`--pull=never --network=none`) and asserts the exact FAIL id set validate.sh must report and, for E8, the offender paths it must name. Builds images, so it is not part of `tests/run.sh`. |
 | `tests/docker-initlayer-emulation.sh` | Regression control for run 47838397641: runs the pre-fix and the fixed validate.sh with `--engine docker` against a shim that emulates Docker's init-layer `/etc/mtab` over podman (see "Publication run 47838397641"). Needs the images locally; not part of `tests/run.sh`. |
-| `proposed-workflow-exp009-counter-revalidate.yml` | INACTIVE copy of a proposed read-only workflow that re-validates the existing published digest with the fixed validate.sh on real Docker. It builds, logs in and pushes nothing. Not approved. |
+| `proposed-workflow-exp009-counter-revalidate.yml` | INACTIVE copy of a proposed read-only workflow that re-validates the existing published digest with the fixed validate.sh on real Docker. It builds, logs in and pushes nothing. The owner's installed copy, `.github/workflows/exp009-counter-revalidate.yml` (`SOURCE_SHA` `0b44804`), differs only on that line, ran once under path A (run 47888419080) and is disabled. |
 
 ## validate.sh
 
@@ -579,9 +579,11 @@ checkout at `0b448042cf796bb3e3c17a9594872bdd2c985098` (0 changed files; `valida
 creates in different seconds produced a false offender (run 47838397641: 36/1/0). Status, by evidence:
 - **Reproduced:** emulated with the pre-fix validator (`tests/docker-initlayer-emulation.sh`).
 - **Corrected:** #82 (`39061b9`). Only that exact row's mtime is no longer compared. Its type, mode, owner and target still are.
-- **Confirmed on the real engine:** run 47888419080, where Docker 28.0.4 created the Docker form for both containers
-  (`base=y image=y`) and E8 found 0 offenders.
+- **Observed on the real engine:** run 47888419080, where Docker 28.0.4 created the Docker form for both containers
+  (`base=y image=y`) and E8 found 0 offenders. This is one run on one engine version.
 - **Image's own `/etc/mtab` covered:** the added-layer gate on Docker, and the full comparison under podman (the agent gate above).
+- **Scope and limits:** the correction exempts only the mtime of the exact Docker form. Another engine or version that rewrites
+  another path would fail closed as a named E8 offender (see "Uncertain or untested").
 
 Historical verdicts are unchanged: 47838397641 failed, and correctly so under the validator of the time. The rule ("a digest that
 was pushed but failed re-validation is ... never pinned") was set aside only by the owner's explicit, one-time path A exception for
@@ -602,7 +604,10 @@ force only when the owner merges #80. Live use still needs separate E2 authoriza
 
 ## Uncertain or untested
 
-- *Historical (written before any run; see the three run sections above for what the real runner showed).* The workflow has not run. Its step scripts were executed offline against shell-function stand-ins for `git` and `docker`
+- *Historical: this whole bullet, including its sub-bullets, was written before any run.* Since then, the publication run
+  (47838397641) exercised the tag check, the push and the `.Id` comparison on a real runner, and the revalidation run (47888419080)
+  exercised the anonymous pulls, the `.Id` check and the `docker save` layer gate (see the three run sections above). Original
+  text: the workflow has not run. Its step scripts were executed offline against shell-function stand-ins for `git` and `docker`
   (`tests/run.sh`), not against GitHub, GHCR or a real docker daemon. In particular:
   - the tag check relies on `docker manifest inspect` answering a missing tag with "no such manifest" or "manifest unknown";
     any other answer fails the job closed, so an unexpected wording blocks the run rather than overwriting a tag;

@@ -294,7 +294,7 @@ only non-PASS is window-limited progress is not demonstrated.
 5. **E0 closure** (owner records "not enabled"), independent and first.
 6. S-B image has `python3`: **not met by the EXP-006 counter image**. Under OD-9f (a), it is met once the
    [#81](https://github.com/jlaska/herdrnetes/pull/81) variant has been published by the owner, has passed `validate.sh` against the
-   published digest and is pinned in E1 by a reviewed commit. **Status (2026-12-07):** the variant is published, and its digest passed
+   published digest and is pinned in E1 by a reviewed commit. **Status (2026-12-07, agent record):** the variant is published, and its digest passed
    `validate.sh` 37/0/0 on Docker (revalidation run 47888419080, owner path A, after FIND-105) and under podman (agent gate). It is
    pinned in [#80](https://github.com/jlaska/herdrnetes/pull/80). The prerequisite is met when the owner merges #80. Publication run
    47838397641's DO NOT PIN verdict is preserved.

@@ -93,7 +93,7 @@ the owner confirmation record (B28) and `report` (B29). No other step is retried
 | # | Who | Step | Command or stage | Evidence | STOP point |
 |---|---|---|---|---|---|
 | B1 | owner | #80 (E1 harness, which also carries the counter pin of B2 item 5) merged; the authorized commit is on main (#68, #69, #78, #81 (`d7cfc4d`), #82 (`39061b9`) and #83 (`0b44804`) are already on main) | GitHub; the owner checks `git branch --contains <COMMIT>` lists main | merge commits | missing: do not proceed |
-| B2 | owner, agent | Counter image (PR #81; items 1 to 5 done on 2026-12-07, item 5 in force when #80 merges) | see "Counter image prerequisite" below | workflow job summary, validate.sh output, the E1 pin commit | any failed gate: do not proceed |
+| B2 | owner, agent | Counter image (PR #81; items 1 to 4 done on 2026-12-07; item 5 prepared in #80, in force when the owner merges #80) | see "Counter image prerequisite" below | workflow job summary, validate.sh output, the E1 pin commit | any failed gate: do not proceed |
 | B3 | owner | D2 owner checklist complete (OD-9g b): key revocation, spend confirmation, Authentik app password removal, membership removal, gateway generation check, t8(vii) counts, CLI logout. The checklist marks item 7 (CLI logout) optional, but the approval record's `d2_owner_checklist_complete` requires all seven, so for E2 it is required (B7 then logs in afresh). As of 2026-12-05 the checklist lists every item OPEN and no owner evidence is recorded on #39, #68 or #72 | `experiments/exp-008/stage-d/d2/reports/owner-audit-checklist.md` | the owner's records | the approval record must attest it |
 | B4 | owner | `allow_driver_config` is disabled on the gateway (OD-9a) | owner, read-only, by the owner's own means | owner note | enabled: do not proceed |
 | B5 | owner | Approval record | owner writes `$HX/owner-approval-e1` (header `E1-approved-by-owner`, the 31 keys of `lib-e1.sh` `E1_KEYS`, mode 0600) and `$HX/site-d1.env` | the record (local) | the harness refuses any mismatch (`record:*`) |
@@ -142,7 +142,8 @@ owner-confirmed spend over $1.60 or $5; UNVERIFIED only when every STOP conditio
 5. Agent: pins the job-summary digest in `experiments/exp-009/e1/k8s/sandbox-counter-e1.env` in a reviewed commit; owner reviews and
    merges it. That commit must be on main before `<COMMIT>` is authorized.
 
-**Status (2026-12-07; agent record, grants nothing).** Items 1 to 4 ran with one recorded failure and an owner-approved recovery:
+**Status (2026-12-07; agent record, grants nothing).** Items 1 to 4 are done, with one recorded failure and an owner-approved recovery.
+Item 5 is prepared in #80:
 - Item 3: publication run 47838397641 pushed `exp009-counter-py1` -> `sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c`. Its post-push `validate.sh` gave 36/1/0 (E8, Docker
   init-layer `/etc/mtab`, FIND-105, a validator defect), so its summary stayed **DO NOT PIN**. That verdict stands.
 - The validator was corrected by #82 (`39061b9`), and the revalidation workflow by #83 (`0b44804`; run 47873397314 stopped before any pull).
@@ -151,7 +152,7 @@ owner-confirmed spend over $1.60 or $5; UNVERIFIED only when every STOP conditio
   `/etc/mtab` gate and gave `validate.sh --engine docker` **37/0/0**. Its summary says **REVALIDATED** for this digest.
 - Item 4: the agent's anonymous podman gate in a clean checkout at `0b44804` gave **37/0/0**. The tag still resolves to the
   digest, and the manifest bytes hash to it.
-- Item 5: #80 pins the digest. Both workflows are disabled.
+- Item 5: the pin commit is on #80's branch, not on main. It is in force only when the owner merges #80. Both workflows are disabled.
 
 Details: `experiments/exp-009/counter-image/README.md`, "Revalidation run 47888419080".
 
