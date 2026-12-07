@@ -196,7 +196,13 @@ ocsf_records() { # ocsf_records <binary path> <epoch> -> one synthetic DENIED re
 # in field 6), d directory, c/b/p device or fifo. Tabs, newlines and backslashes in names are escaped as \t, \n and \\.
 # Left out, as the engine adds or mounts them per container: /proc, /sys, /dev, /run/secrets (and below), /etc/hosts,
 # /etc/hostname, /etc/resolv.conf, /run/.containerenv, /.dockerenv. Unlike the old runtime listing, /tmp is included (a
-# never-started container has no tmpfs there). It also prints, as `__exp009_*` lines: the sha256 of each pin's .list and
+# never-started container has no tmpfs there). One engine-made row is kept but printed without its mtime: Docker's init
+# layer (moby daemon/initlayer, v28.0.4) unlinks /etc/mtab and recreates it per `create` as a symlink to /proc/mounts, with
+# the create time as its mtime, so a base and an image created in different seconds differed only there (publication run
+# 47838397641, 2026-12-07). Exactly a symlink /etc/mtab whose target is exactly /proc/mounts prints "-" as its mtime and a
+# `__exp009_engine_mtab` line; its type, mode, owner and target are still compared. Any other /etc/mtab (for example the
+# image's own ../proc/self/mounts, as podman exports it) is printed and compared in full. Under Docker the image's own
+# /etc/mtab is therefore not visible to E8 at all (the engine replaces it); podman's export shows it. It also prints, as `__exp009_*` lines: the sha256 of each pin's .list and
 # .md5sums (E11), the lines of each pin's .list (the dpkg-owned set used by E8), each pin's non-directory .list entries that
 # have no .md5sums entry with their type (E11), and `__exp009_tar_ok <members>` only after the whole stream was read.
 # A truncated or unreadable stream exits non-zero and has no tar_ok line; either fails E8/E11.
@@ -246,7 +252,7 @@ class Counted:  # counts the bytes read, so that a stream cut short inside a mem
         return b
 src = Counted(sys.stdin.buffer)
 out = sys.stdout
-types, sizes, links, data, n = {}, {}, {}, {}, 0
+types, sizes, links, data, n, engine_mtab = {}, {}, {}, {}, 0, 0
 with tarfile.open(fileobj=src, mode="r|", tarinfo=Capped) as tf:
     for m in tf:
         tf.members = []  # stream mode would otherwise keep every TarInfo
@@ -279,6 +285,11 @@ with tarfile.open(fileobj=src, mode="r|", tarinfo=Capped) as tf:
             links[path] = m.linkname
             if path in want:
                 data[path] = None
+            if path == "/etc/mtab" and m.linkname == "/proc/mounts":  # Docker init layer, made per create (see above)
+                engine_mtab = 1
+                types[path] = t
+                out.write("l\t%s\t%s\t0\t-\t%s\t%s\n" % (mode, own, esc(link), esc(path)))
+                continue
         else:
             t = "c" if m.ischr() else "b" if m.isblk() else "p" if m.isfifo() else "?"
             size, link = 0, ""
@@ -309,6 +320,8 @@ for p in pins:
         if e in ("/.", "") or e in hashed or types.get(e) == "d":
             continue
         out.write("__exp009_nomd5 %s\t%s\t%s\t%s\n" % (p, types.get(e, "absent"), esc(links.get(e, "-")), esc(e)))
+if engine_mtab:
+    out.write("__exp009_engine_mtab /proc/mounts\n")
 out.write("__exp009_tar_ok %d\n" % n)
 PY
 # pyrun_init: host Python for TARLIST_PY (uv if it starts a Python, else python3; each probed with `-c pass`; standard
@@ -558,6 +571,31 @@ self_test() {
     "${PYRUN[@]}" "$W/tarlist.py" python3-minimal "+/tmp/left" <"$W/t.tar" >"$W/t5.out" 2>/dev/null
     ok_if X4 "export reader: +<path> adds an extra hashed file" "/tmp/left" \
       [ "$(awk -F'\t' '$1 == "__exp009_hash /tmp/left" {print $2}' "$W/t5.out")" = "$(sha256sum <"$t/tmp/left" | cut -d' ' -f1)" ]
+    # /etc/mtab (publication run 47838397641): Docker's init layer recreates it per create as a symlink to /proc/mounts with
+    # the create time as mtime. The reader drops only that row's mtime; every other /etc/mtab keeps it. mt <target> <mtime>
+    # <tar> [path]: a scratch tree whose only member of interest is <path> (default etc/mtab) -> <target> with that mtime.
+    mt() { local d=$W/mt-$RANDOM; mkdir -p "$d/etc"; ln -s "$1" "$d/${4:-etc/mtab}"; touch -h -d "@$2" "$d/${4:-etc/mtab}"; tar -C "$d" -cf "$3" .; rm -rf "$d"; }
+    mtrow() { "${PYRUN[@]}" "$W/tarlist.py" python3-minimal <"$1" | grep -P "\t${2:-/etc/mtab}$"; }
+    mt /proc/mounts 1765116540 "$W/m1.tar"; mt /proc/mounts 1765116601 "$W/m2.tar"
+    ok_if X4 "export reader: the Docker init-layer /etc/mtab (-> /proc/mounts) is printed without its mtime and flagged" "$(mtrow "$W/m1.tar" | tr '\t' ' ')" \
+      [ "$(mtrow "$W/m1.tar" | cut -f1,4-7 | tr '\t' ' ')|$("${PYRUN[@]}" "$W/tarlist.py" python3-minimal <"$W/m1.tar" | grep -c '^__exp009_engine_mtab /proc/mounts$')" = "l 0 - /proc/mounts /etc/mtab|1" ]
+    mt ../proc/self/mounts 1765116540 "$W/m3.tar"; mt /proc/mounts 1765116540 "$W/m4.tar" etc/mtab2
+    ok_if X4 "export reader: any other /etc/mtab target, and another path -> /proc/mounts, keep their mtime and are not flagged" "$(mtrow "$W/m3.tar" | cut -f5,6 | tr '\t' ' '); $(mtrow "$W/m4.tar" /etc/mtab2 | cut -f5 )" \
+      [ "$(mtrow "$W/m3.tar" | cut -f5)|$(mtrow "$W/m4.tar" /etc/mtab2 | cut -f5)|$({ "${PYRUN[@]}" "$W/tarlist.py" python3-minimal <"$W/m3.tar"; "${PYRUN[@]}" "$W/tarlist.py" python3-minimal <"$W/m4.tar"; } | grep -c '^__exp009_engine_mtab')" = "1765116540|1765116540|0" ]
+    # end to end through the classifier: rows from the reader, every other path identical (the clean listings above)
+    e2e() { { grep -v -P '\t/etc/mtab$' "$W/lb"; mtrow "$1"; } >"$W/eb"; { grep -v -P '\t/etc/mtab$' "$W/li"; [ -z "$2" ] || mtrow "$2"; } >"$W/ei"
+      layer_offenders "$W/eb" "$W/ei" "$W/own" 1 | tr '\t\n' ' ;' | sed 's/;$//'; }
+    ok_if X3 "layer classifier: Docker init-layer /etc/mtab created in different seconds is not an offender (run 47838397641 regression)" "[$(e2e "$W/m1.tar" "$W/m2.tar")]" [ -z "$(e2e "$W/m1.tar" "$W/m2.tar")" ]
+    mt ../proc/self/mounts 1765116601 "$W/m5.tar"
+    ok_if X3 "layer classifier: the image's own /etc/mtab with a changed mtime is still an offender (podman form)" "$(e2e "$W/m3.tar" "$W/m5.tar")" [ "$(e2e "$W/m3.tar" "$W/m5.tar")" = "modified l /etc/mtab" ]
+    mt /etc/shadow 1765116540 "$W/m6.tar"
+    ok_if X3 "layer classifier: /etc/mtab retargeted against a Docker-form base is an offender" "$(e2e "$W/m1.tar" "$W/m6.tar")" [ "$(e2e "$W/m1.tar" "$W/m6.tar")" = "modified l /etc/mtab" ]
+    ok_if X3 "layer classifier: /etc/mtab set to /proc/mounts against the image's own base form is an offender" "$(e2e "$W/m3.tar" "$W/m1.tar")" [ "$(e2e "$W/m3.tar" "$W/m1.tar")" = "modified l /etc/mtab" ]
+    d=$W/mtf; mkdir -p "$d/etc"; printf 'x\n' >"$d/etc/mtab"; tar -C "$d" -cf "$W/m7.tar" .
+    ok_if X3 "layer classifier: /etc/mtab replaced by a regular file is an offender; removed is an offender" "$(e2e "$W/m1.tar" "$W/m7.tar"); $(e2e "$W/m1.tar" '')" \
+      [ "$(e2e "$W/m1.tar" "$W/m7.tar")|$(e2e "$W/m1.tar" '')" = "modified f /etc/mtab|removed l /etc/mtab" ]
+    d=$W/mto; mkdir -p "$d/etc"; ln -s /proc/mounts "$d/etc/mtab"; tar -C "$d" --owner=5 --group=5 -cf "$W/m8.tar" .
+    ok_if X3 "layer classifier: a Docker-form /etc/mtab with another owner is an offender" "$(e2e "$W/m1.tar" "$W/m8.tar")" [ "$(e2e "$W/m1.tar" "$W/m8.tar")" = "modified l /etc/mtab" ]
   fi
   # ldconfig comparison
   printf '3 libs found in cache\n\tlibc.so.6 (libc6,x86-64) => /lib/x86_64-linux-gnu/libc.so.6\n\tlibz.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libz.so.1\n' >"$W/ldb"
@@ -747,6 +785,8 @@ if [ -n "$BASE" ]; then
   differing_paths "$W/list-base" "$W/list-img" >"$W/e8-differing.txt"
   layer_offenders "$W/list-base" "$W/list-img" "$W/owned" "$ldok" >"$W/e8-offenders.tsv"
   nch=$(wc -l <"$W/e8-differing.txt"); noff=$(wc -l <"$W/e8-offenders.tsv")
+  # record only: whether the engine replaced /etc/mtab (Docker init layer; its mtime is not compared, its other fields are)
+  emt="engine-made /etc/mtab -> /proc/mounts (mtime not compared): base=$(yn grep -q '^__exp009_engine_mtab ' "$W/meta-base") image=$(yn grep -q '^__exp009_engine_mtab ' "$W/meta-img")"
   if [ -n "${VALIDATE_KEEP_DIR:-}" ] && mkdir -p "$VALIDATE_KEEP_DIR"; then
     cp "$W/list-base" "$W/list-img" "$W/owned" "$W/e8-differing.txt" "$W/e8-offenders.tsv" "$W/ld-base" "$W/ld-img" "$VALIDATE_KEEP_DIR/" 2>/dev/null
   fi
@@ -754,7 +794,7 @@ if [ -n "$BASE" ]; then
   # shellcheck disable=SC2016 # awk program
   sane=$(yn [ "$xl_base$xl_img" = 00 ])$(yn [ "$nlb" -gt 1000 ])$(yn [ "$nli" -gt "$nlb" ])$(yn [ "$nown" -gt 100 ])$(yn awk -F'\t' '$7 == "/usr/local/bin/counter.sh" {f = 1} END {exit !f}' "$W/list-img")
   ok_if E8 "every path the added layer touches is allowed (dpkg-listed and new, pyc with its source, named state files; nothing pre-existing changed)" \
-    "export listings (no image code): base $nlb, image $nli paths (export+read ok: base=$([ "$xl_base" = 0 ] && echo y || echo n) image=$([ "$xl_img" = 0 ] && echo y || echo n)${xerr:+; $xerr}); $nch differing paths; $nown dpkg-listed paths; offenders $noff$( [ "$noff" = 0 ] || printf ': %s' "$(head -n 12 "$W/e8-offenders.tsv" | tr '\t\n' ' ;')")${VALIDATE_KEEP_DIR:+; listings and offenders saved in $VALIDATE_KEEP_DIR}" \
+    "export listings (no image code): base $nlb, image $nli paths (export+read ok: base=$([ "$xl_base" = 0 ] && echo y || echo n) image=$([ "$xl_img" = 0 ] && echo y || echo n)${xerr:+; $xerr}); $nch differing paths; $nown dpkg-listed paths; $emt; offenders $noff$( [ "$noff" = 0 ] || printf ': %s' "$(head -n 12 "$W/e8-offenders.tsv" | tr '\t\n' ' ;')")${VALIDATE_KEEP_DIR:+; listings and offenders saved in $VALIDATE_KEEP_DIR}" \
     [ "$sane|$noff" = "yyyyy|0" ]
 else rec SKIP E8b "ld.so.cache comparison" "no --base"; rec SKIP E8 "added-layer path allowlist" "no --base"; fi
 

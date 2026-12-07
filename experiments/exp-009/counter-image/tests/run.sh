@@ -217,7 +217,7 @@ bash -n "$M" && ok "bash -n mutation-controls.sh" || bad "bash -n mutation-contr
 chk "every build is podman build --pull=never --network=none" "$(grep -c -E '(podman|docker) build' <<<"$mc")" "$(grep -c -E 'podman build --pull=never --network=none ' <<<"$mc")"
 chk "no pull, push, login or run outside validate.sh" 0 "$(grep -c -E '(podman|docker) +(pull|push|login|run)\b' <<<"$mc")"
 chk "mutants build FROM the local variant only" 1 "$(grep -c -F "printf 'FROM %s\n%s\n' \"\$VARIANT\"" <<<"$mc")"
-chk "twenty mutants, the control expecting no FAIL" "control counter-byte counter-tick extra-file user-root entrypoint extra-pkg pyc-planted base-modified etc-new state-drop conffile excluded-recreated owned-modified delete-pinned hide-exclude empty-md5sums list-append symlink-retarget conffile-and-status|" "$(sed -n "s/^NAMES='\(.*\)'$/\1/p" "$M")|$(sed -n "s/^EXPECT\[control\]='\(.*\)'$/\1/p" "$M")"
+chk "twenty-two mutants, the control expecting no FAIL" "control counter-byte counter-tick extra-file user-root entrypoint extra-pkg pyc-planted base-modified etc-new state-drop conffile excluded-recreated owned-modified delete-pinned hide-exclude empty-md5sums list-append symlink-retarget conffile-and-status mtab-retarget mtab-docker-form|" "$(sed -n "s/^NAMES='\(.*\)'$/\1/p" "$M")|$(sed -n "s/^EXPECT\[control\]='\(.*\)'$/\1/p" "$M")"
 
 echo "-- historical pins unchanged"
 chk "D1 counter pin (sandbox-counter.env)" 1 "$(grep -c -x 'COUNTER_IMG=ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16' "$R/experiments/exp-008/stage-d/k8s/sandbox-counter.env")"
@@ -235,6 +235,137 @@ n2=$(grep -E -n '\.(internal|lan|corp|home\.arpa)\b|\b(10\.[0-9]+\.[0-9]+\.[0-9]
 chk "no internal hostnames or private IPs" 0 "$n2"
 hp="/ho""me/|/Use""rs/|/tmp/cla""ude|/var/ho""me/|/ro""ot/"
 chk "no absolute host paths" 0 "$(grep -E -n "$hp" "${files[@]}" 2>/dev/null | wc -l)"
+echo "-- docker init-layer emulation script"
+bash -n "$T/docker-initlayer-emulation.sh" && ok "docker-initlayer-emulation.sh parses (bash -n)" || bad "docker-initlayer-emulation.sh does not parse"
+echo "-- proposed revalidation workflow"
+RV=$D/proposed-workflow-exp009-counter-revalidate.yml
+PD=sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c EI=sha256:00b36b64738b354a8355891bce8f6f0e409ed27db5e982dbcd9a0b8bedb36ac3
+CKO=actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+# rvl <file>: prints the names of failed assertions (empty when the file passes every lint)
+rvl() { local f=$1 o fails=() a b
+  nf() { fails+=("$1"); }
+  case $f in */.github/*) nf under-github ;; esac
+  grep -q 'owner installs it as' "$f" && grep -q 'the owner dispatches it' "$f" && grep -q 'agent token has no' "$f" && grep -q 'INACTIVE COPY' "$f" && grep -q 'Agent-generated' "$f" || nf header
+  [ "$(awk '/^on:/ {f = 1; print; next} f && /^[^ #]/ {exit} f' "$f" | grep -E '^  [A-Za-z_]+:' | sed -E 's/^  ([A-Za-z_]+):.*/\1/' | tr '\n' ' ')" = "workflow_dispatch " ] || nf trigger
+  [ "$(grep -c -E '^  (push|pull_request|pull_request_target|schedule|workflow_run|repository_dispatch|workflow_call|release|issue_comment):' "$f")" = 0 ] || nf other-trigger
+  [ "$(grep -c -E '^ *packages:' "$f")" = 0 ] || nf packages-key
+  if [ -n "${PYY[*]}" ]; then
+    o=$("${PYY[@]}" -c 'import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+print("perm=" + ",".join(k + ":" + v for k, v in sorted(d["permissions"].items())))
+print("jobperm=" + str("permissions" in d["jobs"]["revalidate"]))
+print("if=" + str(sum(1 for x in d["jobs"]["revalidate"]["steps"] if "if" in x or "continue-on-error" in x)))' "$f" 2>&1)
+    [ "$(grep '^perm=' <<<"$o")" = "perm=contents:read" ] || nf permissions
+    [ "$(grep '^jobperm=' <<<"$o")" = "jobperm=False" ] || nf job-permissions
+    [ "$(grep '^if=' <<<"$o")" = "if=0" ] || nf if-or-coe
+  fi
+  [ "$(grep -c -E 'docker login|docker push|docker tag|docker build( |$)|secrets\.|GITHUB_TOKEN|GH_TOKEN|docker logout' "$f")" = 0 ] || nf forbidden-text
+  [ "$(sed -n 's/^  PUBLISHED_DIGEST: //p' "$f")" = "$PD" ] || nf published-digest
+  [ "$(sed -n 's/^  EXPECT_ID: //p' "$f")" = "$EI" ] || nf expect-id
+  [ "$(sed -n 's/^  BASE_IMAGE: //p' "$f")" = "$(sed -n 's/^  BASE_IMAGE: //p' "$WF")" ] || nf base-image
+  [ "$(sed -n 's/^  SOURCE_SHA: //p' "$f")" = REPLACE-WITH-REVIEWED-SQUASH-COMMIT-ON-MAIN ] || nf source-sha-placeholder
+  [ "$(grep -c -E '^      - uses: ' "$f") $(grep -c -x -F "      - uses: $CKO # v7.0.1" "$f")" = "1 1" ] || nf checkout-pin
+  [ "$(grep -c -E '^          (fetch-depth: 0|persist-credentials: false)$' "$f")" = 2 ] || nf checkout-opts
+  [ "$(grep -c -E 'always\(\)|continue-on-error|^ +if:' "$f")" = 0 ] || nf if-text
+  a=$(grep -n -F 'bash "$CONTEXT/validate.sh" --engine docker --base "$BASE_IMAGE" "$IMAGE@$PUBLISHED_DIGEST"' "$f" | cut -d: -f1 | tr '\n' ' ')
+  [ "$(wc -w <<<"$a")" = 1 ] || nf validate-once
+  b=$(grep -n -F '[ "$id" = "$EXPECT_ID" ]' "$f" | cut -d: -f1 | head -n 1)
+  [ -n "$a" ] && [ -n "$b" ] && [ "${a% }" -gt "$b" ] || nf validate-after-id-check
+  [ "$(grep -c -F 'bash "$CONTEXT/validate.sh" --self-test' "$f")" = 1 ] || nf self-test
+  [ "$(grep -c -E '^\*\*REVALIDATED|echo "\*\*REVALIDATED: ' "$f")" = 1 ] || nf revalidated-once
+  b=$(grep -n -E 'echo "\*\*REVALIDATED: ' "$f" | cut -d: -f1)
+  [ -n "$a" ] && [ -n "$b" ] && [ "$b" -gt "${a% }" ] || nf revalidated-after-validate
+  [ "$(awk -v v="${a% }" 'NR > v && /^      - name: / {c++} END {print c + 0}' "$f")" = 1 ] || nf revalidated-own-step
+  [ "$(grep -c -F 'DO NOT PIN: published digest not yet re-validated' "$f")" = 1 ] || nf default-negative
+  b=$(grep -n -F 'DO NOT PIN' "$f" | cut -d: -f1 | head -n 1); [ -n "$b" ] && [ -n "$a" ] && [ "$b" -lt "${a% }" ] || nf default-negative-early
+  [ "$(grep -c -F 'echo "DOCKER_CONFIG=$cfg" >>"$GITHUB_ENV"' "$f")" = 1 ] && [ "$(grep -c -F 'cfg="$RUNNER_TEMP/empty-docker-config"' "$f")" = 1 ] && grep -q -F '[ -z "$(ls -A "$DOCKER_CONFIG")" ]' "$f" || nf docker-config
+  [ "$(grep -c -E '^          docker pull "(\$BASE_IMAGE|\$IMAGE@\$PUBLISHED_DIGEST)"' "$f")" = 2 ] || nf pulls
+  # run 47873397314: the prune must not run with the pull config. It runs with its own throwaway config, exported once,
+  # and the pull config is created (and the pull config path named) only after both prunes; no export of the pull config.
+  a=$(grep -n -x -F '          export DOCKER_CONFIG="$prune_cfg"' "$f" | cut -d: -f1 | tr '\n' ' ')
+  b=$(grep -n -x -F '          docker system prune -af' "$f" | cut -d: -f1 | tr '\n' ' '); o=$(grep -n -x -F '          docker builder prune -af' "$f" | cut -d: -f1 | tr '\n' ' ')
+  c=$(grep -n -x -F '          cfg="$RUNNER_TEMP/empty-docker-config"' "$f" | cut -d: -f1 | tr '\n' ' ')
+  [ "$(wc -w <<<"$a$b$o$c")" = 4 ] && [ "${a% }" -lt "${b% }" ] && [ "${b% }" -lt "${o% }" ] && [ "${o% }" -lt "${c% }" ] \
+    && [ "$(grep -c -x -F '          prune_cfg="$RUNNER_TEMP/prune-docker-config"' "$f")" = 1 ] \
+    && [ "$(grep -c -E 'export DOCKER_CONFIG="?\$(cfg|\{cfg\}|RUNNER_TEMP/empty-docker-config)' "$f")" = 0 ] \
+    && [ "$(grep -c -F 'DOCKER_CONFIG=' "$f")" = 2 ] || nf prune-config
+  # the throwaway config is dropped before the pull config is made; both directories are made fresh (mkdir without -p)
+  u=$(grep -n -x -F '          unset DOCKER_CONFIG' "$f" | cut -d: -f1 | tr '\n' ' ')
+  [ "$(wc -w <<<"$u")" = 1 ] && [ -n "$o" ] && [ -n "$c" ] && [ "${o% }" -lt "${u% }" ] && [ "${u% }" -lt "${c% }" ] \
+    && [ "$(grep -c -x -F -e '          mkdir "$cfg"' -e '          mkdir "$prune_cfg"' "$f")" = 2 ] && [ "$(grep -c -E 'mkdir -p "?\$(prune_)?cfg' "$f")" = 0 ] || nf config-fresh
+  [ "$(grep -c -E '^ +docker pull ' "$f")" = 2 ] || nf pulls-only-two
+  [ "$(grep -c -E '^ +docker (start|run|exec|load|import|commit) ' "$f")" = 0 ] || nf runs-image-code
+  [ "$(grep -c -E 'timeout-minutes: [0-9]+$' "$f")" = 1 ] || nf timeout
+  printf '%s ' "${fails[@]}"; }
+r=$(rvl "$RV"); chk "revalidation workflow passes every lint" "" "${r% }"
+# deliberate mutations of scratch copies: each must be caught by the named assertion
+rvm() { local name=$1 want=$2 expr=$3; cp "$RV" "$SC/rv.yml"; sed -i "$expr" "$SC/rv.yml"; cmp -s "$RV" "$SC/rv.yml" && { bad "mutation $name did not change the copy"; return; }
+  r=$(rvl "$SC/rv.yml"); case " $r" in *" $want "*) ok "mutation caught ($name -> $want)" ;; *) bad "mutation $name not caught as $want: [${r% }]" ;; esac; }
+rvm "docker push added" forbidden-text 's|^          docker pull "\$BASE_IMAGE"$|&\n          docker push "$IMAGE@$PUBLISHED_DIGEST"|'
+rvm "docker login added" forbidden-text 's|^          docker pull "\$BASE_IMAGE"$|          docker login ghcr.io\n&|'
+rvm "docker tag added" forbidden-text 's|^          docker pull "\$BASE_IMAGE"$|&\n          docker tag a b|'
+rvm "docker build added" forbidden-text 's|^          docker pull "\$BASE_IMAGE"$|&\n          docker build .|'
+rvm "secrets reference added" forbidden-text 's|^          WORKFLOW_COMMIT: .*|&\n          X: ${{ secrets.X }}|'
+rvm "packages: write added" packages-key 's|^  contents: read$|&\n  packages: write|'
+rvm "packages: write added" permissions 's|^  contents: read$|&\n  packages: write|'
+rvm "contents: write" permissions 's|^  contents: read$|  contents: write|'
+rvm "different PUBLISHED_DIGEST" published-digest 's|^\(  PUBLISHED_DIGEST: sha256:1887\)e|\1f|'
+rvm "different EXPECT_ID" expect-id 's|^\(  EXPECT_ID: sha256:00b3\)6|\17|'
+rvm "tag instead of digest" published-digest 's|^  PUBLISHED_DIGEST: .*|  PUBLISHED_DIGEST: exp009-counter-py1|'
+rvm "different BASE_IMAGE" base-image 's|^\(  BASE_IMAGE: .*@sha256:9c8f\)c|\1d|'
+rvm "SOURCE_SHA set" source-sha-placeholder 's|^  SOURCE_SHA: .*|  SOURCE_SHA: 0123456789abcdef0123456789abcdef01234567|'
+rvm "extra trigger" other-trigger 's|^  workflow_dispatch: {}$|&\n  push:|'
+rvm "checkout unpinned" checkout-pin 's|checkout@3d3c[0-9a-f]*|checkout@v7|'
+rvm "extra if:" if-or-coe 's|^      - name: Host Python for validate.sh$|&\n        if: always()|'
+rvm "validate before id check" validate-after-id-check 's|\[ "\$id" = "\$EXPECT_ID" \]|[ "$id" = "$EXPECT_ID" ] # moved|;/^          bash "\$CONTEXT\/validate.sh" --engine docker/d;s|^      - name: Pull the base and the published digest.*|      - name: Early validate\n        run: bash "$CONTEXT/validate.sh" --engine docker --base "$BASE_IMAGE" "$IMAGE@$PUBLISHED_DIGEST"\n&|'
+rvm "REVALIDATED written early" revalidated-after-validate 's|^            echo "\*\*REVALIDATED: .*||;s|^            echo "### EXP-009 counter image re-validation"$|&\n            echo "**REVALIDATED: x**"|'
+rvm "DOCKER_CONFIG not exported" docker-config 's|^          echo "DOCKER_CONFIG=\$cfg" >>"\$GITHUB_ENV"$|          true|'
+rvm "prune with the pull config (run 47873397314 form)" prune-config 's|^          export DOCKER_CONFIG="\$prune_cfg"$|          export DOCKER_CONFIG="$RUNNER_TEMP/empty-docker-config"|'
+rvm "pull config exported before the prune" prune-config 's|^          export DOCKER_CONFIG="\$prune_cfg"$|&\n          export DOCKER_CONFIG="$cfg"|'
+rvm "pull config created before the prune" prune-config '/^          cfg="\$RUNNER_TEMP\/empty-docker-config"$/d;s|^          prune_cfg="\$RUNNER_TEMP/prune-docker-config"$|          cfg="$RUNNER_TEMP/empty-docker-config"\n&|'
+rvm "prune with the runner default config" prune-config '/^          export DOCKER_CONFIG="\$prune_cfg"$/d'
+rvm "extra DOCKER_CONFIG= assignment" prune-config 's|^          docker builder prune -af$|&\n          DOCKER_CONFIG=$RUNNER_TEMP/x docker image ls|'
+rvm "unset of the throwaway config removed" config-fresh '/^          unset DOCKER_CONFIG$/d'
+rvm "pull config made with mkdir -p" config-fresh 's|^          mkdir "\$cfg"$|          mkdir -p "$cfg"|'
+rvm "extra pull" pulls-only-two 's|^          docker pull "\$BASE_IMAGE"$|&\n          docker pull "$BASE_IMAGE"|'
+rvm "image code run" runs-image-code 's|^          docker pull "\$BASE_IMAGE"$|&\n          docker run --rm "$BASE_IMAGE" true|'
+# the evidence step: records only, runs no image code, content never fails it, command errors do
+ev=$(awk '$0 == "      - name: Record the /etc/mtab listing of base and image containers (evidence only)" {f = 1; next} f && /^        run: \|$/ {r = 1; next} r && /^          / {print substr($0, 11); next} r {exit}' "$RV")
+chk "evidence step: set -euo pipefail, create-only (no start/run), three creates, rm at the end" "set -euo pipefail 0 3 1" "$(head -n 1 <<<"$ev") $(grep -c -E 'docker (start|run|exec)' <<<"$ev") $(grep -c -E '^ *docker create ' <<<"$ev") $(grep -c -E '^docker rm mtab-base-1' <<<"$ev")"
+# run it with a docker/tar stand-in: an mtab listing that differs, or none at all, passes; a failing docker create fails
+EVD='docker() { case "$1" in create) return "${FAKE_CREATE_RC:-0}" ;; export) echo tarball ;; rm) return 0 ;; *) return 99 ;; esac; }
+tar() { cat >/dev/null; printf "%s" "${FAKE_TAR:-}"; }
+sleep() { :; }'
+evr() { (cd "$SC" && env -i PATH=/usr/bin:/bin BASE_IMAGE=b IMAGE=i PUBLISHED_DIGEST=d "$@" bash -c "$EVD
+$ev" >/dev/null 2>&1); echo $?; }
+chk "evidence step: passes with an mtab line, with no mtab line, and fails when docker create fails" "0 0 1" "$(evr FAKE_TAR='lrwxrwxrwx 0/0 0 2026-01-01 00:00 etc/mtab -> /proc/mounts
+') $(evr) $(evr FAKE_CREATE_RC=1)"
+
+RW=$D/proposed-workflow-exp009-counter-revalidate.yml
+rl() { grep -n -F -e "$1" "$RW" | head -n 1 | cut -d: -f1; }
+gl=$(rl '      - name: Require that the added layer does not touch /etc/mtab (docker save, read on the host)'); il=$(rl '      - name: Require the pulled image id and record its layers'); vl=$(rl '      - name: Validate the published digest (validate.sh)')
+if [ -n "$gl" ] && [ -n "$il" ] && [ -n "$vl" ] && [ "$il" -lt "$gl" ] && [ "$gl" -lt "$vl" ]; then ok "revalidation: the added-layer /etc/mtab gate runs after the id check and before validate.sh"; else bad "revalidation: added-layer gate order (${il:-?} ${gl:-?} ${vl:-?})"; fi
+chk "revalidation: exactly one docker save, of the pinned digest into RUNNER_TEMP (reads layers; runs no image code)" "1|1" "$(grep -c -E '^ +docker save ' "$RW")|$(grep -c -x -F '          docker save "$IMAGE@$PUBLISHED_DIGEST" -o "$RUNNER_TEMP/image.tar"' "$RW")"
+chk "revalidation: the layer gate rejects etc/mtab, its whiteout and an opaque whiteout of etc/, and requires 7 layers" 2 "$(grep -c -F -e 'if n in ("etc/mtab", "etc/.wh.mtab", "etc/.wh..wh..opq"):' -e 'if len(layers) != 7:' "$RW")"
+
+# run 47873397314 regression, executed: the config step, then the pull step's preconditions, with a docker stand-in that
+# (like buildx) writes client state into $DOCKER_CONFIG on a prune. The pull step stops before its first pull either way.
+# The 39061b9 form (the pull config exported before the prune) must fail exactly as the run did; the fixed step must pass.
+stepbody() { awk -v n="      - name: $2" '$0 == n {f = 1; next} f && /^        run: \|$/ {r = 1; next} r && /^          / {print substr($0, 11); next} r && /^ *$/ {print ""; next} r {exit}' "$1"; }
+DKR='docker() { case "$1 $2" in "system prune"|"builder prune") [ -n "${DOCKER_CONFIG:-}" ] && mkdir -p "$DOCKER_CONFIG/buildx" && : >"$DOCKER_CONFIG/buildx/.lock" ; [ -n "${DOCKER_CONFIG:-}" ] || : >"$HOME/default-config-touched"; return 0 ;; "image ls") return 0 ;; "pull "*) echo pulled; return 0 ;; *) return 99 ;; esac; }'
+cfgrun() { local wf=$1 t; t=$(mktemp -d "$SC/cfg.XXXXXX"); mkdir "$t/rt" "$t/hm"; : >"$t/env"
+  (cd "$t" && env -i PATH=/usr/bin:/bin HOME="$t/hm" RUNNER_TEMP="$t/rt" GITHUB_ENV="$t/env" bash -c "$DKR
+$(stepbody "$wf" 'Empty Docker config and empty local image store')" >"$t/cfg.out" 2>&1) || { echo "cfg-fail"; return; }
+  [ ! -e "$t/hm/default-config-touched" ] || { echo "default-config-used"; return; }
+  local dc; dc=$(sed -n 's/^DOCKER_CONFIG=//p' "$t/env")
+  pre=$(stepbody "$wf" 'Pull the base and the published digest (anonymous, by digest)' | sed '/^docker pull /,$d')
+  (cd "$t" && env -i PATH=/usr/bin:/bin HOME="$t/hm" RUNNER_TEMP="$t/rt" DOCKER_CONFIG="$dc" bash -c "$DKR
+$pre" >"$t/pull.out" 2>&1) && echo "pull-preconditions-pass $(grep -c -E '^d buildx|^f buildx/\.lock' "$t/cfg.out")" || echo "pull-preconditions-fail $(grep -c 'is not empty' "$t/pull.out")"; }
+chk "run 47873397314 regression: fixed step -> pull preconditions pass; the prune's buildx state is recorded by name (2 rows)" "pull-preconditions-pass 2" "$(cfgrun "$RV")"
+if git -C "$R" cat-file -e 39061b9c2aed1fad2a3726265a11f16625503971 2>/dev/null; then
+  git -C "$R" show 39061b9c2aed1fad2a3726265a11f16625503971:experiments/exp-009/counter-image/proposed-workflow-exp009-counter-revalidate.yml >"$SC/rv-39061b9.yml"
+  chk "run 47873397314 regression: the 39061b9 step fails the pull precondition 'is not empty', as the run did" "pull-preconditions-fail 1" "$(cfgrun "$SC/rv-39061b9.yml")"
+else skip "run 47873397314 regression on the 39061b9 workflow: commit not in this clone"; fi
 echo
 echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"
 [ "$FAIL" = 0 ]

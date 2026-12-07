@@ -1,0 +1,231 @@
+# Proposed for owner review; not yet authorized to run. Agent-generated. INACTIVE COPY: the owner installs it as
+# .github/workflows/exp009-counter-revalidate.yml in an owner-operated commit and the owner dispatches it. The agent token has no
+# `workflow` scope, so an agent cannot install, change or dispatch it. The installed copy must equal this file except for
+# the SOURCE_SHA line (README.md gives the diff command).
+#
+# EXP-009 counter image re-validation (issues #79 and #70). Why it exists: GitHub Actions run 47838397641 (workflow
+# exp009-counter-image) pushed tag exp009-counter-py1 and the pre-push validate.sh passed 37/0/0, but the post-push
+# re-validation failed only E8, with one offender `modified l /etc/mtab`. Root cause: the container engine's init layer
+# (moby daemon/initlayer, setup_unix.go) removes /etc/mtab and recreates it as a symlink to /proc/mounts at every
+# `docker create`, with the create time as the mtime. validate.sh's export listing compared symlink mtimes, so a base
+# container and an image container created in different seconds differed. That is an engine artifact, not an image
+# difference: the image layers are identical. validate.sh has since been corrected (reviewed squash commit on main).
+#
+# This workflow re-validates the EXISTING published digest with the corrected validate.sh, and nothing else. It builds
+# nothing, pushes nothing, tags nothing and logs in nowhere: permissions are contents: read only, there is no packages
+# permission, no secret and no token, and both pulls are anonymous by digest with an explicitly empty DOCKER_CONFIG
+# directory so no credential could be used. The tag exp009-counter-py1 is never touched. Inert until this file is on the
+# default branch AND the owner dispatches it (workflow_dispatch only).
+#
+# Source pinning is the same as the build workflow: dispatched from refs/heads/main only; the placeholder SOURCE_SHA fails
+# closed; HEAD must equal SOURCE_SHA; SOURCE_SHA must be an ancestor of (or equal to) main fetched anonymously. Before
+# dispatching, the owner replaces the placeholder with the reviewed squash commit of the validator fix.
+#
+# The job summary is default-negative: an early step writes "DO NOT PIN", and only a successful validate.sh run on the
+# published digest appends "REVALIDATED" for that exact digest. The record-only evidence step runs no image code: it only
+# creates (never starts) containers, exports their file listings and prints the /etc/mtab line.
+name: exp009-counter-revalidate
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exp009-counter-revalidate
+  cancel-in-progress: false
+
+env:
+  SOURCE_SHA: REPLACE-WITH-REVIEWED-SQUASH-COMMIT-ON-MAIN
+  IMAGE: ghcr.io/jlaska/herdrnetes-exec
+  # The digest pushed by run 47838397641 and its config/image id (equal to the validated build). Pinned, never a tag.
+  PUBLISHED_DIGEST: sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c
+  EXPECT_ID: sha256:00b36b64738b354a8355891bce8f6f0e409ed27db5e982dbcd9a0b8bedb36ac3
+  CONTEXT: experiments/exp-009/counter-image
+  # The current counter pin (experiments/exp-008/stage-d/k8s/sandbox-counter.env). Public; pulled anonymously.
+  BASE_IMAGE: ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16
+
+jobs:
+  revalidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # Fail closed before anything else: dispatched from main only, and SOURCE_SHA must be a full commit id.
+      - name: Refuse a non-main dispatch or a placeholder SOURCE_SHA
+        run: |
+          set -eu
+          [ "${GITHUB_REF:-}" = refs/heads/main ] \
+            || { echo "dispatched from ${GITHUB_REF:-unknown}; only refs/heads/main is allowed" >&2; exit 1; }
+          printf '%s' "$SOURCE_SHA" | grep -Eq '^[0-9a-f]{40}$' \
+            || { echo "SOURCE_SHA is not a 40-hex commit (placeholder not substituted?)" >&2; exit 1; }
+
+      # actions/checkout v7.0.1 (release 2026-07-20); SHA is the commit the tag points to (same pin as the exp006 workflows).
+      # Full history, so that the ancestry check below is not limited by a shallow clone.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the checkout is the pinned source commit on main
+        run: |
+          set -eu
+          printf '%s' "$SOURCE_SHA" | grep -Eq '^[0-9a-f]{40}$' \
+            || { echo "SOURCE_SHA is not a 40-hex commit (placeholder not substituted?)" >&2; exit 1; }
+          head=$(git rev-parse HEAD)
+          [ "$head" = "$SOURCE_SHA" ] \
+            || { echo "HEAD $head != SOURCE_SHA $SOURCE_SHA" >&2; exit 1; }
+          # main from this repository, fetched anonymously into a dedicated ref (public repository; no credential)
+          git fetch --no-tags --quiet "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" +refs/heads/main:refs/remotes/exp009/main \
+            || { echo "could not fetch main" >&2; exit 1; }
+          git rev-parse --verify --quiet refs/remotes/exp009/main >/dev/null \
+            || { echo "main was not fetched" >&2; exit 1; }
+          git merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/exp009/main \
+            || { echo "SOURCE_SHA $SOURCE_SHA is not on main" >&2; exit 1; }
+          echo "validating with the validator from $head (on main)"
+
+      - name: Verify the Containerfile base pin equals BASE_IMAGE
+        run: |
+          set -eu
+          grep -q -x -F "ARG BASE_IMAGE=$BASE_IMAGE" "$CONTEXT/Containerfile" \
+            || { echo "Containerfile base pin differs from BASE_IMAGE" >&2; exit 1; }
+
+      # Default-negative: this verdict stands unless the final step appends a REVALIDATED line for this exact digest.
+      - name: Default verdict in the job summary
+        run: |
+          set -eu
+          {
+            echo "### EXP-009 counter image re-validation"
+            echo
+            echo "- Source SHA (validator from): \`$SOURCE_SHA\`"
+            echo "- Published digest: \`$IMAGE@$PUBLISHED_DIGEST\`"
+            echo "- Expected image id: \`$EXPECT_ID\`"
+            echo
+            echo "**DO NOT PIN: published digest not yet re-validated.** This stays the verdict unless a later \"REVALIDATED\" line for this exact digest follows."
+            echo
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      # validate.sh reads the E8/E11 exports with the host's Python (standard library only); record which one.
+      - name: Host Python for validate.sh
+        run: python3 --version
+
+      # An empty local store, so that both images below are downloaded from the registry. DOCKER_CONFIG is an explicitly
+      # empty directory for every later step: there is no credential for docker to use, and none is created.
+      # The prune runs with a SEPARATE, also empty, throwaway config directory. Run 47873397314 exported the pull config
+      # before the prune, and the prune wrote client state into it (buildx keeps its own state under DOCKER_CONFIG), so the
+      # emptiness check before the pulls failed closed. The pull config is created only after the prune, no docker command
+      # runs with it before the pulls, and the pull step still requires it to be empty.
+      - name: Empty Docker config and empty local image store
+        run: |
+          set -euo pipefail
+          prune_cfg="$RUNNER_TEMP/prune-docker-config"
+          mkdir "$prune_cfg"
+          [ -z "$(ls -A "$prune_cfg")" ] || { echo "$prune_cfg is not empty" >&2; exit 1; }
+          export DOCKER_CONFIG="$prune_cfg"
+          docker system prune -af
+          docker builder prune -af
+          left=$(docker image ls -aq | wc -l)
+          [ "$left" = 0 ] || { echo "$left local images remain after the prune; the re-validation would not be independent" >&2; exit 1; }
+          # record only: the names (never the content) of what the prune left in its throwaway config
+          echo "left in the throwaway prune config (names only):"
+          (cd "$prune_cfg" && find . -mindepth 1 -printf '%y %P\n' | sort)
+          unset DOCKER_CONFIG
+          cfg="$RUNNER_TEMP/empty-docker-config"
+          mkdir "$cfg"
+          [ -z "$(ls -A "$cfg")" ] || { echo "$cfg is not empty" >&2; exit 1; }
+          echo "DOCKER_CONFIG=$cfg" >>"$GITHUB_ENV"
+
+      - name: Pull the base and the published digest (anonymous, by digest)
+        run: |
+          set -euo pipefail
+          [ "$DOCKER_CONFIG" = "$RUNNER_TEMP/empty-docker-config" ] || { echo "DOCKER_CONFIG is not the empty directory" >&2; exit 1; }
+          [ -z "$(ls -A "$DOCKER_CONFIG")" ] || { echo "$DOCKER_CONFIG is not empty" >&2; exit 1; }
+          docker pull "$BASE_IMAGE"
+          docker pull "$IMAGE@$PUBLISHED_DIGEST" | tee "$RUNNER_TEMP/pull.log"
+
+      - name: Require the pulled image id and record its layers
+        run: |
+          set -euo pipefail
+          ref="$IMAGE@$PUBLISHED_DIGEST"
+          id=$(docker image inspect --format '{{.Id}}' "$ref")
+          [ "$id" = "$EXPECT_ID" ] || { echo "pulled image id $id != expected $EXPECT_ID" >&2; exit 1; }
+          echo "image id: $id"
+          echo "RootFS.Layers: $(docker image inspect --format '{{json .RootFS.Layers}}' "$ref")"
+
+      # Gating, no image code. Under Docker the init layer replaces /etc/mtab in every created container, so validate.sh's
+      # E8 cannot see the image's own /etc/mtab (FIND-105). This step reads the immutable added layer (the last of the 7
+      # in `docker save`) on the host and fails if it has any member at etc/mtab, a whiteout of it, or an opaque whiteout of
+      # etc/ (which would hide the base's /etc/mtab).
+      - name: Require that the added layer does not touch /etc/mtab (docker save, read on the host)
+        run: |
+          set -euo pipefail
+          docker save "$IMAGE@$PUBLISHED_DIGEST" -o "$RUNNER_TEMP/image.tar"
+          python3 -I - "$RUNNER_TEMP/image.tar" <<'PY'
+          import json, sys, tarfile
+          with tarfile.open(sys.argv[1]) as a:
+              layers = json.load(a.extractfile("manifest.json"))[0]["Layers"]
+              if len(layers) != 7:
+                  sys.exit("expected 7 layers, found %d" % len(layers))
+              bad = []
+              with tarfile.open(fileobj=a.extractfile(layers[-1]), mode="r|*") as layer:
+                  for m in layer:
+                      n = m.name.lstrip("./").rstrip("/")
+                      if n in ("etc/mtab", "etc/.wh.mtab", "etc/.wh..wh..opq"):
+                          bad.append(n)
+          if bad:
+              sys.exit("added layer touches /etc/mtab: %s" % " ".join(bad))
+          print("added layer %s: no etc/mtab member, no whiteout of it, no opaque whiteout of etc/" % layers[-1])
+          PY
+          rm -f "$RUNNER_TEMP/image.tar"
+
+      # Record-only evidence for the root cause. No image code runs: containers are created and never started, exported,
+      # and only the etc/mtab listing line is printed. The output content never fails the step; a command error does.
+      - name: Record the /etc/mtab listing of base and image containers (evidence only)
+        run: |
+          set -euo pipefail
+          ref="$IMAGE@$PUBLISHED_DIGEST"
+          cleanup() { docker rm -f mtab-base-1 mtab-base-2 mtab-image-1 >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          mtab() { docker export "$1" | tar -tv | awk '/ etc\/mtab( |$)/'; }
+          docker create --name mtab-base-1 --network=none --pull=never "$BASE_IMAGE" >/dev/null
+          sleep 2
+          docker create --name mtab-base-2 --network=none --pull=never "$BASE_IMAGE" >/dev/null
+          docker create --name mtab-image-1 --network=none --pull=never "$ref" >/dev/null
+          for c in mtab-base-1 mtab-base-2 mtab-image-1; do
+            echo "$c: $(mtab "$c")"
+          done
+          docker rm mtab-base-1 mtab-base-2 mtab-image-1 >/dev/null
+          trap - EXIT
+
+      # All containers run with --network=none and --pull=never; validate.sh never pulls, logs in or pushes.
+      - name: Validate the published digest (validate.sh)
+        env:
+          VALIDATE_TABLE_FILE: ${{ runner.temp }}/validate-published.md
+        run: |
+          set -euo pipefail
+          bash "$CONTEXT/validate.sh" --self-test
+          bash "$CONTEXT/validate.sh" --engine docker --base "$BASE_IMAGE" "$IMAGE@$PUBLISHED_DIGEST"
+
+      - name: Report REVALIDATED (only after validate.sh passed)
+        env:
+          VALIDATE_TABLE_FILE: ${{ runner.temp }}/validate-published.md
+          WORKFLOW_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Published digest re-validated"
+            echo
+            echo "- Source SHA (validator from): \`$SOURCE_SHA\`"
+            echo "- Workflow commit (\`GITHUB_SHA\`, the workflow file's own commit, not the validator source): \`$WORKFLOW_COMMIT\`"
+            echo "- Image id: \`$EXPECT_ID\`"
+            echo "- Layers reported downloaded by the pull: $(grep -c -E 'Pull complete|Download complete' "$RUNNER_TEMP/pull.log" || true)"
+            echo
+            echo "validate.sh on the published digest:"
+            echo
+            cat "$VALIDATE_TABLE_FILE"
+            echo
+            echo "**REVALIDATED: \`$IMAGE@$PUBLISHED_DIGEST\`** (image id \`$EXPECT_ID\`; validate.sh passed on the digest pulled anonymously from the registry; the added layer does not touch \`/etc/mtab\`, which Docker's E8 cannot see). Safe to pin after owner review and the agent's local podman gate."
+            echo
+            echo "**Owner action:** confirm the GHCR package \`herdrnetes-exec\` is PUBLIC, record the digest and source SHA in a reviewed commit, and disable or remove this workflow."
+          } >>"$GITHUB_STEP_SUMMARY"
