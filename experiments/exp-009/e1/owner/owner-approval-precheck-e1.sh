@@ -29,8 +29,9 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/e1-precheck.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
 chmod 700 "$T" && mkdir -m 700 "$T/hx" && cp -p -- "$REAL_HX/site-d1.env" "$REAL_HX/owner-approval-e1" "$T/hx/" || { echo "approval-precheck: cannot stage copies" >&2; exit 2; }
 # shellcheck disable=SC2016  # expanded by the inner bash
-out=$(env -i HOME="$HOME" PATH=/usr/bin:/bin KUBECONFIG=/dev/null HX_D1="$T/hx" D1_WORKSPACE=exp008d D_STAGE=e1 D1_RUNDIR=run-e1 \
-  D1_SCOPE=full RUN="$RUN" E1D="$E1D" bash -c '
+# The owner's own environment (PATH with uv, as for the live harness), minus every test hook and per-step input; KUBECONFIG=/dev/null.
+out=$(env -u D1_TESTING -u E1_COUNTER_IMG_TEST -u D2_TMO_TEST_S -u SIM -u IDP_CIDR -u IDP_CIDRS -u D1_MODE -u STEP -u ARG \
+  KUBECONFIG=/dev/null HX_D1="$T/hx" D1_WORKSPACE=exp008d D_STAGE=e1 D1_RUNDIR=run-e1 D1_SCOPE=full RUN="$RUN" E1D="$E1D" bash -c '
   set -u; D1_MODE=dry-run; STEP=pre; ARG=
   . "$E1D/lib-e1.sh" >/dev/null 2>&1 || { echo lib:load-failed; exit 2; }
   d1_init "$RUN" >/dev/null 2>&1 || { echo init:d1-failed; exit 2; }
