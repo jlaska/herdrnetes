@@ -61,7 +61,8 @@ out=$(env -u D1_TESTING -u E1_COUNTER_IMG_TEST -u D2_TMO_TEST_S -u SIM -u IDP_CI
     esac; }
   # harness code may `exit` (the parameter region does): the EXIT trap still reports the stage that refused
   PC_STAGE=lib:load-failed PC_DONE=
-  trap '''[ -n "$PC_DONE" ] || why "$PC_STAGE"''' EXIT
+  pc_exit() { [ -n "$PC_DONE" ] || why "$PC_STAGE"; }
+  trap pc_exit EXIT
   . "$E1D/lib-e1.sh" >/dev/null 2>"$PC_ERR" || exit 2
   PC_STAGE=init:d1-refused; d1_init "$RUN" >/dev/null 2>"$PC_ERR" || exit 2
   PC_STAGE=init:e1-refused; e1_init >/dev/null 2>"$PC_ERR" || exit 2
