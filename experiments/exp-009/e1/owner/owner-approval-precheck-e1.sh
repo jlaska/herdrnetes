@@ -1,48 +1,79 @@
 #!/usr/bin/env bash
-# EXP-009 E2: OWNER-RUN, OFFLINE pre-check of the approval record $HX/owner-approval-e1 (checklist step B5), BEFORE the owner posts the E2
-# authorization and before any `--live` step. Agent-generated (#79/#70). It grants nothing and contacts nothing: no kubectl, no openshell,
-# no network, no credential. It never prints record or site-file content, only `approval-precheck: ok` or ONE harness reason code.
+# EXP-009 E2: OWNER-RUN, OFFLINE pre-check of the E2 startup gates (checklist step B5), BEFORE the owner posts the E2 authorization and before
+# any `stagee1.sh --live` step. Agent-generated (#70). It grants nothing and runs no step: no kubectl, openshell, network or credential use.
+# It prints only `approval-precheck: ok` or ONE reason code, never a record or site-file value.
 #
 #   owner-approval-precheck-e1.sh <RUN>        RUN = MMDD-HHMM, the RUN the record binds
 #
-# Why: under the E2 authorization's global STOP rule a refusal ends the RUN, and the live gate (stagee1.sh --live, any step) refuses a record
-# that does not bind this checkout, the site file and the run parameters. This script runs the SAME gate function, `e1_approval_gate` from
-# lib-e1.sh, in dry-run mode, so that a typo is found offline.
+# Run it in the SAME shell environment you will use for the live steps (the harness takes CTX, KUBECTL_BIN, OPENSHELL_BIN and D1_WORKSPACE
+# from the environment at start-up, refuses credential-like variables such as SSH_AUTH_SOCK, ANTHROPIC_*, CLAUDE_*, GH_*, and inherits
+# WALL_MAX), from the checkout at the commit the authorization will name (<COMMIT>). Re-run it after any change to the environment, the
+# site file, the approval record or HEAD.
 #
-# How: copies $HX/site-d1.env and $HX/owner-approval-e1 (cp -p: same bytes, owner and mode) into a fresh 0700 temp HX, loads lib-e1.sh and
-# the site parameters exactly as stagee1.sh does (d1_init, e1_init, the staged1.sh parameter region), then calls e1_approval_gate. The run's
-# evidence tree is created only inside the temp HX, which is removed on exit; nothing under the real $HX is written.
-#
-# Same as live: revision (HEAD of THIS checkout, which must be clean under exp-008 and exp-009, the harness revision rule), site sha256,
-# context, kube-system pin, workspace, Herdr/agent/counter digests, provider, profile, spend and OD-7 parameters, the per-sandbox bindings and
-# the D2 checklist attestation. Not checked here (live only): the live kube-system UID and everything else `pre` measures. Run it from the
-# checkout and at the commit the authorization will name (<COMMIT>); re-run it after any change to the site file, the record or HEAD.
+# Why: under the E2 authorization's global STOP rule a refusal ends the RUN. `stagee1.sh --live` refuses at start-up, before any step, when
+# the environment, the site file or the approval record does not satisfy the live gates. This script runs the harness's OWN start-up code in
+# live mode, up to and including `e1_approval_gate`, and stops there:
+#   lib-e1.sh load; d1_init (live: record header and RUN line, CTX/KUBECTL_BIN/OPENSHELL_BIN set, workspace, credential-like variables);
+#   e1_init; the staged1.sh parameter region (site file sourced exactly as live; live-only refusals of unset or placeholder site parameters
+#   and of placeholder Herdr digests); the OD-7 WALL_MAX check; e1_approval_gate (revision = HEAD of this checkout and the revision rule,
+#   site sha256, context, kube-system pin, images, provider, profile, spend, per-sandbox bindings, D2 checklist attestation).
+# Isolation: these functions run no command against a cluster or gateway; in addition the copy runs with KUBECONFIG=/dev/null and a fresh
+# 0700 temp HX (holding only same-owner `cp -p -P` copies of the site file and the record, so no operator CLI session), which is removed on
+# exit. Nothing under the real $HX is written. Note: like the live harness, it SOURCES the site file.
+# Not checked (measured live by `pre` and later steps): the live kube-system UID, cluster reachability, the clean baseline of the workspace,
+# the operator CLI session, KUBECTL_BIN/OPENSHELL_BIN versions and hashes, and everything after start-up.
+# ---- end of usage
 set -uo pipefail
 RUN=${1:-}
-[[ $RUN =~ ^[0-9]{4}-[0-9]{4}$ ]] || { sed -n '2,19p' "$0"; exit 2; }
+[[ $RUN =~ ^[0-9]{4}-[0-9]{4}$ ]] || { sed -n '2,/^# ---- end of usage/p' "$0" | sed '$d'; exit 2; }
 REAL_HX=$HOME/.cache/hxd
 E1D=$(cd "$(dirname "$(realpath "$0")")/.." && pwd)   # experiments/exp-009/e1
 for f in site-d1.env owner-approval-e1; do
-  [ ! -L "$REAL_HX/$f" ] && [ -f "$REAL_HX/$f" ] || { echo "approval-precheck: $REAL_HX/$f missing or not a regular file" >&2; exit 2; }
+  [ ! -L "$REAL_HX/$f" ] && [ -f "$REAL_HX/$f" ] || { echo "approval-precheck: file:$f-missing-or-not-regular"; exit 2; }
+  [ "$(stat -c %u -- "$REAL_HX/$f")" = "$(id -u)" ] || { echo "approval-precheck: file:$f-not-owned-by-you"; exit 2; }
 done
 T=$(mktemp -d "${TMPDIR:-/tmp}/e1-precheck.XXXXXX") || exit 2
-trap 'rm -rf -- "$T"' EXIT
-chmod 700 "$T" && mkdir -m 700 "$T/hx" && cp -p -- "$REAL_HX/site-d1.env" "$REAL_HX/owner-approval-e1" "$T/hx/" || { echo "approval-precheck: cannot stage copies" >&2; exit 2; }
-# shellcheck disable=SC2016  # expanded by the inner bash
-# The owner's own environment (PATH with uv, as for the live harness), minus every test hook and per-step input; KUBECONFIG=/dev/null.
+trap 'rm -rf -- "$T"' EXIT INT TERM HUP
+chmod 700 "$T" || exit 2
+mkdir -m 700 "$T/hx" || exit 2
+cp -p -P -- "$REAL_HX/site-d1.env" "$REAL_HX/owner-approval-e1" "$T/hx/" || { echo "approval-precheck: file:cannot-stage-copies"; exit 2; }
+# The owner's environment (as for the live harness) minus the test hooks and per-step inputs, which live never honours or which belong to a
+# single step. HX_D1 points the harness at the temp copy; KUBECONFIG=/dev/null is an extra guard (no step runs).
+# shellcheck disable=SC2016  # the inner script is expanded by the inner bash
 out=$(env -u D1_TESTING -u E1_COUNTER_IMG_TEST -u D2_TMO_TEST_S -u SIM -u IDP_CIDR -u IDP_CIDRS -u D1_MODE -u STEP -u ARG \
-  KUBECONFIG=/dev/null HX_D1="$T/hx" D1_WORKSPACE=exp008d D_STAGE=e1 D1_RUNDIR=run-e1 D1_SCOPE=full RUN="$RUN" E1D="$E1D" bash -c '
-  set -u; D1_MODE=dry-run; STEP=pre; ARG=
-  . "$E1D/lib-e1.sh" >/dev/null 2>&1 || { echo lib:load-failed; exit 2; }
-  d1_init "$RUN" >/dev/null 2>&1 || { echo init:d1-failed; exit 2; }
-  e1_init >/dev/null 2>&1 || { echo init:e1-failed; exit 2; }
-  _p=$(e1_staged1_params) || { echo params:region-failed; exit 2; }
-  eval "$_p" >/dev/null 2>&1 || { echo params:site-file-refused; exit 2; }
-  why=$(e1_approval_gate) && { echo ok; exit 0; }
-  echo "${why:-gate:failed-without-reason}"; exit 1' 2>/dev/null </dev/null)
+  KUBECONFIG=/dev/null HX_D1="$T/hx" D_STAGE=e1 D1_RUNDIR=run-e1 D1_SCOPE=full PC_RUN="$RUN" E1D="$E1D" PC_ERR="$T/err" bash -c '
+  set -u; RUN=$PC_RUN; D1_MODE=live; STEP=pre; ARG=
+  # map a start-up refusal (stderr) to a fixed code; key names only, never values
+  why() {
+    local m; m=$(cat "$PC_ERR" 2>/dev/null)
+    case $m in
+    *"credential-like variable"*) echo env:credential-like-variable-set ;;
+    *"live needs CTX, KUBECTL_BIN, OPENSHELL_BIN"*) echo env:ctx-kubectl_bin-openshell_bin-must-be-exported ;;
+    *"D1_WORKSPACE"*) echo env:d1_workspace-must-be-exported-as-exp008d ;;
+    *"live mode requires"*) echo record:header-or-run-line ;;
+    *"live mode: "*" must be set explicitly"*) m=${m#*live mode: }; m=${m%% *}; [[ $m =~ ^[A-Z_0-9]+$ ]] || m=key; echo "site:$m-unset" ;;
+    *"still has its placeholder value"*) echo site:placeholder-value ;;
+    *"placeholder Herdr digests"*) echo site:placeholder-herdr-digests ;;
+    *"must not set IDP_CIDRS"*) echo site:sets-idp_cidrs ;;
+    *"bad POD_GATEWAY_NAME"*) echo site:bad-pod_gateway_name ;;
+    *"uv is required"*) echo env:uv-not-on-path ;;
+    *) echo "$1" ;;
+    esac; }
+  # harness code may `exit` (the parameter region does): the EXIT trap still reports the stage that refused
+  PC_STAGE=lib:load-failed PC_DONE=
+  trap '''[ -n "$PC_DONE" ] || why "$PC_STAGE"''' EXIT
+  . "$E1D/lib-e1.sh" >/dev/null 2>"$PC_ERR" || exit 2
+  PC_STAGE=init:d1-refused; d1_init "$RUN" >/dev/null 2>"$PC_ERR" || exit 2
+  PC_STAGE=init:e1-refused; e1_init >/dev/null 2>"$PC_ERR" || exit 2
+  PC_STAGE=params:region-failed; _p=$(e1_staged1_params 2>"$PC_ERR") || exit 2
+  PC_STAGE=params:site-file-refused; eval "$_p" >/dev/null 2>"$PC_ERR" </dev/null || exit 2
+  PC_DONE=1
+  [ "$WALL_MAX" = "$D2_WALL_MAX" ] || { echo env:wall_max-changed-after-init; exit 2; }
+  w=$(e1_approval_gate 2>/dev/null) && { echo ok; exit 0; }
+  echo "${w:-gate:refused-without-reason}"; exit 1' 2>/dev/null </dev/null)
 rc=$?
 out=$(tail -n 1 <<<"$out")
-if [ -z "$out" ]; then out="exited-without-reason-rc-$rc"; elif ! [[ $out =~ ^[a-z0-9_:.,()-]+$ ]]; then out=unprintable-reason; fi
+if [ -z "$out" ]; then out="exited-without-reason-rc-$rc"; elif ! [[ $out =~ ^[A-Za-z0-9_:.,()-]+$ ]]; then out=unprintable-reason; fi
 echo "approval-precheck: $out"
 [ "$rc" = 0 ] && [ "$out" = ok ] && exit 0
 exit 1
