@@ -6,8 +6,8 @@
 #   owner-approval-precheck-e1.sh <RUN>        RUN = MMDD-HHMM, the RUN the record binds
 #
 # Run it in the SAME shell environment you will use for the live steps (the harness takes CTX, KUBECTL_BIN, OPENSHELL_BIN and D1_WORKSPACE
-# from the environment at start-up, refuses credential-like variables such as SSH_AUTH_SOCK, ANTHROPIC_*, CLAUDE_*, GH_*, and inherits
-# WALL_MAX), from the checkout at the commit the authorization will name (<COMMIT>). Re-run it after any change to the environment, the
+# from the environment at start-up and refuses credential-like variables such as SSH_AUTH_SOCK, ANTHROPIC_*, CLAUDE_*, GH_*), from the
+# checkout at the commit the authorization will name (<COMMIT>). Re-run it after any change to the environment, the
 # site file, the approval record or HEAD.
 #
 # Why: under the E2 authorization's global STOP rule a refusal ends the RUN. `stagee1.sh --live` refuses at start-up, before any step, when
@@ -15,7 +15,7 @@
 # live mode, up to and including `e1_approval_gate`, and stops there:
 #   lib-e1.sh load; d1_init (live: record header and RUN line, CTX/KUBECTL_BIN/OPENSHELL_BIN set, workspace, credential-like variables);
 #   e1_init; the staged1.sh parameter region (site file sourced exactly as live; live-only refusals of unset or placeholder site parameters
-#   and of placeholder Herdr digests); the OD-7 WALL_MAX check; e1_approval_gate (revision = HEAD of this checkout and the revision rule,
+#   and of placeholder Herdr digests); the OD-7 WALL_MAX check (only a site file can change it); e1_approval_gate (revision = HEAD of this checkout and the revision rule,
 #   site sha256, context, kube-system pin, images, provider, profile, spend, per-sandbox bindings, D2 checklist attestation).
 # Isolation: these functions run no command against a cluster or gateway; in addition the copy runs with KUBECONFIG=/dev/null and a fresh
 # 0700 temp HX (holding only same-owner `cp -p -P` copies of the site file and the record, so no operator CLI session), which is removed on

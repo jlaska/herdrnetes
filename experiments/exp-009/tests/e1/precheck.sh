@@ -119,7 +119,9 @@ chk "CTX/KUBECTL_BIN/OPENSHELL_BIN not exported is refused (live reads them befo
 chk "D1_WORKSPACE not exported is refused" "approval-precheck: env:d1_workspace-must-be-exported-as-exp008d" "$(pce $R CTX=ctx-test KUBECTL_BIN="$SC/bin/kubectl" OPENSHELL_BIN="$SC/bin/openshell")"
 chk "SSH_AUTH_SOCK in the environment is refused" "approval-precheck: env:credential-like-variable-set" "$(pce $R "${LIVEENV[@]}" SSH_AUTH_SOCK=/nonexistent)"
 chk "ANTHROPIC_* in the environment is refused" "approval-precheck: env:credential-like-variable-set" "$(pce $R "${LIVEENV[@]}" ANTHROPIC_BASE_URL=x)"
-chk "an inherited WALL_MAX other than 21600 is refused" "approval-precheck: env:wall_max-changed-after-init" "$(pce $R "${LIVEENV[@]}" WALL_MAX=5400)"
+chk "WALL_MAX in the environment is overridden by the D2 overlay, as live (still ok on a clean checkout)" "$( [ "$clean" = 1 ] && echo "approval-precheck: ok" || echo skip)" \
+  "$( [ "$clean" = 1 ] && pce $R "${LIVEENV[@]}" WALL_MAX=5400 || echo skip)"
+site; echo WALL_MAX=5400 >>"$H/site-d1.env"; rec; chk "a site file that sets WALL_MAX other than 21600 is refused (OD-7)" "approval-precheck: env:wall_max-changed-after-init" "$(pc $R)"
 site; echo "# edited after the record" >>"$H/site-d1.env"; chk "a site file changed after the record was written is refused (site sha)" "approval-precheck: record:mismatch-site_sha256" "$(pc $R)"
 site; rec; chk "exit 1 on a refused record" 1 "$(rec stop_usd=1.80; pcrc $R)"
 echo "-- isolation"
