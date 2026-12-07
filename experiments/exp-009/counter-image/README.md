@@ -73,7 +73,9 @@ scripts, downloaded from `deb.debian.org/debian/pool/main/` and checked against 
 | `validate.sh` | Offline validation of a locally present image (below). Never pulls, logs in or pushes. |
 | `proposed-workflow-exp009-counter-image.yml` | INACTIVE copy of the owner-dispatched build, validate, push and re-validate workflow. |
 | `tests/run.sh` | Offline lint of the files here: pins, workflow order and fail-closed steps (executed against shell-function stand-ins for `git` and `docker`), historical pins, hygiene. Runs no container. |
-| `tests/mutation-controls.sh` | Negative controls: builds twenty scratch variants FROM the local variant (`--pull=never --network=none`) and asserts the exact FAIL id set validate.sh must report and, for E8, the offender paths it must name. Builds images, so it is not part of `tests/run.sh`. |
+| `tests/mutation-controls.sh` | Negative controls: builds twenty-two scratch variants FROM the local variant (`--pull=never --network=none`) and asserts the exact FAIL id set validate.sh must report and, for E8, the offender paths it must name. Builds images, so it is not part of `tests/run.sh`. |
+| `tests/docker-initlayer-emulation.sh` | Regression control for run 47838397641: runs the pre-fix and the fixed validate.sh with `--engine docker` against a shim that emulates Docker's init-layer `/etc/mtab` over podman (see "Publication run 47838397641"). Needs the images locally; not part of `tests/run.sh`. |
+| `proposed-workflow-exp009-counter-revalidate.yml` | INACTIVE copy of a proposed read-only workflow that re-validates the existing published digest with the fixed validate.sh on real Docker. It builds, logs in and pushes nothing. Not approved. |
 
 ## validate.sh
 
@@ -135,7 +137,14 @@ entry is added below it; a tar hard link is listed as a regular file with its ta
 It leaves out `/proc`, `/sys`, `/dev`, `/run/secrets` and the files an engine adds per container (`/etc/hosts`,
 `/etc/hostname`, `/etc/resolv.conf`, `/run/.containerenv`, `/.dockerenv`); `/tmp` is now included. The skip is symmetric (the
 same paths are left out of both listings), so it is a coverage limit: a layer that adds or changes something below `/proc`,
-`/sys`, `/dev` or `/run/secrets`, or one of those five files, is not seen by E8. A failed create or export,
+`/sys`, `/dev` or `/run/secrets`, or one of those five files, is not seen by E8. **`/etc/mtab` (since run 47838397641):**
+Docker's init layer unlinks `/etc/mtab` and recreates it at every `create` as a symlink to `/proc/mounts`, with the create
+time as its mtime. The listing therefore prints exactly a symlink `/etc/mtab` -> `/proc/mounts` with `-` in place of its
+mtime, and E8 records whether each export had it. Its type, mode, owner and target are still compared, and any other
+`/etc/mtab` row is compared in full, mtime included. Under Docker the image's own `/etc/mtab` never reaches the export, so E8
+cannot see a layer that changes it. That is an engine limit that predates this fix. Under podman, which exports the image's own
+`../proc/self/mounts`, E8 compares it in full (mutants `mtab-retarget` and `mtab-docker-form`), so the agent-side podman gate
+covers it. A failed create or export,
 a stream that ends before the last member's data and the end-of-archive blocks, or any row without exactly seven fields fails
 E8. The dpkg-owned set comes from the same export (each pin's `.list`), and E11 pins those `.list` files.
 
@@ -214,8 +223,8 @@ experiments/exp-009/counter-image/validate.sh ghcr.io/jlaska/herdrnetes-exec@sha
 # the variant against the base. Expected: every check PASS; exit 0
 VALIDATE_KEEP_DIR=<scratch dir>/e8 experiments/exp-009/counter-image/validate.sh --base ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16 localhost/exp009-counter:local
 
-# negative controls (builds twenty localhost/exp009-mut-*:local images FROM the variant with --pull=never --network=none,
-# validates each against the base, removes them at the end; outputs and E8 files kept in OUT_DIR). Expected: PASS 20 / FAIL 0
+# negative controls (builds twenty-two localhost/exp009-mut-*:local images FROM the variant with --pull=never --network=none,
+# validates each against the base, removes them at the end; outputs and E8 files kept in OUT_DIR). Expected: PASS 22 / FAIL 0
 OUT_DIR=<scratch dir> experiments/exp-009/counter-image/tests/mutation-controls.sh
 ```
 
@@ -273,8 +282,8 @@ marker (allowed), a non-empty marker and another file under `/var/lib/python` (b
 | P2 python3 | `/usr/bin/python3` resolves to `/usr/bin/python3.13` (realpath equals `/proc/self/exe`); Python 3.13.5 |
 | P3 X5 output (workload form) | `probe_key_form=absent disallowed_host=blocked:gaierror:-3 anthropic_from_python=blocked:gaierror:-3`. `d2_x5_verdict` passes on the kubectl boundary. The mediated `blocked:PermissionError:13` result and its OCSF record can only be shown live. |
 | Mutation controls (`tests/mutation-controls.sh`) | PASS 20 / FAIL 0, and no mutant image or container left. Each mutant's FAIL ids equal the expected set exactly, and every E8 mutant's offenders equal the expected paths: control (none); counter-byte (E3a E3c E8: `/usr/local/bin/counter.sh`); counter-tick (E3a E3c E8 T3 T4); extra-file (E8: `/usr/bin/exp009-extra`); user-root (E1a E1b E2b T2b); entrypoint (E2a E2b E6a E6b); extra-pkg (E5g E8); pyc-planted (E8: orphan and wrong-version pyc); base-modified (E8: `/usr/bin`, `/usr/bin/tmux`); etc-new (E8: `/etc/exp009-extra`); state-drop (E8: `/var/lib/dpkg/info/evil.postinst`, `/var/lib/apt/evil`); conffile (E10 E11); excluded-recreated (E9); owned-modified (E9: a real installed `.py`); delete-pinned (E9); hide-exclude (E8 `/etc/dpkg/dpkg.cfg.d/exp009-hide`, E9); empty-md5sums (E9 E11); list-append (E11); symlink-retarget (E11: `/usr/bin/py3versions` repointed); conffile-and-status (E11 only: sitecustomize.py changed and its dpkg `status` hash rewritten, so E10 passes). |
-| Published digest (after the workflow) | pending publication |
-| validate.sh against the published digest (hard gate before any pin) | pending publication |
+| Published digest (after the workflow) | `herdrnetes-exec` digest `sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c` (tag `exp009-counter-py1`, run 47838397641, 2026-12-07). **Not validated, not pinned** |
+| validate.sh against the published digest (hard gate before any pin) | Workflow step 7: **FAIL**, PASS 36 / FAIL 1 / SKIP 0 (E8: `modified l /etc/mtab`). The verdict stays DO NOT PIN. See "Publication run 47838397641" |
 
 Offline checks on the current revision (Fedora 44, shellcheck 0.11.0, pyyaml through `uv --offline`): `tests/run.sh`
 `PASS 79 / FAIL 0 / SKIP 0`; `validate.sh --self-test` `PASS 41 / FAIL 0 / SKIP 1`, including the export reader on a tar built from a
@@ -394,6 +403,97 @@ cluster or sandbox run. Each of those needs its own reviewed change.
 Decision: approve / decline: ________   SOURCE_SHA: ________________________________________   Date: ________
 ```
 
+## Publication run 47838397641 (2026-12-07): post-publication E8 failure
+
+*Agent-generated, offline analysis. The run's verdict is preserved: **DO NOT PIN**. Nothing here re-validates, pins or
+republishes the digest.*
+
+**Observed (owner-dispatched run, workflow `exp009-counter-image` installed at `95c695e`, `SOURCE_SHA` `d7cfc4d`, job 146695309268,
+Docker 28.0.4, runner image ubuntu-24.04 20261129.29.1):**
+- Build, `validate.sh --self-test` (41/0/0) and `validate.sh --engine docker --base` on the local build: **PASS 37 / FAIL 0 / SKIP 0**
+  (E8: 687 differing paths, offenders 0). Validated image id `sha256:00b36b64738b354a8355891bce8f6f0e409ed27db5e982dbcd9a0b8bedb36ac3`.
+- Tag check (free), login, push: `exp009-counter-py1` -> `sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c`.
+- Step 7, after an emptied store and anonymous pulls by digest: the image id and layers equal the validated build's. validate.sh
+  on the digest: **PASS 36 / FAIL 1 / SKIP 0**. The only failure is E8, 688 differing paths, `offenders 1: modified l /etc/mtab`.
+  The job failed and the summary stayed at DO NOT PIN, as designed.
+
+**Root cause (FIND-105, proposed; validator defect, not an image defect).** E8 lists each `docker create`d (never started)
+container's `docker export` and compares every non-directory row, symlink mtime included. Docker's init layer
+(`daemon/initlayer/setup_unix.go` at moby `v28.0.4`, commit `3bfe60f8c91f`) runs at each `create`. It unlinks `/etc/mtab` and
+recreates it as a symlink to `/proc/mounts`, so its mtime is that container's create time. validate.sh creates the image's
+container, exports and reads it, then creates the base's, so the two rows differ whenever those creates fall in different seconds.
+The pre-push run's two creates fell in the same second (687 differing paths); the post-push run's did not (688). The skip list
+already left out the init layer's other paths (`/.dockerenv`, `/etc/hosts`, `/etc/hostname`, `/etc/resolv.conf`, `/dev`, `/proc`,
+`/sys`), but not `/etc/mtab`.
+
+Evidence, gathered read-only and anonymously (empty registry auth) on 2026-12-07:
+
+| Check | Result |
+|---|---|
+| Manifest of the published digest (crane 0.22.1) | config digest `sha256:00b36b64…6ac3` = the validated build's image id; 7 layers, the first 6 equal to the base manifest's 6 layers |
+| Every layer blob, listed with `tar -tvz` | `/etc/mtab` occurs once, in base layer 2 (`3ae54f526e55`): `etc/mtab -> ../proc/self/mounts`, 2026-11-22 09:29. The added layer `bf271f31f67e` has no `/etc/mtab` entry and no whiteout for it |
+| podman 5.8.9 `create` + `export` of base and published digest | both `etc/mtab -> ../proc/self/mounts`, the layer's own row (podman does not rewrite it) |
+| moby `v28.0.4` source | `"/etc/mtab": "/proc/mounts"` in `initlayer.Setup`, unlink then `os.Symlink` per container |
+| `tests/docker-initlayer-emulation.sh` on the published digest (podman store, Docker init layer emulated) | pre-fix validate.sh (`d7cfc4d`) with creates in different seconds: **36 / 1 / 0, E8 `modified l /etc/mtab`** (the run reproduced); same second: 37 / 0 / 0 (the pre-push result reproduced); fixed validate.sh: 37 / 0 / 0 in both the emulation and plain podman. PASS 4 / FAIL 0 |
+
+The image is byte-identical to the build that passed 37/0/0. E8's one offender is per-container engine state that is in no image
+layer.
+
+**Correction (this change; validate.sh only, minimal).** The export reader prints exactly one row without its mtime: a symlink
+`/etc/mtab` whose target is exactly `/proc/mounts`. It also emits `__exp009_engine_mtab`, and E8's detail records
+`engine-made /etc/mtab -> /proc/mounts (mtime not compared): base=y|n image=y|n`. Nothing else changes. The row keeps type, mode,
+owner and target, and is still compared. Any other `/etc/mtab` row, including the image's own `../proc/self/mounts`, keeps its
+mtime. No allowlist entry or skip was added. E8's other guarantees are unchanged; the limit under Docker (the engine hides the
+image's own `/etc/mtab`) predates this fix and is now stated in "E8 rules".
+
+Regression and negative controls:
+- `--self-test` (now 49 checks; was 41): the reader drops the mtime only for the Docker form and flags it; `/etc/mtab ->
+  ../proc/self/mounts` and another path -> `/proc/mounts` keep their mtime and are not flagged; end to end through the classifier,
+  Docker-form rows from different seconds give no offender (the run 47838397641 regression). These are still offenders: the image's
+  own `/etc/mtab` with a changed mtime; a retarget against a Docker-form base; `/proc/mounts` against the image's own form; a regular
+  file; removal; another owner. With the reader fix reverted on a scratch copy, exactly the two positive checks FAIL (the classifier
+  check names `modified l /etc/mtab`), and the six negatives still pass.
+- `tests/mutation-controls.sh`: new podman mutants `mtab-retarget` (`/etc/mtab` -> `/etc/shadow`) and `mtab-docker-form`
+  (`/etc/mtab` -> `/proc/mounts`, the very form whose mtime is not compared) must FAIL exactly E8 naming `/etc/mtab`.
+- `tests/docker-initlayer-emulation.sh` (above).
+
+**Verification of this change (agent, 2026-12-07, Fedora 44, podman 5.8.9, shellcheck 0.11.0; offline except the anonymous pulls
+above):** `validate.sh --self-test` PASS 49 / FAIL 0 / SKIP 0; `tests/run.sh` PASS 119 / FAIL 0 / SKIP 0 (it now also lints the
+proposed revalidation workflow, with 21 deliberate scratch mutations of it, each caught); `tests/mutation-controls.sh --variant
+<published digest>` PASS 22 / FAIL 0, no mutant image or container left; `tests/docker-initlayer-emulation.sh` PASS 4 / FAIL 0;
+the fixed validate.sh on the published digest under plain podman PASS 37 / FAIL 0 / SKIP 0. An independent review found no
+blocker. Its two SHOULD-FIX findings are addressed: the gating added-layer step, and the scope of the skew evidence. None of this
+is a re-validation under the publication rules. It is pre-review evidence, to be repeated at the merged commit.
+
+**Recovery: can the existing digest be revalidated?** The README's rule ("a digest that was pushed but failed re-validation is
+recorded as such and never pinned"; "a retry needs a new tag in a reviewed change") stays in force until the owner decides
+otherwise. The rule protects against changing a validator until a bad image passes. Here the failing check's input is shown to
+be engine state outside the image, and the digest is content-addressed and identical to what passed. Two paths, both owner
+decisions:
+
+- **A (recommended): revalidate digest `sha256:1887e03a…a57c` through a separately reviewed procedure.** (1) The owner
+  reviews and squash-merges this correction. (2) The owner explicitly approves revalidation of this one digest as an exception
+  to the rule above, citing FIND-105. (3) The owner installs `proposed-workflow-exp009-counter-revalidate.yml` with `SOURCE_SHA`
+  set to that squash commit and dispatches it. It is read-only: `contents: read`, no login, no push, no build. It pulls both
+  digests anonymously, requires the image id `00b36b64…6ac3`, and reads the added layer from `docker save` on the host. It fails if that layer has an
+  `etc/mtab` member, a whiteout of it or an opaque whiteout of `etc/`, which covers the path Docker's E8 cannot see. It records
+  the real engine's `/etc/mtab` rows for two base creates 2 s apart and runs the fixed validate.sh, which must give 37/0/0. Only
+  then does the summary say REVALIDATED. validate.sh's own two creates may or may not fall in different seconds on the runner, so
+  the skew case is shown on the real engine by the evidence step and by the emulation, not forced inside validate.sh. The layer
+  gate was exercised locally on `podman save --format docker-archive`: it passes the published digest and fails a retarget
+  mutant (`etc/mtab`) and a removal mutant (`etc/.wh.mtab`), both 7-layer builds FROM the base. Docker's own `save` format has
+  not run it. The owner then disables it. (4) The agent
+  runs the local podman gate at the merged commit, which must give 37/0/0. (5) The pin goes into #80 in a reviewed commit. No
+  new image is published, and E8's guarantees on the real Docker engine are exercised.
+- **B: a new tag** (for example `exp009-counter-py2`) built by the publication workflow with the corrected `SOURCE_SHA` and a
+  reviewed `TAG` change. It needs a new publication approval and produces a different, not yet validated digest (the build is
+  not reproducible bit for bit). The `apt` pins may also have gone stale against the live archive by then. `exp009-counter-py1`
+  then stays as a recorded failed tag.
+
+Either way the tag `exp009-counter-py1` is never overwritten. Its digest is not pinned until a gate passes on it. The
+installed `exp009-counter-image` workflow should be disabled (approval step 6). A re-dispatch would stop at the tag check,
+before login, because the tag now exists.
+
 ## Pins and consumers
 
 - **Unchanged:** the EXP-006 stage-2 counter image and its source (`experiments/exp-006/`), the EXP-006 stage-3 agent image base,
@@ -416,8 +516,10 @@ Decision: approve / decline: ________   SOURCE_SHA: ____________________________
 - E11's `.list` hashes come from one local podman build (the saved E8 `owned` file of 2026-12-05, split per package) and the
   `.md5sums` hashes from the four `.deb` control archives. dpkg writes `.list` deterministically for the same `.deb` and dpkg
   version, so the CI docker build is expected to match; if it does not, E11 fails before any push.
-- The export listing has not run against a real engine. Its first real run is the next local validation; podman or docker
-  `export` of a created container may include engine-made paths not in the skip list, which would show as named E8 offenders.
+- Engine-made paths in `export`: podman 5.8.9 showed none outside the skip list (2026-12-05). Docker 28.0.4 on the runner showed one,
+  `/etc/mtab` (run 47838397641, FIND-105). Real Docker has not run the fix yet; `tests/docker-initlayer-emulation.sh` emulates only
+  the `/etc/mtab` behaviour from the moby source. Another engine version could add another such path. It would fail closed as a
+  named E8 offender.
 - The reader's header caps override CPython's private `TarInfo._proc_gnulong` and `_proc_pax` (present in 3.8 to 3.13). If
   a future Python renames them, the overrides are silently unused and only the 1 GiB address-space limit and the name, member
   and data caps remain.
