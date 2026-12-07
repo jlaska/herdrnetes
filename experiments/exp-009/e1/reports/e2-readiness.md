@@ -19,7 +19,7 @@ credential step.
 | Publishing workflows | **disabled** | `exp009-counter-image` and `exp009-counter-revalidate`: `disabled_manually`. The two EXP-006 image workflows are active. They do not touch the pinned digests, because E2 uses digests, never tags |
 | Site file shape | **pass (names and counts only)** | `$HX/site-d1.env` exists (0600) and sets all 20 D1 site keys. Its `IMG_HA`, `IMG_HB` and `IMG_HB2` lines each exactly equal the D-5 digests above. No value other than those public digests was read or printed |
 | B6: offline regression at `efc8bf9` | see section 6 | must be repeated at `<COMMIT>` if `<COMMIT>` differs from `efc8bf9` |
-| B5 support | **new, offline** | `e1/owner/owner-approval-precheck-e1.sh` (section 4) and its tests `tests/e1/precheck.sh` (25/0/0) |
+| B5 support | **new, offline** | `e1/owner/owner-approval-precheck-e1.sh` (section 4) and its tests `tests/e1/precheck.sh` (54/0/0) |
 
 Not verified, and not verifiable offline: everything listed in `e2-authorization.md` "Not verified live".
 
@@ -51,7 +51,8 @@ Closing these items does **not** change the preserved D2 verdicts: the STOP at D
 ## 3. Owner: pre-authorization checks
 
 1. **`<COMMIT>`.** It is the main commit you will check out to run E2. If you merge this PR first (recommended, because it adds the pre-check),
-   `<COMMIT>` is its squash commit. Otherwise it is `efc8bf9`, and the pre-check is not available there. The harness binds `revision` to the
+   `<COMMIT>` is its squash commit. Otherwise it is `efc8bf9`. The pre-check is not present there, so it cannot be run at `<COMMIT>`, and
+   the B5 requirement to run it (in `e2-authorization.md` at this PR) does not exist at `efc8bf9`. The harness binds `revision` to the
    checkout's `HEAD`, so run every step from a clean checkout at exactly `<COMMIT>`. Untracked files under `e1/` and tracked changes under
    `experiments/exp-008` or `experiments/exp-009` are refused.
 2. **B4.** By your own read-only means, confirm that the gateway setting `allow_driver_config` is disabled. Record `B4 allow_driver_config
@@ -66,7 +67,8 @@ Closing these items does **not** change the preserved D2 verdicts: the STOP at D
 ## 4. Owner: the approval record (B5) and its offline pre-check
 
 Write `$HX/owner-approval-e1` (`HX=$HOME/.cache/hxd`), mode 0600, ASCII, one `key=value` per line, every key exactly once and in any order,
-ending with a newline. The first line is the header. Fill in the five `<...>` values. Everything else is fixed by `<COMMIT>`, and the harness
+ending with a newline. The first line is the header. Fill in the `<...>` values (`<RUN>` in four places, plus `<COMMIT>`, the context, the
+kube-system pin and the site file's sha256). Everything else is fixed by `<COMMIT>`, and the harness
 refuses any other value.
 
 ```
@@ -118,11 +120,23 @@ experiments/exp-009/e1/owner/owner-approval-precheck-e1.sh <RUN>
 # expect exactly: approval-precheck: ok
 ```
 
-It copies the site file and the record (`cp -p`) into a temporary 0700 directory and loads the harness exactly as `stagee1.sh` does, in
-dry-run mode. It then calls the live gate function `e1_approval_gate`. It contacts nothing (no kubectl, openshell, network or credential),
-writes nothing under `$HX`, and prints only `ok` or one harness reason code, for example `record:mismatch-site_sha256` or
-`src:tracked-changes-exp009`, never a value. Fix the record and re-run until it prints `ok`. Re-run it after any change to the site file, the
-record or `HEAD`. It cannot check what only `pre` measures live, for example the live kube-system UID or the clean baseline.
+Run it **in the same shell environment you will use for the live steps**. The live harness reads `CTX`, `KUBECTL_BIN`, `OPENSHELL_BIN` and
+`D1_WORKSPACE=exp008d` from the environment at start-up, before it sources the site file. It refuses to start if a credential-like variable is
+set (`SSH_AUTH_SOCK`, `ANTHROPIC_*`, `OPENAI_*`, `CLAUDE_*`, `GH_*`, `GITHUB_TOKEN`). The pre-check reports each of these as an `env:*` code.
+
+The pre-check copies the site file and the record (`cp -p -P`, after checking that both are regular files owned by you) into a temporary
+0700 directory. In live mode, it then runs the harness's own start-up code: `d1_init`, `e1_init`, the site-parameter region (sourcing the site
+file, as live does), and the OD-7 check. It stops after the live gate function `e1_approval_gate` and never runs a step. Those functions run no
+cluster or gateway command. As extra guards, the pre-check sets `KUBECONFIG=/dev/null`, and the temporary directory holds no operator CLI
+session. Nothing under `$HX` is written. It prints only `ok` or one reason code, never a value. The codes come from three places:
+- the live start-up refusals: `env:*`, `site:*`, for example `site:CRED_SECRET-unset`, `site:placeholder-value`,
+  `site:placeholder-herdr-digests`;
+- the gate itself: `record:*`, `src:*`, for example `record:mismatch-site_sha256`, `src:tracked-changes-exp009`;
+- the pre-check's own file checks: `file:*`.
+
+Fix the cause and re-run until it prints `ok`. Re-run it after any change to the environment, the site file, the record or `HEAD`. It cannot
+check what only the live steps measure: the live kube-system UID, cluster reachability, the clean baseline of `exp008d`, the operator CLI
+session, and everything after start-up. Its tests are `experiments/exp-009/tests/e1/precheck.sh`.
 
 ## 5. Owner: the authorization (part A)
 
