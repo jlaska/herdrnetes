@@ -75,7 +75,15 @@ pce() { local r=$1; shift; pcx "$@" "$P" "$r" 2>&1 | tail -n 1; }   # pce <RUN> 
 
 echo "== owner-approval-precheck-e1.sh"
 grep -q -F 'w=$(e1_approval_gate' "$P" && ok "it calls the live gate function e1_approval_gate itself (no re-implementation)" || bad "gate function not called"
-grep -q -x '  set -u; RUN=$PC_RUN; D1_MODE=live; STEP=pre; ARG=' "$P" && ok "it runs the harness start-up code in live mode (the live-only refusals apply)" || bad "not live mode"
+grep -q -x '  D1_MODE=live D1_SCOPE=full D_STAGE=e1' "$P" && ok "it runs the harness start-up code in live mode (the live-only refusals apply)" || bad "not live mode"
+# start-up fidelity (static): the shell options, readonly declarations and exports of stagee1.sh's start-up (up to e1_bind_load), in order,
+# equal those of the pre-check's mirrored block
+E1D=$ROOT/experiments/exp-009/e1
+sseq() { grep -oE '(^|;)[[:space:]]*(set -[a-z]+( [a-z]+)?|readonly [A-Za-z_0-9 ]*[A-Za-z_0-9]|export [A-Za-z_0-9 ]*[A-Za-z_0-9])' | sed -E 's/^;?[[:space:]]*//'; }
+SQ_S=$(sed -n '/^set -uo pipefail$/,/^e1_bind_load$/p' "$E1D/stagee1.sh" | sseq)
+SQ_P=$(sed -n '/# >>> stagee1.sh start-up/,/# <<< stagee1.sh start-up/p' "$P" | sed 's/^  //' | sseq)
+chk "stagee1.sh start-up has the expected option/readonly/export sequence" "set -uo pipefail|readonly D1_MODE D1_SCOPE|export D1_MODE D1_SCOPE D_STAGE|export D1_RUNDIR|readonly D_STAGE|export STEP" "$(paste -sd'|' <<<"$SQ_S")"
+chk "the pre-check mirrors that sequence in the same order" "$SQ_S" "$SQ_P"
 chk "a bad RUN prints the usage and exits 2" 2 "$(pcrc 12-08)"
 site
 chk "a missing record is refused before anything runs" "approval-precheck: file:owner-approval-e1-missing-or-not-regular" "$(pc $R)"
@@ -136,5 +144,30 @@ chk "the temp HX is removed on exit (success and refusal paths)" 0 "$(find "$TD"
 out=$(pcx "${LIVEENV[@]}" "$P" $R 2>&1; rec stop_usd=1.80; pcx "${LIVEENV[@]}" "$P" $R 2>&1); rec
 leak=0; for v in ctx-test uid-test gw-test cred-test probe.test idp.test herdr-test "$HEAD" sha256:; do [[ $out != *"$v"* ]] || leak=1; done
 chk "no record, site-file or environment value is printed" 0 "$leak"
+echo "-- start-up fidelity: the same refusals as stagee1.sh --live (stub binaries, separate synthetic HOME; no step runs)"
+FH2=$SC/home2 H2=$SC/home2/.cache/hxd TD2=$SC/tmp2
+st() { # st: copy the fixture into a second HOME and run stagee1.sh --live <R> pre; prints the exit code (output in $SC/st.out)
+  rm -rf -- "$FH2" "$TD2"; mkdir -p "$H2" "$TD2"; chmod 700 "$H2"; cp -p -- "$H/site-d1.env" "$H/owner-approval-e1" "$H2/"
+  env -i HOME="$FH2" PATH="$UVDIR:/usr/bin:/bin" TMPDIR="$TD2" KUBECONFIG=/dev/null "${LIVEENV[@]}" "$E1D/stagee1.sh" --live $R pre >"$SC/st.out" 2>&1 </dev/null; echo $?; }
+probe() { # probe <dump>: append to the site file a probe that records the shell state the site file is sourced in, then refuses (exit 3)
+  cat >>"$H/site-d1.env" <<EOF
+{ echo "opts=\$SHELLOPTS"; for _v in D1_MODE D1_SCOPE D_STAGE D1_RUNDIR STEP ARG RUN E1_DIR; do declare -p "\$_v" 2>&1; done; echo "args=\$#:\$*"; export -p | sed -n 's/^declare -[a-zA-Z]* \([A-Za-z_][A-Za-z_0-9]*\).*/\1/p' | grep -v -x -e HX_D1 -e SHLVL -e OLDPWD -e PWD | sort; } >"$1"; exit 3
+EOF
+}
+site; probe "$SC/state.stagee1"; rec; chk "stagee1.sh refuses on the probe site file (exit 3, at the parameter region)" 3 "$(st)"
+cp -p -- "$H2/site-d1.env" "$H/site-d1.env"; sed -i "s|$SC/state.stagee1|$SC/state.precheck|" "$H/site-d1.env"; rec
+chk "...and so does the pre-check (same stage)" "approval-precheck: params:site-file-refused" "$(pc $R)"
+chk "the site file sees the same shell options, readonly/exported start-up variables, positional parameters and exported names" \
+  "$(cat "$SC/state.stagee1" 2>/dev/null)" "$(cat "$SC/state.precheck" 2>/dev/null)"
+grep -q -x 'opts=.*pipefail.*' "$SC/state.precheck" && grep -q '^declare -rx D1_MODE="live"$' "$SC/state.precheck" && grep -q '^declare -rx D_STAGE="e1"$' "$SC/state.precheck" \
+  && grep -q '^declare -rx D1_SCOPE="full"$' "$SC/state.precheck" && grep -q '^declare -x STEP="pre"$' "$SC/state.precheck" \
+  && ok "...including pipefail, readonly+exported D1_MODE/D1_SCOPE/D_STAGE and exported STEP" || bad "probe state lacks the stagee1 attributes"
+for ov in D1_MODE=dry-run D1_SCOPE=net D_STAGE=d1; do
+  site CRED_SECRET=exp008d-gateway-credential; echo "$ov" >>"$H/site-d1.env"; rec
+  chk "site file sets ${ov%%=*} (readonly in stagee1) with a placeholder CRED_SECRET: stagee1.sh refuses (exit 2)" 2 "$(st)"
+  grep -q 'still has its placeholder value' "$SC/st.out" && ok "...at the live placeholder check" || bad "...stagee1 refused elsewhere: $(grep -o 'refus[a-z]*: [a-z ]*' "$SC/st.out" | head -n 1)"
+  chk "...the pre-check gives the same refusal (no false ok)" "approval-precheck: site:placeholder-value" "$(pc $R)"
+done
+chk "no stub binary was invoked by any stagee1.sh or pre-check run" 0 "$( [ -e "$CAN" ] && wc -l <"$CAN" | tr -d ' ' || echo 0)"
 echo "precheck: PASS $PASS / FAIL $FAIL / SKIP $SKIP"
 [ "$FAIL" = 0 ]
