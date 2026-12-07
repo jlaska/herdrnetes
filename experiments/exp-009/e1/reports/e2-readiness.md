@@ -18,7 +18,7 @@ credential step.
 | Image availability | **pass** | Anonymous `skopeo --no-creds` (no login): the manifest bytes of H_A `10f5f46b…0e51`, H_B `86a908aa…85a6`, H_B2 `6fe2af92…66c3`, the agent image `b70f90a6…4ff18` and the counter `1887e03a…a57c` each hash to their pinned digest. Tag `exp009-counter-py1` still resolves to `1887e03a…a57c` |
 | Publishing workflows | **disabled** | `exp009-counter-image` and `exp009-counter-revalidate`: `disabled_manually`. The two EXP-006 image workflows are active. They do not touch the pinned digests, because E2 uses digests, never tags |
 | Site file shape | **pass (names and counts only)** | `$HX/site-d1.env` exists (0600) and sets all 20 D1 site keys. Its `IMG_HA`, `IMG_HB` and `IMG_HB2` lines each exactly equal the D-5 digests above. No value other than those public digests was read or printed |
-| B6: offline regression at `efc8bf9` | see section 6 | must be repeated at `<COMMIT>` if `<COMMIT>` differs from `efc8bf9` |
+| B6: offline regression at `efc8bf9` | **run; 4 match, 2 dispositioned** | D1 1739/1/2 is a host artifact (`/tmp/x`, owner action); counter-image tests 128/1/0 is a real regression from #80, fixed in this PR. Section 6. Repeat at `<COMMIT>` |
 | B5 support | **new, offline** | `e1/owner/owner-approval-precheck-e1.sh` (section 4) and its tests `tests/e1/precheck.sh` (57/0/0) |
 
 Not verified, and not verifiable offline: everything listed in `e2-authorization.md` "Not verified live".
@@ -61,7 +61,9 @@ Closing these items does **not** change the preserved D2 verdicts: the STOP at D
    earlier runs) and STOPs otherwise. To avoid spending a RUN on a predictable failure, check with the same calls B7 lists, after B7.
 4. **Site file.** If you edit `$HX/site-d1.env` for any reason (for example `CRED_SECRET`, which must name the Secret you create at B12), do
    it **before** writing the approval record. The record binds the file's sha256.
-5. **Stale records.** `$HX/owner-approval-d2` and the D1 records are never read by E1. You may leave them; E1 reads only
+5. **Host canary.** Move or delete `/tmp/x` (your file, dated 2026-12-05). The D1 suite uses that fixed path as an injection canary, and its
+   presence fails B6 (section 6).
+6. **Stale records.** `$HX/owner-approval-d2` and the D1 records are never read by E1. You may leave them; E1 reads only
    `$HX/owner-approval-e1`.
 
 ## 4. Owner: the approval record (B5) and its offline pre-check
@@ -151,18 +153,19 @@ session, and everything after start-up. Its tests are `experiments/exp-009/tests
 
 An agent does not start any `--live` step until your posted authorization names the RUN and the commit it is working from.
 
-## 6. B6 offline regression at `efc8bf9`
+## 6. B6 offline regression at `efc8bf9` (observed)
 
-Clean detached worktree, `env -i`, sequential (agent, 2026-12-07):
+Agent run of 2026-12-07: a clean detached worktree at `efc8bf9`, `env -i` with an explicit PATH, the suites one at a time. The worktree was
+removed afterwards and left no tracked change. The D1, D2 and E1 goldens are byte-identical.
 
-| Suite | Result | Expected |
-|---|---|---|
-| `experiments/exp-009/tests/e1/run.sh` | B6-E1 | 863/0/0 |
-| `experiments/exp-008/stage-d/tests/d2/run.sh` | B6-D2 | 685/0/0 |
-| `experiments/exp-008/stage-d/tests/d1/run.sh` | B6-D1 | 1739/0/2 (opt-in skips) |
-| `experiments/exp-008/stage-d/tests/d1/scan.sh` | B6-SCAN | 80/0/0 |
-| `experiments/exp-009/counter-image/validate.sh --self-test` | B6-CI1 | 49/0/0 |
-| `experiments/exp-009/counter-image/tests/run.sh` | B6-CI2 | 129/0/0 |
+| Suite | Observed | Expected | Disposition |
+|---|---|---|---|
+| `experiments/exp-009/tests/e1/run.sh` | 863/0/0 | 863/0/0 | match |
+| `experiments/exp-008/stage-d/tests/d2/run.sh` | 685/0/0 | 685/0/0 | match |
+| `experiments/exp-008/stage-d/tests/d1/run.sh` | **1739/1/2** | 1739/0/2 | **host artifact, not a harness result.** The failing check is `[ ! -e /tmp/x ]` after the IDP_CIDRS injection cases (`tests/d1/run.sh`, "shell syntax in IDP_CIDRS was executed"). On this host `/tmp/x` predates the run: it is a 70,669-byte file of the owner's with mtime 2026-12-05. The probe `$(touch /tmp/x)` would leave a 0-byte file or bump the mtime, and neither happened. The agent did not read or delete the file. Owner: move or delete `/tmp/x`, then re-run D1 at `<COMMIT>`. The fixed canary path is a latent test weakness, recorded here and not changed, because D1 tests are preserved |
+| `experiments/exp-008/stage-d/tests/d1/scan.sh` | 80/0/0 | 80/0/0 | match |
+| `experiments/exp-009/counter-image/validate.sh --self-test` | 49/0/0 | 49/0/0 | match |
+| `experiments/exp-009/counter-image/tests/run.sh` | **128/1/0** | 129/0/0 | **real regression on main, fixed in this PR.** The guard "no file in this directory names a new herdrnetes-exec digest" admitted only the EXP-006 base. #80 then added the verbatim REVALIDATED line (README "Revalidation run 47888419080"), which names the pinned digest in full. The README evidence is unchanged. The guard now also admits exactly the digest pinned in `e1/k8s/sandbox-counter-e1.env` (one added check, so the count is 130/0/0 at this branch). Any other digest still fails, confirmed by a negative control |
 
-Repeat B6 at `<COMMIT>` on run day if it differs. This PR adds files under `e1/owner`, `tests/e1` and `e1/reports` only. It changes no harness
-or test file that the suites above execute.
+Repeat B6 at `<COMMIT>` on run day. Expected there, with this PR merged: E1 863/0/0, D2 685/0/0, D1 1739/0/2 (once `/tmp/x` is gone),
+scan 80/0/0, counter-image self-test 49/0/0, counter-image tests 130/0/0, pre-check `tests/e1/precheck.sh` 57/0/0.
