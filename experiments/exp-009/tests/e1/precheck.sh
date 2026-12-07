@@ -84,7 +84,7 @@ done
 rec; chk "a record for another RUN is refused (run mismatch)" "approval-precheck: record:mismatch-run" "$(pc 1208-1501)"
 rec; sed -i '/^h_a_approved=/d' "$H/owner-approval-e1"; chk "a record missing a key is refused" "approval-precheck: record:missing-h_a_approved" "$(pc $R)"
 rec; chmod 620 "$H/owner-approval-e1"; chk "a group-writable record is refused (cp -p keeps the mode)" "approval-precheck: record:group-or-world-writable" "$(pc $R)"
-rec; site; echo "CTX=ctx-other" >>"$H/site-d1.env"; chk "a site file changed after the record was written is refused (site sha)" "approval-precheck: record:mismatch-site_sha256" "$(pc $R)"
+rec; site; echo "# edited after the record" >>"$H/site-d1.env"; chk "a site file changed after the record was written is refused (site sha)" "approval-precheck: record:mismatch-site_sha256" "$(pc $R)"
 site; rec; chk "exit 1 on a refused record" 1 "$(rec stop_usd=1.80; pcrc $R)"
 rec
 before=$(cd "$H" && find . -printf '%p %m %s %T@\n' | sort | sha256sum)
