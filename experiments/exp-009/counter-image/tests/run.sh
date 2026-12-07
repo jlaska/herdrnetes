@@ -289,6 +289,10 @@ print("if=" + str(sum(1 for x in d["jobs"]["revalidate"]["steps"] if "if" in x o
     && [ "$(grep -c -x -F '          prune_cfg="$RUNNER_TEMP/prune-docker-config"' "$f")" = 1 ] \
     && [ "$(grep -c -E 'export DOCKER_CONFIG="?\$(cfg|\{cfg\}|RUNNER_TEMP/empty-docker-config)' "$f")" = 0 ] \
     && [ "$(grep -c -F 'DOCKER_CONFIG=' "$f")" = 2 ] || nf prune-config
+  # the throwaway config is dropped before the pull config is made; both directories are made fresh (mkdir without -p)
+  u=$(grep -n -x -F '          unset DOCKER_CONFIG' "$f" | cut -d: -f1 | tr '\n' ' ')
+  [ "$(wc -w <<<"$u")" = 1 ] && [ -n "$o" ] && [ -n "$c" ] && [ "${o% }" -lt "${u% }" ] && [ "${u% }" -lt "${c% }" ] \
+    && [ "$(grep -c -x -F -e '          mkdir "$cfg"' -e '          mkdir "$prune_cfg"' "$f")" = 2 ] && [ "$(grep -c -E 'mkdir -p "?\$(prune_)?cfg' "$f")" = 0 ] || nf config-fresh
   [ "$(grep -c -E '^ +docker pull ' "$f")" = 2 ] || nf pulls-only-two
   [ "$(grep -c -E '^ +docker (start|run|exec|load|import|commit) ' "$f")" = 0 ] || nf runs-image-code
   [ "$(grep -c -E 'timeout-minutes: [0-9]+$' "$f")" = 1 ] || nf timeout
@@ -321,6 +325,8 @@ rvm "pull config exported before the prune" prune-config 's|^          export DO
 rvm "pull config created before the prune" prune-config '/^          cfg="\$RUNNER_TEMP\/empty-docker-config"$/d;s|^          prune_cfg="\$RUNNER_TEMP/prune-docker-config"$|          cfg="$RUNNER_TEMP/empty-docker-config"\n&|'
 rvm "prune with the runner default config" prune-config '/^          export DOCKER_CONFIG="\$prune_cfg"$/d'
 rvm "extra DOCKER_CONFIG= assignment" prune-config 's|^          docker builder prune -af$|&\n          DOCKER_CONFIG=$RUNNER_TEMP/x docker image ls|'
+rvm "unset of the throwaway config removed" config-fresh '/^          unset DOCKER_CONFIG$/d'
+rvm "pull config made with mkdir -p" config-fresh 's|^          mkdir "\$cfg"$|          mkdir -p "$cfg"|'
 rvm "extra pull" pulls-only-two 's|^          docker pull "\$BASE_IMAGE"$|&\n          docker pull "$BASE_IMAGE"|'
 rvm "image code run" runs-image-code 's|^          docker pull "\$BASE_IMAGE"$|&\n          docker run --rm "$BASE_IMAGE" true|'
 # the evidence step: records only, runs no image code, content never fails it, command errors do

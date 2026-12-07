@@ -522,9 +522,10 @@ emptiness check failed closed, as designed. The build workflow (run 47838397641)
 throwaway config, `$RUNNER_TEMP/prune-docker-config`, and the step prints the names (never the content) of what the prune left
 there. Only then does the step create the pull config with `mkdir` (which fails if the directory exists), check it is empty and write it to
 `GITHUB_ENV`. No docker command runs with the pull config before the pull step, and that step still requires the directory to be empty.
-No check is removed or relaxed. Tests (`tests/run.sh`, now PASS 127 / FAIL 0 / SKIP 0):
+No check is removed or relaxed. Tests (`tests/run.sh`, now PASS 129 / FAIL 0 / SKIP 0):
 - a lint assertion `prune-config` (the throwaway config is exported before both prunes; the pull config is named only after them and is
-  never exported; exactly two `DOCKER_CONFIG=` assignments) with five mutations, each caught;
+  never exported; exactly two `DOCKER_CONFIG=` assignments) with five mutations, and `config-fresh` (the throwaway config is unset
+  before the pull config is made; both directories are made with `mkdir`, never `-p`) with two, each caught;
 - an executed regression: the config step and the pull step's preconditions, run with a docker stand-in that writes
   `buildx/.lock` into `$DOCKER_CONFIG` on a prune. The fixed step passes and records the two buildx rows. The `39061b9` step fails with
   `is not empty`, as the run did.
