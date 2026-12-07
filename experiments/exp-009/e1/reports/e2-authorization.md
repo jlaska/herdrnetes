@@ -7,8 +7,9 @@
 
 ## A. Authorization text (copy-paste; the owner fills in every `<...>` and then deletes the DRAFT line)
 
-Placeholders to fill: `<RUN>` (MMDD-HHMM), `<COMMIT>` (40-hex, on main), `<COUNTER_DIGEST>` (the published `exp009-counter-py1` digest,
-taken from the publishing workflow's job summary). Delete the first line only when no `<...>` remains.
+Placeholders to fill: `<RUN>` (MMDD-HHMM), `<COMMIT>` (40-hex, on main), `<COUNTER_DIGEST>` (the digest pinned in
+`e1/k8s/sandbox-counter-e1.env` at `<COMMIT>`. As pinned by #80 it is `sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c`, from revalidation run 47888419080's REVALIDATED
+line, never from publication run 47838397641, whose summary says DO NOT PIN). Delete the first line only when no `<...>` remains.
 
 ```
 DRAFT - DO NOT POST WHILE ANY <...> REMAINS
@@ -91,8 +92,8 @@ the owner confirmation record (B28) and `report` (B29). No other step is retried
 
 | # | Who | Step | Command or stage | Evidence | STOP point |
 |---|---|---|---|---|---|
-| B1 | owner | #80 (E1 harness) merged, and the counter pin commit (B2 item 5) merged; the authorized commit is on main (#68, #69, #78 and #81 (`d7cfc4d`) are already on main) | GitHub; the owner checks `git branch --contains <COMMIT>` lists main | merge commits | missing: do not proceed |
-| B2 | owner, agent | Counter image (PR #81) | see "Counter image prerequisite" below | workflow job summary, validate.sh output, the E1 pin commit | any failed gate: do not proceed |
+| B1 | owner | #80 (E1 harness, which also carries the counter pin of B2 item 5) merged; the authorized commit is on main (#68, #69, #78, #81 (`d7cfc4d`), #82 (`39061b9`) and #83 (`0b44804`) are already on main) | GitHub; the owner checks `git branch --contains <COMMIT>` lists main | merge commits | missing: do not proceed |
+| B2 | owner, agent | Counter image (PR #81; items 1 to 5 done on 2026-12-07, item 5 in force when #80 merges) | see "Counter image prerequisite" below | workflow job summary, validate.sh output, the E1 pin commit | any failed gate: do not proceed |
 | B3 | owner | D2 owner checklist complete (OD-9g b): key revocation, spend confirmation, Authentik app password removal, membership removal, gateway generation check, t8(vii) counts, CLI logout. The checklist marks item 7 (CLI logout) optional, but the approval record's `d2_owner_checklist_complete` requires all seven, so for E2 it is required (B7 then logs in afresh). As of 2026-12-05 the checklist lists every item OPEN and no owner evidence is recorded on #39, #68 or #72 | `experiments/exp-008/stage-d/d2/reports/owner-audit-checklist.md` | the owner's records | the approval record must attest it |
 | B4 | owner | `allow_driver_config` is disabled on the gateway (OD-9a) | owner, read-only, by the owner's own means | owner note | enabled: do not proceed |
 | B5 | owner | Approval record | owner writes `$HX/owner-approval-e1` (header `E1-approved-by-owner`, the 31 keys of `lib-e1.sh` `E1_KEYS`, mode 0600) and `$HX/site-d1.env` | the record (local) | the harness refuses any mismatch (`record:*`) |
@@ -141,6 +142,19 @@ owner-confirmed spend over $1.60 or $5; UNVERIFIED only when every STOP conditio
 5. Agent: pins the job-summary digest in `experiments/exp-009/e1/k8s/sandbox-counter-e1.env` in a reviewed commit; owner reviews and
    merges it. That commit must be on main before `<COMMIT>` is authorized.
 
+**Status (2026-12-07; agent record, grants nothing).** Items 1 to 4 ran with one recorded failure and an owner-approved recovery:
+- Item 3: publication run 47838397641 pushed `exp009-counter-py1` -> `sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c`. Its post-push `validate.sh` gave 36/1/0 (E8, Docker
+  init-layer `/etc/mtab`, FIND-105, a validator defect), so its summary stayed **DO NOT PIN**. That verdict stands.
+- The validator was corrected by #82 (`39061b9`), and the revalidation workflow by #83 (`0b44804`; run 47873397314 stopped before any pull).
+- Owner recovery path A (2026-12-07, #79) is a one-time revalidation of this digest only, with no gate waived. The owner-dispatched,
+  read-only run 47888419080 (`SOURCE_SHA` `0b44804`) pulled anonymously, matched image id `00b36b64…6ac3`, passed the added-layer
+  `/etc/mtab` gate and gave `validate.sh --engine docker` **37/0/0**. Its summary says **REVALIDATED** for this digest.
+- Item 4: the agent's anonymous podman gate in a clean checkout at `0b44804` gave **37/0/0**. The tag still resolves to the
+  digest, and the manifest bytes hash to it.
+- Item 5: #80 pins the digest. Both workflows are disabled.
+
+Details: `experiments/exp-009/counter-image/README.md`, "Revalidation run 47888419080".
+
 ### Not verified live
 
 The real CLI's stderr behaviour on a healthy `sandbox list` is unverified. The `final` probe refuses on a broad stderr keyword set (fail-closed and
@@ -150,4 +164,5 @@ recoverable). If the real CLI routinely prints a matching banner or warning, `fi
 Offline stubs only so far: `openshell logs` delivery and format for a second sandbox; the counter's `/proc/<pid>/exe` under Kata; the default
 PVC's owner naming; a two-pane Herdr `session.json` (and its `cwd` key); CreateSshSession counts (gateway audit); the mediated
 `blocked:PermissionError:13` result for S-B; the `sandbox list` output format (third-sandbox check); workspace mode and `allowDriverConfig`
-(no approved read form); the counter image variant beyond its local build. E2 is a measurement: FAIL or UNVERIFIED is a valid result.
+(no approved read form); the counter image under OpenShell and Kata. The published digest is validated on Docker (run 47888419080) and
+podman (agent gate), both outside OpenShell. E2 is a measurement: FAIL or UNVERIFIED is a valid result.
