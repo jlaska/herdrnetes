@@ -39,6 +39,12 @@
 #   symlink-retarget  /usr/bin/py3versions pointed at /bin/true                    E11             -
 #   conffile-and-status  sitecustomize.py changed AND its Conffiles hash in /var/lib/dpkg/status rewritten
 #                                                                                  E11 (E10 passes) -
+#   mtab-retarget   /etc/mtab (the base's ../proc/self/mounts) pointed at /etc/shadow  E8           /etc/mtab
+#   mtab-docker-form  /etc/mtab pointed at /proc/mounts, the exact form whose mtime E8 does not compare when Docker's init
+#                   layer makes it (run 47838397641); under podman the base keeps ../proc/self/mounts, so the target differs
+#                                                                                  E8              /etc/mtab
+# Under docker both /etc/mtab mutants are masked: the init layer replaces /etc/mtab per create (README, E8 rules). They are
+# podman-only negative controls, and this script is podman-only.
 # Not covered: a pin at another Debian version (E5a-E5d) needs another .deb version, which cannot be built offline.
 # Prints one line per mutant and "PASS n / FAIL n"; exit 0 only when every mutant behaves as listed.
 set -uo pipefail
@@ -62,7 +68,7 @@ OUT=${OUT_DIR:-$(mktemp -d)}; mkdir -p "$OUT"
 echo "mutation-controls.sh: variant $VARIANT; base $BASE; outputs in $OUT; $(podman --version)"
 
 declare -A BODY EXPECT E8PATHS
-NAMES='control counter-byte counter-tick extra-file user-root entrypoint extra-pkg pyc-planted base-modified etc-new state-drop conffile excluded-recreated owned-modified delete-pinned hide-exclude empty-md5sums list-append symlink-retarget conffile-and-status'
+NAMES='control counter-byte counter-tick extra-file user-root entrypoint extra-pkg pyc-planted base-modified etc-new state-drop conffile excluded-recreated owned-modified delete-pinned hide-exclude empty-md5sums list-append symlink-retarget conffile-and-status mtab-retarget mtab-docker-form'
 root() { printf 'USER 0\nRUN %s\nUSER 1000:1000' "$1"; }   # a RUN as root, then the variant's user again
 # shellcheck disable=SC2016 # Containerfile text; expanded by the build container's sh
 BODY[control]='LABEL io.herdrnetes.exp009.mutation=control'
@@ -86,6 +92,8 @@ BODY[empty-md5sums]=$(root 'f=/var/lib/dpkg/info/python3-minimal.md5sums; test -
 BODY[list-append]=$(root 'printf "#!/bin/sh\nexit 0\n" >/usr/bin/exp009-evil && chmod 0755 /usr/bin/exp009-evil && echo /usr/bin/exp009-evil >>/var/lib/dpkg/info/python3-minimal.list')
 BODY[symlink-retarget]=$(root 'test -L /usr/bin/py3versions && ln -sfn /bin/true /usr/bin/py3versions')
 BODY[conffile-and-status]=$(root 'f=/etc/python3.13/sitecustomize.py; echo "# exp009 mutation" >>"$f" && h=$(md5sum "$f" | cut -d" " -f1) && sed -i "s#^ $f [0-9a-f]\\{32\\}\$# $f $h#" /var/lib/dpkg/status && grep -q -x -F " $f $h" /var/lib/dpkg/status')
+BODY[mtab-retarget]=$(root 'test "$(readlink /etc/mtab)" = ../proc/self/mounts && ln -sfn /etc/shadow /etc/mtab')
+BODY[mtab-docker-form]=$(root 'test "$(readlink /etc/mtab)" = ../proc/self/mounts && ln -sfn /proc/mounts /etc/mtab')
 EXPECT[control]=''
 EXPECT[counter-byte]='E3a E3c E8'
 EXPECT[counter-tick]='E3a E3c E8 T3 T4'
@@ -106,6 +114,10 @@ EXPECT[empty-md5sums]='E9 E11'
 EXPECT[list-append]='E11'
 EXPECT[symlink-retarget]='E11'
 EXPECT[conffile-and-status]='E11'
+EXPECT[mtab-retarget]='E8'
+EXPECT[mtab-docker-form]='E8'
+E8PATHS[mtab-retarget]='/etc/mtab'
+E8PATHS[mtab-docker-form]='/etc/mtab'
 E8PATHS[counter-byte]='/usr/local/bin/counter.sh'
 E8PATHS[counter-tick]='/usr/local/bin/counter.sh'
 E8PATHS[extra-file]='/usr/bin/exp009-extra'
