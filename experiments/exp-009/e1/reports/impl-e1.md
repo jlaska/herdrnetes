@@ -102,11 +102,57 @@ Round 7 counts: E1 860/0/0 after round 7c (853 after round 7b, 819 after round 7
   restored with sha256 and stat unchanged. The goldens are unchanged. The round 8 edits that follow are comment and documentation only;
   the suites run again after the pin commit.
 
+## Round 9 (2026-12-07: counter digest pinned after owner recovery path A; offline only)
+
+- **Owner decisions in force.** Recovery path A (2026-12-07, #79) is a one-time revalidation of `sha256:1887e03a…a57c` only. It waives
+  no gate. Run 47838397641's DO NOT PIN verdict and run 47873397314's stop are preserved.
+- **Run verified (read-only).** The owner-dispatched `exp009-counter-revalidate` run 47888419080 used the workflow file at `98ad5aa`.
+  That file equals the proposed file at `0b44804` except `SOURCE_SHA` (`0b448042…5098`). The run used ref `main`, and every step
+  succeeded. Observed:
+  - image id `00b36b64…6ac3`;
+  - the added layer does not touch `/etc/mtab`;
+  - `validate.sh --engine docker` gave 37/0/0;
+  - the summary has `REVALIDATED` for this exact digest.
+
+  Both workflows are `disabled_manually`. `validate.sh` at `0b44804` is identical to `39061b9`.
+- **Agent podman gate.** Clean detached checkout at `0b44804`, anonymous with an empty `--authfile`:
+  - the tag still resolves to the digest;
+  - the manifest bytes hash to it;
+  - the config and the podman image id are `00b36b64…6ac3`;
+  - `validate.sh --base <EXP-006 digest> <digest>` gave **37/0/0**.
+- **Main merged** (`98ad5aa`) at `3bda707`, without conflicts or history rewrite.
+- **Pin (`ec4a79a`).** `k8s/sandbox-counter-e1.env` now holds the digest and its provenance.
+  - Tests: `PUBIMG` added; the env-file check asserts the pinned digest, no placeholder marking, and the provenance strings.
+  - A new loader check without test injection reads the pinned digest and the verdict accepts it.
+  - Every refusal test (placeholder, tag-only, EXP-006, agent image, record mismatch) is kept. The placeholder is still refused.
+  - The E1 golden changed by exactly the S-B `--from` line.
+- **Docs (`846fe49`, `ec88311`).**
+  - The counter-image README has the revalidation record and the final FIND-105 record.
+  - `e2-authorization.md`: B1, B2 and the counter-image prerequisite status; `<COUNTER_DIGEST>` comes from the pin.
+  - The E1 README and `docs/experiments/09-multi-sandbox.md` (section 5 item 6 and OD-9f) are updated.
+- **Review.** Two independent Sonnet reviews ran, then a focused re-review of the fixes.
+  - Pin and tests: no blocker or should-fix. NIT 1 (link the podman-gate record) was applied. The NIT on the commit trailer's model
+    name was declined: the trailer follows the session's attribution instruction.
+  - Docs: no blocker. All three SHOULD-FIXes were applied: the whole pre-run bullet is marked historical; the installed workflow copies
+    are named; item 5 is "prepared in #80", not done on main. The wording NITs were applied.
+  - Re-review: no blocker or should-fix. NIT 1 ("is designed to fail closed; no run has shown that case") was applied. NIT 2
+    (cosmetic) was not.
+  - No finding was disputed except the trailer NIT.
+- **Publication scan.** `gitleaks` 8.30.1 over the agent commits found no leaks. A pattern scan of the added lines (home or tmp paths,
+  private addresses, internal hosts, token and key shapes) found no match.
+- **Counts** (sequential, `env -i`, `KUBECONFIG=/dev/null`):
+  - at `ec4a79a`: E1 863/0/0, D2 685/0/0, D1 1739/0/2, scan 80/0/0, counter-image `validate.sh --self-test` 49/0/0,
+    `counter-image/tests/run.sh` 129/0/0;
+  - E1 again at `ec88311` (comment-only env-file change): 863/0/0.
+
+  D1 ran with the stray `/tmp/x` moved aside; it was restored with sha256 and stat unchanged. The D1 and D2 goldens are byte-identical
+  to `b984e8b`, and `git diff main HEAD -- experiments/exp-008` is empty. E1 rose from 860 to 863 for the new pin checks.
+
 ## Results
 
 | Suite | Result | Note |
 |---|---|---|
-| E1 (`tests/e1/run.sh`) | PASS 860 / FAIL 0 / SKIP 0 | after round 7c (853 after round 7b, 819 after round 7, 769 after round 6; 765 at `99d9685`, 703 at `93cd7f5`, 626 at `b653275`, 617 at `64f1a94`, 541 at `92f0bca`); about 17 minutes; the E1 golden changed by one line in round 4 (see below) and not in round 5 |
+| E1 (`tests/e1/run.sh`) | PASS 863 / FAIL 0 / SKIP 0 | after round 9 (the counter pin; 860 after round 7c, 853 after round 7b, 819 after round 7, 769 after round 6; 765 at `99d9685`, 703 at `93cd7f5`, 626 at `b653275`, 617 at `64f1a94`, 541 at `92f0bca`); about 17 minutes; the E1 golden changed by one line in round 4 (see below) and not in round 5 |
 | D2 (`tests/d2/run.sh`) | PASS 685 / FAIL 0 / SKIP 0 | at `c45def3` + E1; the D2 golden is byte-identical to `b984e8b` |
 | D1 (`tests/d1/run.sh`) | PASS 1739 / FAIL 0 / SKIP 2 | the two SKIPs are opt-in (kubeconform schema download, existing Stage C/C4 suites); D1 golden byte-identical |
 | Scanner (`tests/d1/scan.sh`) | PASS 80 / FAIL 0 / SKIP 0 | |

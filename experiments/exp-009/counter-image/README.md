@@ -583,7 +583,7 @@ creates in different seconds produced a false offender (run 47838397641: 36/1/0)
   (`base=y image=y`) and E8 found 0 offenders. This is one run on one engine version.
 - **Image's own `/etc/mtab` covered:** the added-layer gate on Docker, and the full comparison under podman (the agent gate above).
 - **Scope and limits:** the correction exempts only the mtime of the exact Docker form. Another engine or version that rewrites
-  another path would fail closed as a named E8 offender (see "Uncertain or untested").
+  another path is designed to fail closed as a named E8 offender; no run has shown that case (see "Uncertain or untested").
 
 Historical verdicts are unchanged: 47838397641 failed, and correctly so under the validator of the time. The rule ("a digest that
 was pushed but failed re-validation is ... never pinned") was set aside only by the owner's explicit, one-time path A exception for
