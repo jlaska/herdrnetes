@@ -16,7 +16,8 @@ hasnt() { if grep -q -F -e "$2" <<<"$3"; then bad "$1: [$2] unexpectedly present
 RUNID=1128-1200 SA=exp009e-1128-1200-agent SB=exp009e-1128-1200-counter PROV=exp008d-1128-1200-anthropic
 AIMG=ghcr.io/jlaska/herdrnetes-exec@sha256:b70f90a6fc045d45cdef4642e00fa188c167b95a976cfac2f7fea73de9ff4f18
 CIMG=ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16   # EXP-006 (refused for S-B, OD-9f)
-PHIMG=ghcr.io/jlaska/herdrnetes-exec@sha256:0000000000000000000000000000000000000000000000000000000000000000      # the committed placeholder
+PHIMG=ghcr.io/jlaska/herdrnetes-exec@sha256:0000000000000000000000000000000000000000000000000000000000000000      # the former placeholder (still refused)
+PUBIMG=ghcr.io/jlaska/herdrnetes-exec@sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c   # the validated published exp009-counter-py1 (revalidated by run 47888419080), pinned in e1/k8s/sandbox-counter-e1.env
 TIMG=ghcr.io/jlaska/herdrnetes-exec@sha256:$(printf 'd%.0s' {1..64})                                             # a fake well-formed digest (tests only)
 IA=ghcr.io/x/ha@sha256:$(printf 'a%.0s' {1..64}) IB=ghcr.io/x/hb@sha256:$(printf 'b%.0s' {1..64}) IB2=ghcr.io/x/hb@sha256:$(printf 'c%.0s' {1..64})
 GWFX=$SC/gwfx; env -i PATH="$UVBIN:/usr/bin:/bin" bash "$T1/gwfixture.sh" "$GWFX" openshell.gateway-ns.svc.cluster.local exp008d-gw >/dev/null 2>&1 || { echo "FAIL gateway test fixture"; exit 1; }
@@ -72,7 +73,7 @@ chk "S-A create carries exactly one --provider" 1 "$(grep -o -- ' --provider ' <
 has "...the run's provider right after --from <agent image>" "--from $AIMG --provider $PROV --detach" "$ca"
 has "...E1 stage and agent role labels" "--label exp008.stage=e1 --label exp009.role=agent --" "$ca"
 chk "S-B create carries no --provider" 0 "$(grep -c -- '--provider' <<<"$cb")"
-has "...from the E1 counter image (the committed placeholder in a dry run), the D1 counter argv, E1 counter labels" "--from $PHIMG --detach --tty --restart-policy never --no-auto-providers --label exp008.run=$RUNID --label exp008.stage=e1 --label exp009.role=counter -- /usr/local/bin/counter.sh /sandbox/out" "$cb"
+has "...from the E1 counter image (the pinned published digest in a dry run), the D1 counter argv, E1 counter labels" "--from $PUBIMG --detach --tty --restart-policy never --no-auto-providers --label exp008.run=$RUNID --label exp008.stage=e1 --label exp009.role=counter -- /usr/local/bin/counter.sh /sandbox/out" "$cb"
 for f in --policy --upload --keep --no-keep --forward --expose --driver-config --editor; do hasnt "no create carries $f" " $f" "$ca$cb"; done
 lnum() { grep -n -F -e "$1" <<<"$TX" | head -n 1 | cut -d: -f1; }
 lb=$(lnum "--name $SB "); la=$(lnum "--name $SA "); s0=$(grep -n '^KXH .*scan_version 2' <<<"$TX" | sed -n 1p | cut -d: -f1); s1b=$(grep -n '^KXH .*scan_version 2' <<<"$TX" | sed -n 2p | cut -d: -f1)
@@ -127,8 +128,11 @@ has "the X5 probe is byte-identical on both sandboxes" sameprobe "$o"
 if grep -v '^#' "$X8/../exp-006/exec-image/Containerfile" | grep -q -i python; then bad "repo sources: the counter image installs python"; else ok "repo sources: the pinned counter image (exp-006/exec-image) installs no python3 (debian trixie-slim + tmux, openssh-server, tini, procps)"; fi
 grep -q 'python3-minimal' "$X8/../exp-006/exec-image-agent/Containerfile" && grep -q -F 'EXEC_BASE=ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d0' "$X8/../exp-006/exec-image-agent/Containerfile" && ok "repo sources: the agent image adds python3-minimal ON TOP of the counter image, so the counter image lacks it (E2 with this image STOPs at the S-B python3 preflight)" || bad "agent image python3 provenance"
 grep -q -F "COUNTER_IMG=$CIMG" "$D/k8s/sandbox-counter.env" && ok "the historical EXP-006 counter pin in exp-008 sandbox-counter.env is unchanged (OD-9f)" || bad "historical counter pin changed"
-chk "the E1 counter image comes from E1's own env file, a marked placeholder until publication" "E1_COUNTER_IMG=$PHIMG" "$(grep '^E1_COUNTER_IMG=' "$E1D/k8s/sandbox-counter-e1.env")"
-grep -q -i 'PLACEHOLDER' "$E1D/k8s/sandbox-counter-e1.env" && ok "  ...and the file marks it as a placeholder" || bad "  placeholder not marked"
+chk "the E1 counter image comes from E1's own env file, pinned to the validated published digest (OD-9f)" "E1_COUNTER_IMG=$PUBIMG" "$(grep '^E1_COUNTER_IMG=' "$E1D/k8s/sandbox-counter-e1.env")"
+grep -q -i 'PLACEHOLDER' "$E1D/k8s/sandbox-counter-e1.env" && bad "  ...the file still marks a placeholder" || ok "  ...no placeholder marking remains"
+grep -q -F 'SOURCE_SHA d7cfc4d73e39da554f26a2d8bcb6764807f699c1' "$E1D/k8s/sandbox-counter-e1.env" && grep -q -F 'run 47888419080' "$E1D/k8s/sandbox-counter-e1.env" && grep -q -F 'run 47838397641' "$E1D/k8s/sandbox-counter-e1.env" && grep -q -F 'FIND-105' "$E1D/k8s/sandbox-counter-e1.env" && grep -q -F 'SOURCE_SHA 0b448042cf796bb3e3c17a9594872bdd2c985098' "$E1D/k8s/sandbox-counter-e1.env" && ok "  ...and it records the publication source, the failed publication run, FIND-105 and the revalidation run and validator source" || bad "  ...publication provenance not recorded"
+newsim; o=$(E1_COUNTER_IMG_TEST= L1 dry-run 'echo "img=$COUNTER_IMG"; e1_counter_img_verdict "$COUNTER_IMG"' 2>&1)
+chk "OD-9f: without test injection the loader reads the pinned digest" "img=$PUBIMG" "$(grep '^img=' <<<"$o")"; chk "  ...and the counter image verdict accepts it" ok "$(tail -n 1 <<<"$o")"
 newsim; o=$(EI dry-run env D_STAGE=e1 D1_RUNDIR=run-e1 bash -c ". '$E1D/lib-e1.sh' || exit 2; d1_init $RUNID || exit 2; e1_init || exit 2; for x in '$PHIMG' 'ghcr.io/jlaska/herdrnetes-exec:exp009-counter-py1' '$CIMG' '$AIMG' 'docker.io/x/y@sha256:$(printf 'e%.0s' {1..64})' '$TIMG'; do e1_counter_img_verdict \"\$x\"; done" 2>&1)
 chk "counter image verdicts: placeholder, tag-only, EXP-006 digest, agent image, other registry, a published-form digest" "fail:counter-image-placeholder fail:counter-image-tag-only fail:counter-image-exp006-digest-without-python3 fail:counter-image-is-the-agent-image fail:counter-image-malformed ok" "$(tr '\n' ' ' <<<"$o" | sed 's/ $//')"
 
@@ -151,7 +155,7 @@ chk "the record binds 31 keys" 31 "$(($(grep -c . "$SC/a.ok") - 1))"
 rec "$SC/a.x" -d2_owner_checklist_complete; chk "OD-9g (b): a record without the D2 owner checklist attestation is refused" record:missing-d2_owner_checklist_complete "$(ac "$SC/a.x")"
 rec "$SC/a.x" d2_owner_checklist_complete=key-revoked,spend-confirmed; chk "OD-9g (b): a partial attestation is refused" record:mismatch-d2_owner_checklist_complete "$(ac "$SC/a.x")"
 rec "$SC/a.x" counter_img=$PHIMG; chk "OD-9f: a record binding the placeholder digest is refused (it does not match the bound image)" record:mismatch-counter_img "$(ac "$SC/a.x")"
-rec "$SC/a.x" counter_img=$PHIMG; chk "OD-9f: with the placeholder still in the env file the record is refused whatever it says" record:counter-image-placeholder "$(E1_COUNTER_IMG_TEST=$PHIMG ac "$SC/a.x")"
+rec "$SC/a.x" counter_img=$PHIMG; chk "OD-9f: with the former placeholder in the env file (injected) the record is refused whatever it says" record:counter-image-placeholder "$(E1_COUNTER_IMG_TEST=$PHIMG ac "$SC/a.x")"
 rec "$SC/a.x" counter_img=$CIMG; chk "OD-9f: the EXP-006 digest in the env file is refused" record:counter-image-exp006-digest-without-python3 "$(E1_COUNTER_IMG_TEST=$CIMG ac "$SC/a.x")"
 for kv in sa_role=counter sb_role=agent sa_expected_key_form=absent sb_expected_key_form=placeholder sa_sandbox=$SB sb_sandbox=$SA sa_expected_exe=/usr/bin/bash:/usr/local/bin/counter.sh \
   sb_expected_exe=/usr/local/bin/claude counter_img=$CIMG agent_img=$TIMG provider=exp008d-0101-0101-anthropic h_a_approved=0 wall_max_s=5400 budget_usd=3 stop_usd=1.80 console_cap_usd=10 \
