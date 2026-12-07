@@ -12,7 +12,8 @@
 #
 # Why: under the E2 authorization's global STOP rule a refusal ends the RUN. `stagee1.sh --live` refuses at start-up, before any step, when
 # the environment, the site file or the approval record does not satisfy the live gates. This script runs the harness's OWN start-up code in
-# live mode, up to and including `e1_approval_gate`, and stops there:
+# live mode, up to and including `e1_approval_gate`, and stops there, with stagee1.sh's shell options, readonly declarations, exports and
+# positional parameters in stagee1.sh's order (a site file is sourced in the same shell state as live):
 #   lib-e1.sh load; d1_init (live: record header and RUN line, CTX/KUBECTL_BIN/OPENSHELL_BIN set, workspace, credential-like variables);
 #   e1_init; the staged1.sh parameter region (site file sourced exactly as live; live-only refusals of unset or placeholder site parameters
 #   and of placeholder Herdr digests); the OD-7 WALL_MAX check (only a site file can change it); e1_approval_gate (revision = HEAD of this checkout and the revision rule,
@@ -42,12 +43,12 @@ trap 'exit 130' INT TERM HUP   # a signal ends the script; the EXIT trap then re
 chmod 700 "$T" || exit 2
 mkdir -m 700 "$T/hx" || exit 2
 cp -p -P -- "$REAL_HX/site-d1.env" "$REAL_HX/owner-approval-e1" "$T/hx/" || { echo "approval-precheck: file:cannot-stage-copies"; exit 2; }
-# The owner's environment (as for the live harness) minus the test hooks and per-step inputs, which live never honours or which belong to a
-# single step. HX_D1 points the harness at the temp copy; KUBECONFIG=/dev/null is an extra guard (no step runs).
+# The owner's environment (as for the live harness) minus the test hooks, which live never honours. HX_D1 points the harness at the temp
+# copy and KUBECONFIG=/dev/null is an extra guard (no step runs): these two exports are the only intended differences from stagee1.sh's
+# start-up state. The inner script takes its inputs as positional parameters (no extra exported names) and then sets them to stagee1.sh's.
 # shellcheck disable=SC2016  # the inner script is expanded by the inner bash
-out=$(env -u D1_TESTING -u E1_COUNTER_IMG_TEST -u D2_TMO_TEST_S -u SIM -u D1_MODE -u STEP -u ARG \
-  KUBECONFIG=/dev/null HX_D1="$T/hx" D_STAGE=e1 D1_RUNDIR=run-e1 D1_SCOPE=full PC_RUN="$RUN" E1D="$E1D" PC_ERR="$T/err" bash -c '
-  set -u; RUN=$PC_RUN; D1_MODE=live; STEP=pre; ARG=
+out=$(env -u D1_TESTING -u E1_COUNTER_IMG_TEST -u D2_TMO_TEST_S -u SIM KUBECONFIG=/dev/null HX_D1="$T/hx" bash -c '
+  E1_DIR=$1 PC_ERR=$3; set -- "$2" pre   # stagee1.sh <RUN> pre: its positional parameters while lib-e1.sh is sourced
   # map a start-up refusal (stderr) to a fixed code; key names only, never values
   why() {
     local m; m=$(cat "$PC_ERR" 2>/dev/null)
@@ -68,17 +69,29 @@ out=$(env -u D1_TESTING -u E1_COUNTER_IMG_TEST -u D2_TMO_TEST_S -u SIM -u D1_MOD
   PC_STAGE=lib:load-failed PC_DONE=
   pc_exit() { [ -n "$PC_DONE" ] || why "$PC_STAGE"; }
   trap pc_exit EXIT
-  . "$E1D/lib-e1.sh" >/dev/null 2>"$PC_ERR" || exit 2
+  # >>> stagee1.sh start-up, statement for statement and in its order (shell options, readonly declarations, exports; tests/e1/precheck.sh
+  # compares the sequence and the resulting state). Only the --live mode and the pre step are fixed here; output is redirected for why().
+  set -uo pipefail
+  D1_MODE=live D1_SCOPE=full D_STAGE=e1
+  readonly D1_MODE D1_SCOPE; export D1_MODE D1_SCOPE D_STAGE
+  D1_RUNDIR=run-e1; export D1_RUNDIR
+  RUN=$1 STEP=$2 ARG=
+  . "$E1_DIR/lib-e1.sh" >/dev/null 2>"$PC_ERR" || exit 2
+  PC_STAGE=lib:d_stage-changed; [ "$D_STAGE" = e1 ] || exit 2
+  readonly D_STAGE
   PC_STAGE=init:d1-refused; d1_init "$RUN" >/dev/null 2>"$PC_ERR" || exit 2
   PC_STAGE=init:e1-refused; e1_init >/dev/null 2>"$PC_ERR" || exit 2
+  export STEP
   PC_STAGE=params:region-failed; _p=$(e1_staged1_params 2>"$PC_ERR") || exit 2
   PC_STAGE=params:site-file-refused; eval "$_p" >/dev/null 2>"$PC_ERR" </dev/null || exit 2
+  unset _p
   PC_DONE=1
   [ "$WALL_MAX" = "$D2_WALL_MAX" ] || { echo env:wall_max-changed-after-init; exit 2; }
+  # <<< stagee1.sh start-up (its live branch continues with e1_approval_gate, below)
   # stagee1.sh then runs e1_bind_load/e1_bind_check; after an ok gate they cannot refuse (the gate already requires every sa_/sb_ key to equal
   # the same e1_bind_want values that e1_bind_check compares against), so they are not repeated here
   w=$(e1_approval_gate 2>/dev/null) && { echo ok; exit 0; }
-  echo "${w:-gate:refused-without-reason}"; exit 1' 2>/dev/null </dev/null)
+  echo "${w:-gate:refused-without-reason}"; exit 1' precheck "$E1D" "$RUN" "$T/err" 2>/dev/null </dev/null)
 rc=$?
 out=$(tail -n 1 <<<"$out")
 if [ -z "$out" ]; then out="exited-without-reason-rc-$rc"; elif ! [[ $out =~ ^[A-Za-z0-9_:.,()-]+$ ]]; then out=unprintable-reason; fi
