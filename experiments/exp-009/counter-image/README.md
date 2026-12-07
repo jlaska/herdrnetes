@@ -494,6 +494,50 @@ Either way the tag `exp009-counter-py1` is never overwritten. Its digest is not 
 installed `exp009-counter-image` workflow should be disabled (approval step 6). A re-dispatch would stop at the tag check,
 before login, because the tag now exists.
 
+## Revalidation run 47873397314 (2026-12-07): stopped before any pull (workflow defect)
+
+*Agent-generated, offline analysis. Nothing was pulled, validated, pinned or published by this run. Its verdict stays **DO NOT
+PIN**, and run 47838397641's DO NOT PIN verdict is unchanged.*
+
+**Owner decision (2026-12-07, recovery path A):** "Recovery path A is approved for the existing immutable image digest. Preserve
+the original failed run and its DO NOT PIN verdict. This is a one-time authorization to revalidate the artifact using the corrected
+validator, not a waiver of any validation gate." It covers `sha256:1887e03a…a57c` only. Owner instructions:
+https://github.com/jlaska/herdrnetes/issues/79#issuecomment-7488784742.
+
+**Observed (owner-installed at `ebb6a8b`, which equals the proposed file at `39061b9` except `SOURCE_SHA` `39061b9`; owner-dispatched
+on `main`; job 146818661540; runner image ubuntu-24.04 20261129.29.1):** the source-pin, base-pin, default-verdict and host-Python steps
+passed, and the prune emptied the local store. The next step, "Pull the base and the published digest", failed its first
+precondition, `$RUNNER_TEMP/empty-docker-config is not empty`, before its first `docker pull`. Every later step was skipped. No image
+was pulled, no image code ran, and the summary stayed at DO NOT PIN.
+
+**Cause (workflow defect, not an image or validator defect).** The config step exported the pull config (`DOCKER_CONFIG`) before
+running `docker system prune -af` and `docker builder prune -af`. On this runner, `docker builder prune` is forwarded to the buildx
+plugin (Docker-Buildx 0.39.1, Docker 28.0.4, per the runner image readme). buildx keeps its own state under
+`$DOCKER_CONFIG/buildx` (`util/confutil/config.go` `NewConfig`). Its store (`store/store.go` `New`) creates `instances/`, `defaults/`
+and `activity/` there, and `Txn` creates `.lock`. Neither prune writes `config.json` or any credential. This is a source reading
+(buildx `v0.39.1`, docker/cli `v28.0.4`); the run's log does not list the directory, so the exact entries were not observed. The
+emptiness check failed closed, as designed. The build workflow (run 47838397641) never set `DOCKER_CONFIG`, so it did not meet this.
+
+**Correction (this change; workflow and tests only; validate.sh is unchanged from `39061b9`).** The prune runs with a separate, empty,
+throwaway config, `$RUNNER_TEMP/prune-docker-config`, and the step prints the names (never the content) of what the prune left
+there. Only then does the step create the pull config with `mkdir` (which fails if the directory exists), check it is empty and write it to
+`GITHUB_ENV`. No docker command runs with the pull config before the pull step, and that step still requires the directory to be empty.
+No check is removed or relaxed. Tests (`tests/run.sh`, now PASS 127 / FAIL 0 / SKIP 0):
+- a lint assertion `prune-config` (the throwaway config is exported before both prunes; the pull config is named only after them and is
+  never exported; exactly two `DOCKER_CONFIG=` assignments) with five mutations, each caught;
+- an executed regression: the config step and the pull step's preconditions, run with a docker stand-in that writes
+  `buildx/.lock` into `$DOCKER_CONFIG` on a prune. The fixed step passes and records the two buildx rows. The `39061b9` step fails with
+  `is not empty`, as the run did.
+
+The same change fixes a test defect: `tests/run.sh`'s "exactly one docker save" check passed its expected value as an unquoted
+`1|1`, so the shell piped `chk` into a command `1` and the check never ran (it printed `$3: unbound variable` and `1: command not found`,
+which the totals did not count). Quoted, it now runs and passes. The 119 total reported for `39061b9` therefore did not include it.
+
+**Next:** the owner reviews and squash-merges this change, then reinstalls the revalidation workflow with `SOURCE_SHA` set to its squash
+commit (the installed file must again equal the proposed file except that line) and dispatches it once more under the same path A
+authorization. Nothing else in path A changes: the digest, `EXPECT_ID`, the added-layer gate, the fixed validate.sh, REVALIDATED, and the
+agent's local podman gate.
+
 ## Pins and consumers
 
 - **Unchanged:** the EXP-006 stage-2 counter image and its source (`experiments/exp-006/`), the EXP-006 stage-3 agent image base,

@@ -112,18 +112,29 @@ jobs:
 
       # An empty local store, so that both images below are downloaded from the registry. DOCKER_CONFIG is an explicitly
       # empty directory for every later step: there is no credential for docker to use, and none is created.
+      # The prune runs with a SEPARATE, also empty, throwaway config directory. Run 47873397314 exported the pull config
+      # before the prune, and the prune wrote client state into it (buildx keeps its own state under DOCKER_CONFIG), so the
+      # emptiness check before the pulls failed closed. The pull config is created only after the prune, no docker command
+      # runs with it before the pulls, and the pull step still requires it to be empty.
       - name: Empty Docker config and empty local image store
         run: |
           set -euo pipefail
-          cfg="$RUNNER_TEMP/empty-docker-config"
-          mkdir -p "$cfg"
-          [ -z "$(ls -A "$cfg")" ] || { echo "$cfg is not empty" >&2; exit 1; }
-          echo "DOCKER_CONFIG=$cfg" >>"$GITHUB_ENV"
-          export DOCKER_CONFIG="$cfg"
+          prune_cfg="$RUNNER_TEMP/prune-docker-config"
+          mkdir "$prune_cfg"
+          [ -z "$(ls -A "$prune_cfg")" ] || { echo "$prune_cfg is not empty" >&2; exit 1; }
+          export DOCKER_CONFIG="$prune_cfg"
           docker system prune -af
           docker builder prune -af
           left=$(docker image ls -aq | wc -l)
           [ "$left" = 0 ] || { echo "$left local images remain after the prune; the re-validation would not be independent" >&2; exit 1; }
+          # record only: the names (never the content) of what the prune left in its throwaway config
+          echo "left in the throwaway prune config (names only):"
+          (cd "$prune_cfg" && find . -mindepth 1 -printf '%y %P\n' | sort)
+          unset DOCKER_CONFIG
+          cfg="$RUNNER_TEMP/empty-docker-config"
+          mkdir "$cfg"
+          [ -z "$(ls -A "$cfg")" ] || { echo "$cfg is not empty" >&2; exit 1; }
+          echo "DOCKER_CONFIG=$cfg" >>"$GITHUB_ENV"
 
       - name: Pull the base and the published digest (anonymous, by digest)
         run: |
