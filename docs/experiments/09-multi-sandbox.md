@@ -129,7 +129,9 @@ avoids a second round of owner credential work. The cost is a larger harness del
    trixie-slim plus tini, tmux, openssh-server, procps) installs no `python3`, so S-B's X5 probe cannot run. E1 fails closed: STOP before
    any sandbox with a provider is created. Not substituted silently. **OD-9f decided (owner, 2026-12-05): option (a)**, a minimal
    EXP-009 counter image variant adding `python3-minimal`. It is prepared and validated offline in
-   [#81](https://github.com/jlaska/herdrnetes/pull/81) and is not yet published (section 9).
+   [#81](https://github.com/jlaska/herdrnetes/pull/81), published as `exp009-counter-py1`
+   (`sha256:1887e03a…a57c`), revalidated under the owner's path A after FIND-105 (run 47888419080), and pinned in E1 by
+   [#80](https://github.com/jlaska/herdrnetes/pull/80) (section 9).
    - **E1 resolutions of choices the design left open.** The sandbox names, 5 s probe separation, counter executable binding,
      role-bound create and delete forms and the late duplicate-denial STOP were **owner-accepted on 2026-12-05**:
      - Create order: counter (S-B) first, so the python3, capacity and Kata checks STOP before the provider-backed S-A exists.
@@ -292,7 +294,10 @@ only non-PASS is window-limited progress is not demonstrated.
 5. **E0 closure** (owner records "not enabled"), independent and first.
 6. S-B image has `python3`: **not met by the EXP-006 counter image**. Under OD-9f (a), it is met once the
    [#81](https://github.com/jlaska/herdrnetes/pull/81) variant has been published by the owner, has passed `validate.sh` against the
-   published digest and is pinned in E1 by a reviewed commit.
+   published digest and is pinned in E1 by a reviewed commit. **Status (2026-12-07, agent record):** the variant is published, and its digest passed
+   `validate.sh` 37/0/0 on Docker (revalidation run 47888419080, owner path A, after FIND-105) and under podman (agent gate). It is
+   pinned in [#80](https://github.com/jlaska/herdrnetes/pull/80). The prerequisite is met when the owner merges #80. Publication run
+   47838397641's DO NOT PIN verdict is preserved.
 
 ## 6. STOP and cleanup
 
@@ -346,7 +351,7 @@ live approval of the implemented allowlist, and fresh live authorization (sectio
 | OD-9c | **Approved for offline implementation**, including the narrowly scoped second-sandbox `create` (from the counter image without `--provider`, exact argv) and `delete` forms and per-role identity binding: allowlist for exactly the two recorded sandboxes, approval record binding `{run, sandbox, role, expected_key_form}`, `absent` accepted only for the provider-less counter. Live use needs approval of the implemented allowlist |
 | OD-9d | **All hardened R1 checks gating**; C-04b and C-06a **approved for offline implementation**. Residual attribution risk accepted for EXP-009 only (2.1 item 3). Log delivery verified in-run (3.5) |
 | OD-9e | **Caps unchanged** (two sandboxes, one model-backed agent, $2 budget, $1.60 STOP, $5 Console cap, three-event matrix of 3.2); OD-7 run-level control **retained**; timeout STOP retained; **no additional deadlines** |
-| OD-9f | **Decided (owner, 2026-12-05): (a)**, a minimal EXP-009 counter image variant adding `python3-minimal`. The counter script and its behaviour are preserved, the existing immutable build and digest-pinning workflow is followed, and historical pins are unchanged. Prepared and validated locally in [#81](https://github.com/jlaska/herdrnetes/pull/81); publication needs owner approval |
+| OD-9f | **Decided (owner, 2026-12-05): (a)**, a minimal EXP-009 counter image variant adding `python3-minimal`. The counter script and its behaviour are preserved, the existing immutable build and digest-pinning workflow is followed, and historical pins are unchanged. Prepared and validated locally in [#81](https://github.com/jlaska/herdrnetes/pull/81); published by the owner (run 47838397641, DO NOT PIN, FIND-105), revalidated under owner path A (run 47888419080, REVALIDATED) and pinned in [#80](https://github.com/jlaska/herdrnetes/pull/80) |
 | OD-9g | **Decided (owner, 2026-12-05):** reuse workspace `exp008d`, subject to a clean baseline verification and completion of the outstanding D2 credential cleanup |
 
 Also decided 2026-12-05: post-upgrade reattachment and usable input gating at D-T5b for both sandboxes (3.2, section 4); REQ-014 established as

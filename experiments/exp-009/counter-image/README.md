@@ -1,8 +1,10 @@
 # EXP-009 counter image variant (python3-minimal)
 
-> **Status: proposal, agent-generated.** Built and validated locally only (results below); nothing has been pushed. The
-> proposed workflow is an inactive copy. Publication happens only through the owner-installed, owner-dispatched workflow
-> below. ADR-0001 and the requirements are unchanged.
+> **Status (2026-12-07): published and revalidated; pinned in E1 by #80, pending owner review and merge of #80.** Agent-generated. The owner-dispatched
+> publication run 47838397641 pushed `exp009-counter-py1` -> `sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c`,
+> and its post-push validation failed (E8, FIND-105). Its **DO NOT PIN** verdict stands. Under the owner's one-time recovery path A,
+> the read-only revalidation run 47888419080 reported **REVALIDATED** (37/0/0), and the agent's local podman gate gave 37/0/0
+> (see "Revalidation run 47888419080"). Both installed workflows are disabled. ADR-0001 and the requirements are unchanged.
 
 ## Why
 
@@ -71,11 +73,11 @@ scripts, downloaded from `deb.debian.org/debian/pool/main/` and checked against 
 |---|---|
 | `Containerfile` | The variant (above). |
 | `validate.sh` | Offline validation of a locally present image (below). Never pulls, logs in or pushes. |
-| `proposed-workflow-exp009-counter-image.yml` | INACTIVE copy of the owner-dispatched build, validate, push and re-validate workflow. |
+| `proposed-workflow-exp009-counter-image.yml` | INACTIVE copy of the owner-dispatched build, validate, push and re-validate workflow. The owner's installed copy, `.github/workflows/exp009-counter-image.yml`, differs only on the `SOURCE_SHA` line and is disabled after run 47838397641. |
 | `tests/run.sh` | Offline lint of the files here: pins, workflow order and fail-closed steps (executed against shell-function stand-ins for `git` and `docker`), historical pins, hygiene. Runs no container. |
 | `tests/mutation-controls.sh` | Negative controls: builds twenty-two scratch variants FROM the local variant (`--pull=never --network=none`) and asserts the exact FAIL id set validate.sh must report and, for E8, the offender paths it must name. Builds images, so it is not part of `tests/run.sh`. |
 | `tests/docker-initlayer-emulation.sh` | Regression control for run 47838397641: runs the pre-fix and the fixed validate.sh with `--engine docker` against a shim that emulates Docker's init-layer `/etc/mtab` over podman (see "Publication run 47838397641"). Needs the images locally; not part of `tests/run.sh`. |
-| `proposed-workflow-exp009-counter-revalidate.yml` | INACTIVE copy of a proposed read-only workflow that re-validates the existing published digest with the fixed validate.sh on real Docker. It builds, logs in and pushes nothing. Not approved. |
+| `proposed-workflow-exp009-counter-revalidate.yml` | INACTIVE copy of a proposed read-only workflow that re-validates the existing published digest with the fixed validate.sh on real Docker. It builds, logs in and pushes nothing. The owner's installed copy, `.github/workflows/exp009-counter-revalidate.yml` (`SOURCE_SHA` `0b44804`), differs only on that line, ran once under path A (run 47888419080) and is disabled. |
 
 ## validate.sh
 
@@ -539,6 +541,57 @@ commit (the installed file must again equal the proposed file except that line) 
 authorization. Nothing else in path A changes: the digest, `EXPECT_ID`, the added-layer gate, the fixed validate.sh, REVALIDATED, and the
 agent's local podman gate.
 
+## Revalidation run 47888419080 (2026-12-07): REVALIDATED
+
+*Agent-generated record of an owner-dispatched run and an agent-side gate. Run 47838397641's **DO NOT PIN** verdict and run
+47873397314's stop are preserved as they are; neither is re-run, deleted or reclassified. This run validates the digest under the
+owner's one-time path A authorization (quoted above). It waives no gate.*
+
+**Run (read-only; `gh run view --log`).** Workflow `exp009-counter-revalidate`, owner-installed at `98ad5aa`, whose file equals
+`proposed-workflow-exp009-counter-revalidate.yml` at `0b44804` (#83's squash commit) except line 40, `SOURCE_SHA:
+0b448042cf796bb3e3c17a9594872bdd2c985098`. It was dispatched on `main` (`workflow_dispatch`), as job 146871725839 on runner image
+ubuntu-24.04 20261129.29.1 with Docker 28.0.4. `validate.sh` at `0b44804` is byte-identical to `39061b9` (#82). Every step succeeded:
+
+| Step | Observed |
+|---|---|
+| Throwaway prune config | left `buildx/{.lock,activity,defaults,instances}` (names only), as #83 predicted from the buildx source; the pull config was then made fresh and empty |
+| Anonymous pulls by digest | base `9c8fc9d0…7a16` and `1887e03a…a57c`, 7 layers |
+| Image id | `sha256:00b36b64738b354a8355891bce8f6f0e409ed27db5e982dbcd9a0b8bedb36ac3` (= `EXPECT_ID`, the id that passed before the push) |
+| Added-layer gate (`docker save`, read on the host) | `69ea4cba…`: no `etc/mtab` member, no whiteout of it, no opaque whiteout of `etc/` |
+| `/etc/mtab` evidence | two base creates and one image create: each `etc/mtab -> /proc/mounts`, the Docker init-layer form |
+| `validate.sh --engine docker --base <EXP-006 digest> <digest>` | **PASS 37 / FAIL 0 / SKIP 0**; E8: 687 differing paths, `engine-made /etc/mtab -> /proc/mounts (mtime not compared): base=y image=y`, offenders 0 |
+| Summary | `REVALIDATED: ghcr.io/jlaska/herdrnetes-exec@sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c` |
+
+Both `exp009-counter-image` and `exp009-counter-revalidate` were `disabled_manually` afterwards.
+
+**Agent local podman gate (2026-12-07T18:18Z, Fedora 44, podman 5.8.9, skopeo; anonymous, empty `--authfile`).** In a clean detached
+checkout at `0b448042cf796bb3e3c17a9594872bdd2c985098` (0 changed files; `validate.sh` identical to `39061b9`):
+- the tag `exp009-counter-py1` resolves to `sha256:1887e03a…a57c`, so it has not been overwritten;
+- the raw manifest bytes hash to that digest, and the config is `sha256:00b36b64…6ac3` with 7 layers;
+- after the pulls by digest, the podman image id is `00b36b64…6ac3`;
+- `validate.sh --base ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d0…7a16 ghcr.io/jlaska/herdrnetes-exec@sha256:1887e03a…a57c`
+  gives **PASS 37 / FAIL 0 / SKIP 0**, exit 0. E8 reports `engine-made /etc/mtab -> /proc/mounts (mtime not compared): base=n image=n`.
+  Podman keeps the layer's own `../proc/self/mounts`, so the image's own `/etc/mtab` is compared here in full, mtime included. That
+  covers the one path Docker's E8 cannot see.
+
+**FIND-105 (final record): validator defect, not an image defect.** E8 compared the mtime of Docker's per-container, init-layer
+`/etc/mtab -> /proc/mounts` symlink. That mtime is the `docker create` time, which is engine state outside every image layer, so
+creates in different seconds produced a false offender (run 47838397641: 36/1/0). Status, by evidence:
+- **Reproduced:** emulated with the pre-fix validator (`tests/docker-initlayer-emulation.sh`).
+- **Corrected:** #82 (`39061b9`). Only that exact row's mtime is no longer compared. Its type, mode, owner and target still are.
+- **Observed on the real engine:** run 47888419080, where Docker 28.0.4 created the Docker form for both containers
+  (`base=y image=y`) and E8 found 0 offenders. This is one run on one engine version.
+- **Image's own `/etc/mtab` covered:** the added-layer gate on Docker, and the full comparison under podman (the agent gate above).
+- **Scope and limits:** the correction exempts only the mtime of the exact Docker form. Another engine or version that rewrites
+  another path is designed to fail closed as a named E8 offender; no run has shown that case (see "Uncertain or untested").
+
+Historical verdicts are unchanged: 47838397641 failed, and correctly so under the validator of the time. The rule ("a digest that
+was pushed but failed re-validation is ... never pinned") was set aside only by the owner's explicit, one-time path A exception for
+this one digest. It still applies to every other digest.
+
+**Pin.** The digest is pinned in `experiments/exp-009/e1/k8s/sandbox-counter-e1.env` by #80, in a reviewed commit, and comes into
+force only when the owner merges #80. Live use still needs separate E2 authorization.
+
 ## Pins and consumers
 
 - **Unchanged:** the EXP-006 stage-2 counter image and its source (`experiments/exp-006/`), the EXP-006 stage-3 agent image base,
@@ -546,11 +599,15 @@ agent's local podman gate.
   (`herdrnetes-exec@sha256:9c8fc9d0…7a16`). Nothing under `experiments/exp-006/`, `experiments/exp-008/` or `.github/` is
   changed by this directory. `tests/run.sh` checks the historical pins.
 - **E1 pin:** the EXP-009 E1 counter pin comes **only from the digest the owner-dispatched workflow publishes**, after the hard
-  gate above passes. It is never a local podman digest and never the tag. Changing E1 to use it is a separate reviewed change.
+  gate above passes. It is never a local podman digest and never the tag. #80 pins `sha256:1887e03a…a57c` in
+  `experiments/exp-009/e1/k8s/sandbox-counter-e1.env` (see "Revalidation run 47888419080").
 
 ## Uncertain or untested
 
-- The workflow has not run. Its step scripts were executed offline against shell-function stand-ins for `git` and `docker`
+- *Historical: this whole bullet, including its sub-bullets, was written before any run.* Since then, the publication run
+  (47838397641) exercised the tag check, the push and the `.Id` comparison on a real runner, and the revalidation run (47888419080)
+  exercised the anonymous pulls, the `.Id` check and the `docker save` layer gate (see the three run sections above). Original
+  text: the workflow has not run. Its step scripts were executed offline against shell-function stand-ins for `git` and `docker`
   (`tests/run.sh`), not against GitHub, GHCR or a real docker daemon. In particular:
   - the tag check relies on `docker manifest inspect` answering a missing tag with "no such manifest" or "manifest unknown";
     any other answer fails the job closed, so an unexpected wording blocks the run rather than overwriting a tag;
@@ -562,8 +619,8 @@ agent's local podman gate.
   `.md5sums` hashes from the four `.deb` control archives. dpkg writes `.list` deterministically for the same `.deb` and dpkg
   version, so the CI docker build is expected to match; if it does not, E11 fails before any push.
 - Engine-made paths in `export`: podman 5.8.9 showed none outside the skip list (2026-12-05). Docker 28.0.4 on the runner showed one,
-  `/etc/mtab` (run 47838397641, FIND-105). Real Docker has not run the fix yet; `tests/docker-initlayer-emulation.sh` emulates only
-  the `/etc/mtab` behaviour from the moby source. Another engine version could add another such path. It would fail closed as a
+  `/etc/mtab` (run 47838397641, FIND-105). Real Docker 28.0.4 ran the fix in run 47888419080 (37/0/0, `base=y image=y`, offenders 0).
+  Another engine version could add another such path. It would fail closed as a
   named E8 offender.
 - The reader's header caps override CPython's private `TarInfo._proc_gnulong` and `_proc_pax` (present in 3.8 to 3.13). If
   a future Python renames them, the overrides are silently unused and only the 1 GiB address-space limit and the name, member

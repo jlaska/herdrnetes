@@ -1,0 +1,294 @@
+# EXP-009 E1 offline implementation report (agent-generated)
+
+**Offline only.** Nothing was run against a cluster, gateway, credential or model. These are stub results, not live evidence; no
+requirement or ADR changes. Issue [#79](https://github.com/jlaska/herdrnetes/issues/79); design `docs/experiments/09-multi-sandbox.md`.
+
+## Base
+
+- Built on #68 (hardened D2, `c45def3`; #68, #69 and #78 are now squash-merged to main as `c42bfe6`, `5ec3d4d`, `e59ac5b`, so PR #80 is no longer stacked: strict node-clock validation `d2_clock_verdict`/`d2_window_verdict`, write-once restoration verdict
+  and `restoration-final-<k>`). E1 calls these D2 functions; it does not copy them.
+- Files: `e1/stagee1.sh`, `e1/lib-e1.sh`, `e1/README.md`, `tests/e1/run.sh`, `tests/e1/stubs/{kubectl,openshell}`,
+  `tests/e1/golden/dry-all-transcript.txt`, and (round 7) `e1/owner/owner-provider-e1.sh`. **No file under `experiments/exp-008` is modified.**
+
+## Environment
+
+Fedora Linux 7.3.6 (x86_64), GNU bash 5.3.9, GNU coreutils `timeout` 9.12, jq 1.8.2, Python 3.13.16 (system, stubs only), uv 0.13.6
+(Homebrew; `d2metrics.py` and the YAML scope check run through `uv run --offline`), shellcheck 0.11.0.
+
+## Commands
+
+All suites run under `env -i` with `KUBECONFIG=/dev/null` and the Homebrew uv on PATH (the mise uv shim fails under `env -i`):
+
+```
+cd experiments/exp-009
+env -i HOME=$HOME PATH=/home/linuxbrew/.linuxbrew/bin:/usr/bin:/bin KUBECONFIG=/dev/null bash tests/e1/run.sh
+cd ../exp-008/stage-d
+env -i HOME=$HOME PATH=/home/linuxbrew/.linuxbrew/bin:<shellcheck dir>:/usr/bin:/bin KUBECONFIG=/dev/null bash tests/d2/run.sh
+env -i ... bash tests/d1/run.sh
+env -i ... bash tests/d1/scan.sh
+```
+
+## Round 7 (owner-procedure corrections; offline only, nothing live)
+
+| # | Change | Rationale | Tests |
+|---|---|---|---|
+| 1 | New owner-run script `e1/owner/owner-provider-e1.sh`, derived from the D2 owner script (exp-008 untouched). Only the header, the HERE path (`../../../exp-008`), the S0 gate path (`$HX/run-e1/$RUN/e/obs/scan-S0.verdict`), a second gate requiring `obs/baseline-check.txt` to hold the exact line `baseline=clean` (OD-9g a) and the prompt text (names the dedicated EXP-009 E2 key) differ. `e2-authorization.md` Part A and B15 now name it. | The D2 script gates `create` on `$HX/run-d2/<RUN>/e/obs/scan-S0.verdict`, but E1 writes `$HX/run-e1/<RUN>/e/` (`D1_RUNDIR=run-e1`): under E1 the gate would always refuse, or be satisfied by an unrelated D2 run's evidence. Provider `exp008d-<RUN>-anthropic` and profile `claude-code-exp008c` match `D2_PROVIDER`/`D2_PROFILE` in the E1 harness. | Section 11: executable, `bash -n`, `shellcheck -S error`; the code diff against the D2 script (comments removed) pinned to exactly the intended lines; five key-handling lines byte-identical; no `run-d2`; gate paths; HERE resolves to exp-008 and the Stage C profile exists; provider/profile names equal the harness values; refusals with a temporary HOME (usage rc 2, no `site-d1.env` rc 1, unpinned CLI `CLI sha256 mismatch` rc 1). The S0/baseline gate itself is not executed offline: it sits after the pinned CLI sha256 check, which I did not reorder (the real CLI is not available to the test), so it is covered by the pinned diff. |
+| 2a | Procedure order (credential rule superseded by 7b/7c: app password revocable after cleanup, ALL memberships and the CLI session held until a complete `final`): owner deletes provider and profile (`delete`, then `list`), agent `final`, THEN the owner's remaining credential cleanup (membership removal, CLI logout), owner confirmation record, `report`, publication. Part A, Part B (renumbered B1-B30), the global STOP rule, README and the `e1_owner_outstanding` comment updated. Console key revocation, spend and audit counts may follow the provider deletion. | Dependency analysis (below): `final` lists through the operator CLI; the old order (B24 credential cleanup before B25 `final`) would run it unauthenticated, record listing failures and, because the report uses the latest `restoration-final-<k>`, let it supersede a valid earlier record. | Documentation only; the mechanical guard below is tested. |
+| 2b | `e1_final_probe`, called by `e1_step_final` after the sealed-verdict check and before the residue inventory or any k is claimed: one `O sandbox list --workspace "$WS"` (the residue inventory's form). rc != 0, an error/authentication/expiry/connection keyword on stderr, or an error-message line shape on stdout (see round 7b) refuses with `final refused: operator CLI listing failed (authenticated inventory must precede operator credential revocation and logout); nothing recorded` (exit 4, no STOPPED entry: repeatable). A client timeout (rc 124/137) STOPs. kubectl listing semantics are unchanged (a failed PV listing at `final` still records INCOMPLETE). `final` is not in the dry-run `all` loop and the probe returns at once in dry-run. | Fail closed: nothing is recorded and earlier records are untouched. | Section 11: failing `sandbox list` and an Unauthenticated message with rc 0 (stub knob `fail-sandbox-list` content `unauth-rc0`) each refused rc 4 with the named reason, no `inv/final-*`, no `restoration-final-*`, no STOPPED, sealed verdict untouched, nothing deleted; positive path writes `restoration-final-1` (`matches-pre`); a later refused final leaves `restoration-final-1` and `inv/final-1` unchanged and the report keeps using it; repeatable (`restoration-final-2`). The timeout branch is not exercised offline. |
+| 3 | Owner access provisioning for E2 (superseded by 7b: provisioning is now B7 and B5 is the approval record; B12 and B15 expanded). | OD-9g (b) requires the D2 credential cleanup (including app password removal, membership removal and CLI logout) before E2, but the old checklist then never provisioned what E2 needs before `pre`: a fresh operator CLI login in `$HX/home`, the membership, a new dedicated short-lived app password and Secret, a new dedicated Console key. The gap was real. The steps are owner-only and revoked again in the post-`final` cleanup (B27). | Documentation only. |
+| 4 | Reconcile with merged main: README, this report and `e2-authorization.md` no longer say #68 is unmerged or #80 is stacked. B1 requires #80 and #81 merged plus the counter pin commit; B2 and the counter-image prerequisite refer to `experiments/exp-009/counter-image/validate.sh` on main (after #81 merges). Nothing owner-only is marked done. | #68, #69, #78 are on main. | Documentation only. |
+
+**Credential and listing dependency (item 2).** The operator CLI (`O`) runs as `env -i HOME=$HX/home XDG_CONFIG_HOME=$HX/home/.config <pinned CLI> -g exp008d ...` (`d1/lib.sh:230`, `d2/lib-d2.sh:82`): it uses only the cached OIDC token in that isolated home, no environment secret. SECURITY-PREREQS.md (Q1.5, Section 4) and `d2/reports/owner-audit-checklist.md` item 7 describe the cached interactive operator session there, and without it every command stops with "OIDC credentials are missing". A named-workspace listing needs workspace membership for a non-admin principal (SECURITY-PREREQS 4.3; owner-audit-checklist item 4 speaks of the operator's `exp008d` membership), and d1-setup.md section 5.2 records the owner's session as `OpenShell Admins`, so the repository does not settle whether the listing needs the membership or only the session; the procedure therefore keeps both until `final` completes. The Authentik app password belongs to the service account `herdrnetes-exp008d` whose credential Secret the Herdr pod uses (d1-setup.md section 3, PROTOCOL.md item 3); it is not read by the harness's operator listings. The owner-audit-checklist labels it the "static operator credential for the gateway IdP login", which is ambiguous, and it may be revoked right after `cleanup` (7b/7c); all memberships are held until a complete `final`. The Console key and spend do not touch the gateway or the CLI.
+
+### Round 7b (two independent reviews of `92125ac`: no blocker)
+
+| Item | Disposition |
+|---|---|
+| C-SF1 probe patterns | Fixed. stdout and stderr are captured separately. Refuse on rc != 0; on a keyword (`error`, `unable`, unauthenticated, unauthorized, forbidden, permission denied, not member, credentials are missing, auth_failed, plus the C-SF2 set) anywhere in STDERR; on STDOUT only the message shapes `^(error\|Error\|ERROR)[: ]`, `^(unable\|Unable) to ` and `^OIDC credentials are missing`. Tests: rows named `error-svc`, `unable-x`, `forbidden-ws-sbx`, `my-unauthorized-sbx` and every other keyword pass; an empty listing passes; rc != 0, rc 0 with the auth error only on stderr, the documented OIDC message and the Unauthenticated message refuse. |
+| C-SF2 stderr set | Widened with `expired`, `failed to refresh`, `oidc`, `unavailable`, `could not connect`, `connection refused`, `deadline`, `login`. A false refusal is recoverable (the owner re-establishes the session and the agent re-runs `final`; nothing is recorded). The SECURITY-PREREQS 1.8 renewal warning on a still-valid token therefore also refuses: accepted as fail-closed and recoverable. Documented in the code comment. |
+| C-NIT3 | Each attempt writes `obs/final-probe-<n>.txt` (rc, stdout, stderr); earlier attempts are never overwritten (tested). |
+| C-NIT4 | After a refused `final`, `obs/residue.txt` is byte-identical (cksum), and the whole `inv/final-1` directory is compared with a snapshot by recursive diff. The source-text grep test was dropped in favour of the behavioural probe tests. |
+| D-SF1 | `stagee1.sh` header for `final` now states the new order. |
+| D-SF2 | Checklist reordered: B5 is the approval record and `site-d1.env`; B7 is the owner access provisioning and check, after `site-d1.env` exists and before `pre`. B7 verifies the call `pre`/`final` use (`sandbox list --workspace exp008d` through the isolated operator CLI) and `workspace member list --workspace exp008d`, in the owner's terminal; `owner-provider-e1.sh <RUN> list` is stated not to be that check. |
+| D-SF3 | B7 and B12 name the principals: the Herdr service account `herdrnetes-exp008d` (`user` membership needed for attach) and the operator principal (membership only if it is not an admin; the repo does not settle it). |
+| D-NIT4 | Rule stated in Part A, the STOP rule, B24, B25, B27 and the README: only the operator CLI session and the membership its listings use are held until a complete `final`; the service-account app password (and its membership, unless the owner finds the operator listing depends on it) may be revoked right after `cleanup`, once the namespace and Secret are gone. |
+| D-NIT5 | Covered by D-SF2. |
+| D-NIT6 | Older round tables are marked as using pre-renumbering B-numbers; B25 notes that `delete` printing "provider delete failed (record it)" after a STOP before OC-3b is expected and is recorded as "never created". |
+
+Nothing was disputed.
+
+### Round 7c (re-reviews of `cb07edb`: no blocker, no code SHOULD-FIX)
+
+| Item | Disposition |
+|---|---|
+| NIT A | stdout shapes are now `^[[:space:]]*(error\|Error\|ERROR):`, `^[[:space:]]*(unable\|Unable) to ` and `^[[:space:]]*OIDC credentials are missing` (a colon cannot occur in a sandbox name). Tests: rows named `error`, `Error` and `error-svc` pass. |
+| NIT B | A stub variant prints an indented `  Error: status: Unauthenticated` with rc 0; the probe and a full `final` refuse it. |
+| NIT C | The broad stderr set is kept. "Not verified live" items added to `e2-authorization.md` and the README: the real CLI's stderr on a healthy `sandbox list` is unverified; a routine matching banner would make `final` refuse and must be re-examined via `obs/final-probe-<n>.txt`. |
+| SF1 | Rows 2a and 3 above are marked superseded by 7b/7c with current numbers (provisioning B7, approval record B5); the dependency paragraph no longer says the app password is revoked after `final`. |
+| NIT 2 | One conservative rule everywhere (Part A, STOP rule, B24, B25, B27, README, code comment): the service-account app password may be revoked right after `cleanup`; ALL exp008d memberships (service account's and operator's) and the operator CLI session are held until a complete `final`, then removed at B27 with the CLI logout. |
+| NIT 3 | B7 now cites d1-setup section 3 step 6 (the member add) and section 6.2 (workspace membership); both verified in the file (there is no 5.6). |
+
+Round 7 counts: E1 860/0/0 after round 7c (853 after round 7b, 819 after round 7; baseline 769/0/0 at `03e4068`), D2 685/0/0, D1 1739/0/2, scan 80/0/0, run sequentially under `env -i`. The D1, D2 and E1 goldens are unchanged (`git status` shows no golden modified); `git diff agent-https/main -- experiments/exp-008` is empty. One environmental note: the D1 suite asserts that `/tmp/x` does not exist; a stray file of that name (not created by this work) made that single assertion fail once, and D1 was re-run with the file moved aside and restored.
+
+## Round 8 (2026-12-05: #81 merged; counter-image publication readiness; offline only)
+
+- **Main merged.** #81 is squash-merged to main as `d7cfc4d73e39da554f26a2d8bcb6764807f699c1`, the approved publication `SOURCE_SHA`. Main was merged
+  into this branch at `2e18a84` without conflicts or history rewrite. The diff against main is the same 11 files under
+  `experiments/exp-009/{e1,tests/e1}`, and `git diff d7cfc4d HEAD -- experiments/exp-008` is empty. The `experiments/exp-009/counter-image/` tree
+  at `d7cfc4d` is identical to #81's reviewed head `4652ad1`.
+- **Reconciled (documentation only).**
+  - The README, the comment in `k8s/sandbox-counter-e1.env` and `e2-authorization.md` no longer say #81 is unmerged. This supersedes round 7
+    row 4's "after #81 merges".
+  - B1 now requires #80 and the counter pin commit; #81 is already on main.
+  - The counter-image prerequisite names `SOURCE_SHA` `d7cfc4d` and the one-line install diff, and says the published digest is pulled
+    anonymously.
+  - B3 states that the checklist marks item 7 (CLI logout) optional, but the approval record's `d2_owner_checklist_complete`
+    (`lib-e1.sh`) requires all seven, so it is required for E2. It also states that no owner evidence for any item is recorded on #39, #68
+    or #72.
+- **The counter pin is not changed.** `E1_COUNTER_IMG` is still the marked placeholder. The image is not published yet: the tag
+  `exp009-counter-py1` returns `manifest unknown` anonymously, and the workflow is not installed.
+- **Pre-publication checks at `d7cfc4d`:** `validate.sh --self-test` 41/0/0, including the D2 parser drift pin; `counter-image/tests/run.sh`
+  92/0/0.
+- **Review.** One independent Sonnet reviewer covered the owner publication instructions, the agent's post-publication gate script and
+  this reconciliation. No blocker. The confirmed SHOULD-FIXes are applied:
+  - the gate requires `PASS 37 / FAIL 0 / SKIP 0`, not only exit 0;
+  - the gate requires a clean, pinned validation checkout;
+  - podman pulls use an explicit empty `--authfile`;
+  - the local digest is checked;
+  - the owner instructions cover README approval step 5's records and say "set or confirm PUBLIC";
+  - the B3 wording is corrected.
+- **Counts at `2e18a84`** (sequential, `env -i`): E1 860/0/0, D2 685/0/0, D1 1739/0/2, scan 80/0/0. D1's first run was 1739/1/2: the only
+  FAIL was the known stray `/tmp/x` assertion (`tests/d1/run.sh:1160`). D1 was re-run with the file moved aside, and the file was
+  restored with sha256 and stat unchanged. The goldens are unchanged. The round 8 edits that follow are comment and documentation only;
+  the suites run again after the pin commit.
+
+## Round 9 (2026-12-07: counter digest pinned after owner recovery path A; offline only)
+
+- **Owner decisions in force.** Recovery path A (2026-12-07, #79) is a one-time revalidation of `sha256:1887e03a…a57c` only. It waives
+  no gate. Run 47838397641's DO NOT PIN verdict and run 47873397314's stop are preserved.
+- **Run verified (read-only).** The owner-dispatched `exp009-counter-revalidate` run 47888419080 used the workflow file at `98ad5aa`.
+  That file equals the proposed file at `0b44804` except `SOURCE_SHA` (`0b448042…5098`). The run used ref `main`, and every step
+  succeeded. Observed:
+  - image id `00b36b64…6ac3`;
+  - the added layer does not touch `/etc/mtab`;
+  - `validate.sh --engine docker` gave 37/0/0;
+  - the summary has `REVALIDATED` for this exact digest.
+
+  Both workflows are `disabled_manually`. `validate.sh` at `0b44804` is identical to `39061b9`.
+- **Agent podman gate.** Clean detached checkout at `0b44804`, anonymous with an empty `--authfile`:
+  - the tag still resolves to the digest;
+  - the manifest bytes hash to it;
+  - the config and the podman image id are `00b36b64…6ac3`;
+  - `validate.sh --base <EXP-006 digest> <digest>` gave **37/0/0**.
+- **Main merged** (`98ad5aa`) at `3bda707`, without conflicts or history rewrite.
+- **Pin (`ec4a79a`).** `k8s/sandbox-counter-e1.env` now holds the digest and its provenance.
+  - Tests: `PUBIMG` added; the env-file check asserts the pinned digest, no placeholder marking, and the provenance strings.
+  - A new loader check without test injection reads the pinned digest and the verdict accepts it.
+  - Every refusal test (placeholder, tag-only, EXP-006, agent image, record mismatch) is kept. The placeholder is still refused.
+  - The E1 golden changed by exactly the S-B `--from` line.
+- **Docs (`846fe49`, `ec88311`).**
+  - The counter-image README has the revalidation record and the final FIND-105 record.
+  - `e2-authorization.md`: B1, B2 and the counter-image prerequisite status; `<COUNTER_DIGEST>` comes from the pin.
+  - The E1 README and `docs/experiments/09-multi-sandbox.md` (section 5 item 6 and OD-9f) are updated.
+- **Review.** Two independent Sonnet reviews ran, then a focused re-review of the fixes.
+  - Pin and tests: no blocker or should-fix. NIT 1 (link the podman-gate record) was applied. The NIT on the commit trailer's model
+    name was declined: the trailer follows the session's attribution instruction.
+  - Docs: no blocker. All three SHOULD-FIXes were applied: the whole pre-run bullet is marked historical; the installed workflow copies
+    are named; item 5 is "prepared in #80", not done on main. The wording NITs were applied.
+  - Re-review: no blocker or should-fix. NIT 1 ("is designed to fail closed; no run has shown that case") was applied. NIT 2
+    (cosmetic) was not.
+  - No finding was disputed except the trailer NIT.
+- **Publication scan.** `gitleaks` 8.30.1 over the agent commits found no leaks. A pattern scan of the added lines (home or tmp paths,
+  private addresses, internal hosts, token and key shapes) found no match.
+- **Counts** (sequential, `env -i`, `KUBECONFIG=/dev/null`):
+  - at `ec4a79a`: E1 863/0/0, D2 685/0/0, D1 1739/0/2, scan 80/0/0, counter-image `validate.sh --self-test` 49/0/0,
+    `counter-image/tests/run.sh` 129/0/0;
+  - E1 again at `ec88311` (comment-only env-file change): 863/0/0.
+
+  D1 ran with the stray `/tmp/x` moved aside; it was restored with sha256 and stat unchanged. The D1 and D2 goldens are byte-identical
+  to `b984e8b`, and `git diff main HEAD -- experiments/exp-008` is empty. E1 rose from 860 to 863 for the new pin checks.
+
+## Results
+
+| Suite | Result | Note |
+|---|---|---|
+| E1 (`tests/e1/run.sh`) | PASS 863 / FAIL 0 / SKIP 0 | after round 9 (the counter pin; 860 after round 7c, 853 after round 7b, 819 after round 7, 769 after round 6; 765 at `99d9685`, 703 at `93cd7f5`, 626 at `b653275`, 617 at `64f1a94`, 541 at `92f0bca`); about 17 minutes; the E1 golden changed by one line in round 4 (see below) and not in round 5 |
+| D2 (`tests/d2/run.sh`) | PASS 685 / FAIL 0 / SKIP 0 | at `c45def3` + E1; the D2 golden is byte-identical to `b984e8b` |
+| D1 (`tests/d1/run.sh`) | PASS 1739 / FAIL 0 / SKIP 2 | the two SKIPs are opt-in (kubeconform schema download, existing Stage C/C4 suites); D1 golden byte-identical |
+| Scanner (`tests/d1/scan.sh`) | PASS 80 / FAIL 0 / SKIP 0 | |
+
+Baseline before any change (at `b984e8b`): D2 575/0/0, D1 1739/0/2, scan 80/0/0.
+
+## What the E1 suite covers
+
+1. Dry-run golden (`stagee1.sh all`), with kubectl and openshell PATH-shadowed by a touch-file binary: nothing executed, nothing refused;
+   transcript shape (two creates, provider placement, order S0, create-b, S1a-counter, create-a; S1b before each pane's first input; two
+   fixed X5 execs, two C-04b reads and one delete per sandbox; H_A baseline; one image change to H_B); D1 and D2 dry-run goldens unchanged.
+2. Loader: asserted deltas, drift detection, path-rebinding lint, per-role script sets, the counter C-06a variant equals the D2 script except
+   the two asserted substitutions; repo-source checks for python3 in the counter image.
+3. Approval record: every key mismatch, missing/duplicate/unknown keys, D2 header, permissions; live never accepts owner-approval-d2/-d1 and
+   refuses an unbound record before any client call.
+4. Binding mismatches as named STOPs end to end, before any create.
+5. The role-bound allowlist (creates, exec/logs/delete per sandbox, workload-script role binding).
+6. Per-sandbox R1 verdicts and replay of the Stage C 1125-2153/1126-1017, C4 1127-2105 and D2 1204-0645 fixtures.
+7. Ledger and window: own window, overlap, reuse, stale records that would invalidate or satisfy, late record in a passed window, record
+   in a failed window, unexplained record, per-sandbox scoping, unverified vs attribution-failure classes, every clock/window reason.
+8. The stub-exec positive path for both sandboxes through cleanup, the write-once original verdict and `restoration-final-1`, and the report.
+9. Negative controls end to end, each with the STOP reason asserted, per sandbox where it applies.
+10. Cleanup: surviving PVC, role-label mismatch at discovery, failed delete, cleanup after an R1-pre STOP.
+
+## Not covered here
+
+Anything live: real `openshell logs` delivery and line format for a second sandbox, `sandbox list` output format (the third-sandbox check
+greps names), Herdr `session.json` with two panes (the stub follows the D1 schema; `cwd` is recorded only), the counter's `/proc/<pid>/exe`
+under Kata (source-derived), the default PVC's owner naming, workspace mode and `allowDriverConfig` (no approved read form), CreateSshSession
+counts (owner-gated gateway audit). The optional S-B nonce-file continuity check of the design (3.4) is not implemented.
+
+## Independent review (agent, read-only; owner review still required)
+
+A separate reviewer read `lib-e1.sh`, `stagee1.sh` and the tests. No high-severity fail-open was found. Confirmed findings, all remediated
+and re-tested:
+
+1. Input after a STOP condition: an M5 probe could be typed into one pane after the other sandbox's identity changed. Now no M5 input is
+   typed after any recorded STOP condition (`e1_input_blocked`; lines `NOT-RUN stop-condition:<f>`); tests assert no send after the trigger.
+2. Token-crossing and pane-binding checks passed on unreadable evidence. They now fail closed (`fail:crosswire-unmeasured-*`).
+3. A cross-sandbox log flag did not affect the run-level result. It now keeps run-level PASS from being established.
+4. `e1_agentkey_verdict` did not bind the expected key form to the role. It now refuses a mismatch (`fail:expected-key-form-not-bound`).
+5. A failed or timed-out logs read was labelled an attribution failure. It is now labelled unverified.
+6. The counter's unmeasured progress used the S-A label. It now uses `COUNTER-UNMEASURED`, and the window-limited label is checked per role.
+7. A surviving default PVC did not make cleanup incomplete. It now does, without keeping the run namespace (the PVC is in the gateway namespace).
+8. A short or malformed registration and an unreadable baseline passed the registration-pair check. Both now fail closed.
+9. S-B progress: the skew is validated, and a window with no preceding tick is unmeasured.
+10. The revision rule no longer exempts untracked `evidence/` paths under `e1/`.
+
+Not changed: the `refused()` test helper asserts rc 97 and a logged refusal, not the reason text (the end-to-end STOP tests assert reasons).
+
+## Second review round (two independent reviews of `92f0bca`: security; measurement and tests)
+
+| Finding | Disposition | Regression test (tests/e1/run.sh) |
+|---|---|---|
+| B1 ledger exempted any python3 record in an earlier passed window (ALLOWED, other reason, exact duplicate) | Fixed: exempt only an exact D2 policy-denial record that is in that window's recorded satisfying set, as a multiset; else `-conflicting` or `-unexplained`. The late-record "note" is gone: a late extra denial now fails | section 7 "B1: ..." (the three repros and the legitimate re-read over two windows), section 9 end-to-end extra denial and ALLOWED record at D-T8 |
+| S1 run level PASS after a STOP (secret in a file at D-T8) | Fixed: never PASS with STOPPED or any STOP condition; S0, S1a, S1b of both sandboxes, S2 and every D-T8 item of both sandboxes required; a secret hit now also writes `t8-<role>-failed` | "run level ... makes it FAIL" for each condition (repro rv/p6), fs real-key shape per sandbox through `report` |
+| S2 input after the other sandbox's gating FAIL | Fixed: `e1_stop_condition` (every STOP condition, any `^[^ ]+ FAIL` line) re-evaluated before each M5 | M4 FAIL and M5 FAIL in both directions: the other sandbox's M5 is `NOT-RUN stop-condition:...`, zero sends |
+| S3 cross-wiring check had no positive binding | Fixed: each sandbox needs a connected instance in its own pane and none in any other pane, at every call site | third-pane instance, no instance in own pane, resume swap, M4 failures (now `crosswire-unmeasured-<role>-not-attached-in-own-pane`) |
+| S4 registered cwd claimed but not read | Fixed as recorded-only: read from the session JSON (`cwd`, key name an assumption, `not-measured` if absent); stub gives distinct cwds | "registered cwd recorded per registration" |
+| S5 counter stall after two early ticks passed | Fixed: the first tick after the window end must be the last in-window tick + 1 (else `no`; unmeasured if no tick follows). README states the 3000 ms gate rests on the source-derived 1 s cadence | function-level boundary at exactly 3000 ms and 1 ms under; stall at the window end; no tick after; the reviewer's repro |
+| S6 loader robustness | Fixed: unreached D1/D2 definitions are unset (44, pinned); the rebound list (38) is pinned; each rebound text equals the loaded text with only the `$E/<f>` to `$ES/<f>` substitution (count-checked); `${E}` and `"$E"/` forms are linted; every other `$E/<name>` must be on `E1_SHARED_E`; `$E/$n` (net scope) documented | section 2 pins and equality, "calling one is an error" |
+| S7 `refused()` asserted only rc 97 | Fixed: each case asserts its refusal reason, and each case now runs in a fresh run (the reason check exposed that earlier cases had leaked state into later ones) | section 5 |
+| S8 new PVC poll bound | Fixed: the bound is D1 `cleanup_all`'s sandbox-absence wait (cited constant `E1_PVC_WAIT_POLLS=30`), never a STOP, observed time recorded, disclosed in README | cleanup PVC tests |
+| Missing controls | Added: hn-attach log unreadable; session not JSON and null argv; token rendered in the other pane; counter progress unmeasured (log unreadable, no tick before the window); exactly-3000 ms boundary; S-B kubectl-path X5, X4 and C-06a exec failure and client timeout; fs real-key shape per sandbox gives a non-PASS run level; rebound count pinned | sections 2, 9 |
+| NITs | Fixed: key-prefix test literal split; a NUL byte in the approval record is refused (byte count); `obs/input-account.txt` and `obs/m3-skew-clock.txt` are per sandbox; `r1-last-bracket` is per sandbox | "a NUL byte in the E1 record is refused" |
+
+Test-harness fixes found while remediating: (1) `refused()` cases had shared one run, so later cases could be refused for an earlier case's
+state (exposed once the reason is asserted); each case now runs fresh. (2) Copies of an old snapshot replayed the simulated agent's whole
+wall-clock gap at once and ran past the D2 task size (250 steps, M3 task-exhausted), which could make an event STOP for that reason instead
+of the one under test; each copy now restarts the simulated agent's step clock.
+
+No finding is disputed. The E1 golden is unchanged by this round (the dry-run argv transcript is identical).
+
+## Third review round (independent re-review of `64f1a94`: no blocker; S5 judged partially fixed)
+
+| Finding | Disposition | Regression test (tests/e1/run.sh) |
+|---|---|---|
+| 1 (SHOULD-FIX) a window with no tick skipped both continuity checks, so a reset or stall was window-limited | Fixed: when the window holds no tick, the ticks before and after it must be adjacent, else `no` | "no tick in a short window, counter reset: no"; positive "adjacent ticks around it: window-limited"; "no tick in an adequate window: no" |
+| 2 (SHOULD-FIX) a missing first tick after `t_client_attach` STOPped at once | Fixed: re-read `POLL_S` apart (inherited cadence) for at most 2 counter periods (`E1_SB_EDGE_WAIT_MS`, from the 1 s cadence) before unmeasured; re-reads and time recorded; documented in README. No run deadline, no STOP weakened | "the first tick ... appears on a later re-read: classified normally"; "no tick after the window end, within the bounded re-reads: unmeasured" (records `edge_wait_ms`) |
+| 3 (NIT) unrecorded-pane branch also fires on `pane=unknown` and on a stale connect | Kept fail-closed; comment states both cases are deliberate STOPs | existing third-pane test |
+| 4 (NIT) run level ignored the OD-7 wall clock | Fixed: `e1_stop_condition` includes `WALL_MAX` (value unchanged), so it blocks input and run-level PASS | "FAIL once the OD-7 wall clock (WALL_MAX) is exceeded" |
+| 5 (NIT) stale comment above `e1_input_blocked` | Fixed | n/a |
+| 6 (NIT) other sandbox's M5 reason asserted by prefix only | Fixed: pinned to `NOT-RUN stop-condition:gating-fail:D-T5b/<other>` in both directions | the two M4-failure cases |
+| 7 (NIT) SC2254 on the allowlist-glob `case` | Fixed: `# shellcheck disable=SC2254` with the reason | n/a |
+
+No finding is disputed.
+
+## Round 4 (owner decisions of 2026-12-05 on #79 and three corrections)
+
+| Item | Disposition | Regression test (tests/e1/run.sh) |
+|---|---|---|
+| OD-9f counter image variant | S-B image from `e1/k8s/sandbox-counter-e1.env` (marked placeholder until publication); placeholder, tag-only, EXP-006 digest and agent image refused before any create (create-b precondition and the create form itself; dry-run only notes it); the approval record binds the digest and refuses an unpublishable one; tests inject a fake digest; live python3 check kept | section 1 (env file, verdicts), section 3 (record), section 9b (each refusal end to end, no create sent; the create form itself) |
+| OD-9g (a) clean baseline | `e1_baseline_check` at `pre`, read-only from the D1/D2 `pre` inventory; STOP before any create; create-b requires `baseline=clean` | section 9b: leftover sandbox (exp008d, exp009e), Sandbox CR, run namespace, workspace PVC, run provider, D2 profile, failed listing; clean baseline; create-b without the record |
+| OD-9g (b) D2 owner checklist attestation | approval key `d2_owner_checklist_complete` with an exact value | section 3: missing, partial |
+| Owner-accepted items | marked owner-accepted in README; no code change was pending | n/a |
+| Separate read-only final accounting | new step `final` (deletes nothing); refused before cleanup | section 8: completes, no delete call, restoration PASS; refused before cleanup |
+| Correction 1, four verdicts | `e1_verdict_{continuity,security,restoration,overall}` replace the run-level line; overall `PASS-PENDING-OWNER (outstanding: ...)` until the final accounting and the owner confirmations (`$HX/owner-confirmation-e1`) are recorded; spend over the Console cap or any FAIL is FAIL; a STOP is FAIL or UNVERIFIED | section 8 (each stage of outstanding items, spend over cap, partial and group-writable confirmation), section 9 (each STOP condition, wall clock, scans, items, real-key shape through `report`) |
+| Correction 2, ambiguous attribution | same-sandbox window overlap and an unexplained record inside the other sandbox's window are R1 class `ambiguous`; cross-sandbox log flags, an hn-attach instance without a pane and a registration without a sandbox are security UNVERIFIED with named reasons; STOPs kept; never window-limited | section 7/9: window overlap at D-T8 per sandbox, record in the other sandbox's window (and the no-window case stays an attribution failure), cross-sandbox flag verdicts, pane-less instance, null argv |
+| Correction 3, S-B assumptions | read from `exp-006/exec-image/counter.sh` (bash + `/usr/local/bin/counter.sh`, `read -t 1` cadence, `python3` from PATH, `/usr/bin/python3` from python3-minimal); pointer to `experiments/exp-009/counter-image/validate.sh` (on `agent/exp009-counter-image`) | n/a (documentation; offline evidence is validate.sh) |
+| E2 authorization and checklist | `reports/e2-authorization.md`: copy-paste owner text (grants nothing until posted) and the ordered owner/agent checklist with stage names and evidence files | n/a |
+
+E1 golden: one line changes, the S-B `sandbox create` (`--from ...@sha256:9c8fc9d0...` becomes the committed placeholder
+`...@sha256:0000...0000`), because S-B's image now comes from `e1/k8s/sandbox-counter-e1.env` (OD-9f). No other dry-run argv changes: the
+baseline check reads the `pre` inventory files, and the verdicts, owner-confirmation reading and the `final` step add no dry-run call.
+`d2_report` is not used by E1 (it is one of the unreached D2 definitions the loader unsets); the E1 report carries the equivalent lines.
+No finding is disputed.
+
+> Note: the B-numbers (B1-B9 and similar) in the round 4-6 tables below refer to the E2 checklist as numbered BEFORE round 7 and are historical;
+> round 7 renumbered the checklist (B1-B30).
+
+## Round 5 (two independent reviews of `93cd7f5`: no strict blocker)
+
+| Item | Disposition |
+|---|---|
+| A1 owner record | `e1_owner_outstanding` hardened like the approval record: regular, owner-owned, not group/world-writable, at most 1024 bytes, byte count equal to `${#buf}` under `LC_ALL=C` (a NUL byte fails), printable ASCII only (CR fails), final newline, no blank line, header plus exactly the 5 expected keys once each (6 lines), `run=<RUN>`. Any invalid record confirms nothing: `invalid-owner-confirmation` plus every item. Spend must be a decimal > 0 (`abc`, `-1`, `0`, `0.0`, `1e2`, 5 fraction digits, empty fail). Tests: NUL after the header and in a value, duplicate key, unknown key, extra line, blank line, CRLF, another run, the 7 spend forms, missing file, group-writable. |
+| A2 baseline | `e1_baseline_check` fails closed on the four kubectl/openshell listings: error text (`error`, `unable`, connection/auth errors, klog `E/W` lines, the `not-used(network-preflight-only)` marker) gives `unverifiable:<listing>-listing-failed`; the namespace listing must contain `namespace/kube-system`; a client timeout recorded during `pre` is `unverifiable:cli-timeout-during-pre`. Empty sandbox, CR and PV listings stay legitimate. Negative controls: each failed listing, a namespace listing without kube-system, the marker, a timeout. README: the baseline is evaluated at `pre`, which must run immediately before the creates (only OC-3b in between; `scan0` re-checks the provider's absence). I did not add a re-check at `create-b`: it would need a fresh listing (no existing file is newer than `pre`), which is a new live call. |
+| A3 overall | `e1_stop_conditions` lists every recorded STOP condition; UNVERIFIED only when all are of the unverified class (secret-scan-incomplete, crosswire lines that are themselves `unverified:`/`unmeasured`, R1 failures classified unverified or ambiguous, counter/M3 unmeasured) AND every STOP message is of that class; otherwise FAIL. The UNVERIFIED line names the unverified components. Tests: R1-unverified only (UNVERIFIED, `unverified: security`); spend-stopped + incomplete scan, wall clock + R1 unverified, refusal + R1 unverified, third sandbox + incomplete scan, binding failure + R1 unverified, R1 unverified with an unrelated STOP message: all FAIL. |
+| A4 evidence, audit counts, spend | The report runs `d2_evidence_scan` before the verdicts; a key or JWT shape is security FAIL (`evidence-secret-shape`), an incomplete scan UNVERIFIED, no scan INCOMPLETE. The owner record gains `t8_vii_counts_recorded=yes`; without it `gateway-audit-counts` stays outstanding. Confirmed spend > $1.60 is overall FAIL `spend-over-stop-threshold`, > $5 `spend-over-console-cap` (exactly $1.60 passes). Tests for each. |
+| A5 decisions | Recorded: `crosswire-unmeasured-*` is UNVERIFIED and still STOPs. A registration that does not identify its sandbox (null or absent argv, no argv[1]) is UNVERIFIED (ambiguous attribution), still a STOP. A structurally malformed registration (session not JSON: `-session-unreadable`; argv neither array nor null; a sandbox element neither string nor absent; argv not `hn-attach <sbx> <ms>`) stays `fail:crosswire-registration-malformed` (FAIL). Tests split: no argv[1], no argv, argv a string, sandbox element a number. |
+| A6 exact assertions | `blneg` asserts the complete reason followed by ` (OD-9g`, so `leftover-sandbox` no longer matches `leftover-sandbox-cr`; R1 and D-T8 attribution failures and the crosswire security UNVERIFIED assert the full verdict line. Item (v): R1 unverified with a passing workload-container probe is security UNVERIFIED; with a failing probe FAIL. |
+| A7 small fixes | `final` added to the `IDP_CIDRS` unset list; the residue inventory records `list-failed:<kind>` for a failed namespace, PV, Sandbox CR, sandbox or PVC listing and the restoration verdict is then INCOMPLETE, never `matches-pre` (test: failed PV listing at `final`); the `dry && log || stop` at create-b is an `if`; README notes that the stub `all` omits `final`; E1-05 now says 31 keys. |
+| B1-B9 E2 authorization | `e2-authorization.md` rewritten: DRAFT first line and placeholder list (B1); Part A states 5 s probe separation, late/duplicate-denial STOP, counter executable binding, the pid (0) residual risk accepted for this experiment only, M4/M5 gating at D-T4a and D-T5b for both sandboxes, OD-9g conditions (B2); counter image prerequisite from PR #81 with roles, workflow re-validation, `validate.sh --base <EXP-006>` against the pulled published digest as a hard gate, pin from the job summary, pin commit merged first, validate.sh so far local only (B3); `allow_driver_config` owner preflight B4 and reworded Part A (B4); global STOP rule, STOP columns aligned, provider present at scan0 = OC-3b out of order = STOP (B5); owner approves `IDP_CIDRS` before `idp` and publication (B6); `final` repeatable and read-only (B7); "Not verified live" paragraph (B8); full checklist path, commit-on-main check, full verdict vocabulary with the A3 rule, agents authorize nothing and never merge (B9). |
+
+Round 5 counts: E1 765/0/0, D2 685/0/0, D1 1739/0/2, scan 80/0/0, run sequentially under `env -i`. The D1, D2 and E1 goldens are
+byte-identical to round 4 (the evidence scan moved before the verdicts and the residue `list-failed` lines add no dry-run call);
+`git diff c45def3 HEAD -- experiments/exp-008` is empty. Disputed: nothing. One partial: A2's optional re-check at `create-b` was not
+added (it would need a new live listing; see A2).
+
+## Round 6 (independent re-review of `99d9685`: no blocker, three SHOULD-FIX; fixed by the orchestrating agent)
+
+| Item | Disposition |
+|---|---|
+| S1 baseline timing | The lib-e1.sh comment and the README no longer say `pre` runs "immediately" before the creates. They list what runs in between: the harness's own `apply`, `net dns`, `idp`, `net verify`, `herdr` and `scan0`, none of which creates a sandbox or provider (`apply` creates the run namespace and `herdr` the Herdr StatefulSet with its home PVC), and then the owner's provider/profile step. `scan0` re-checks only the run provider's absence, so the baseline is a snapshot from before those steps. |
+| S2 evidence scan | `e1_verdict_security` also reads the scan's result line. A result other than `evidence-scan=clean`, with no hit file (e.g. `INCOMPLETE (no evidence directory)`), gives UNVERIFIED `evidence-scan-not-clean`; a `evidence-scan=HIT` line is FAIL even if the hit file is missing. The report removes a stale `obs/evidence-secret-hit` before it re-scans. The scan is authoritative and writes the file again if a key shape remains, so after the owner redacts the evidence a clean re-scan clears the FAIL. Tests: the re-scan after redaction leaves the stale hit file in place and expects no `evidence-secret-shape`, and the scan line is clean. A non-clean scan line with no hit file gives exactly `UNVERIFIED (evidence-scan-not-clean)`. |
+| S3 Part A | `e2-authorization.md` Part A now carries the conditions Part B already had: the owner approves the measured IDP_CIDRS set before `idp`; the owner posts the sanitized report or approves its exact text first; and no overall PASS is claimed until `$HX/owner-confirmation-e1` is complete, including `t8_vii_counts_recorded=yes`. B2 and the counter-image section are updated: the digest comes only from a job summary carrying the "VALIDATED" line (the summary is default-negative), and the "being revised" wording is gone. |
+| NITs (not changed) | Kept as documented residuals. (1) An unrecognised openshell failure text with no recorded timeout could read as an empty sandbox listing; the namespace listing is protected by the kube-system requirement, and a positive marker would need the live output format, which is unmeasured. (2) A few STOP assertions match the `FAIL (stopped: ` prefix; the paired STOP-class assertions are exact. (3) The UNVERIFIED-only STOPPED-message allowlist errs to FAIL, which is conservative. |
+
+Round 6 counts: E1 769/0/0, D2 685/0/0, D1 1739/0/2, scan 80/0/0, run sequentially under `env -i`. The D1, D2 and E1 goldens are
+unchanged; `git diff c45def3 HEAD -- experiments/exp-008` is empty.

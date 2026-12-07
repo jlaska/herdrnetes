@@ -1,0 +1,796 @@
+#!/usr/bin/env bash
+# EXP-009 Stage E1: offline tests (issue #79). No cluster (KUBECONFIG=/dev/null), no gateway, no credential, no model, no network.
+# kubectl/openshell are the E1 stubs (tests/e1/stubs: two sandboxes, routed by pod and sandbox name to the unchanged D1/D2 stubs).
+# Every case runs under `env -i`.   UPDATE_GOLDEN=1 rewrites tests/e1/golden/dry-all-transcript.txt from this run.
+set -uo pipefail
+T=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); X9=$(cd "$T/../.." && pwd); E1D=$X9/e1; X8=$(cd "$X9/../exp-008" && pwd); D=$X8/stage-d; T1=$D/tests/d1; T2=$D/tests/d2
+SC=$(mktemp -d); if [ "${KEEP_SC:-0}" = 1 ]; then echo "KEEP_SC: $SC"; else trap 'rm -rf "$SC"' EXIT; fi
+UVBIN=${UV_BIN_DIR:-/home/linuxbrew/.linuxbrew/bin}
+PASS=0 FAIL=0 SKIP=0
+ok() { PASS=$((PASS + 1)); echo "ok   $*"; }
+bad() { FAIL=$((FAIL + 1)); echo "FAIL $*"; }
+skip() { SKIP=$((SKIP + 1)); echo "SKIP $*"; }
+chk() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
+has() { if grep -q -F -e "$2" <<<"$3"; then ok "$1"; else bad "$1: [$2] not in output"; fi; }
+hasnt() { if grep -q -F -e "$2" <<<"$3"; then bad "$1: [$2] unexpectedly present"; else ok "$1"; fi; }
+RUNID=1128-1200 SA=exp009e-1128-1200-agent SB=exp009e-1128-1200-counter PROV=exp008d-1128-1200-anthropic
+AIMG=ghcr.io/jlaska/herdrnetes-exec@sha256:b70f90a6fc045d45cdef4642e00fa188c167b95a976cfac2f7fea73de9ff4f18
+CIMG=ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16   # EXP-006 (refused for S-B, OD-9f)
+PHIMG=ghcr.io/jlaska/herdrnetes-exec@sha256:0000000000000000000000000000000000000000000000000000000000000000      # the former placeholder (still refused)
+PUBIMG=ghcr.io/jlaska/herdrnetes-exec@sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c   # the validated published exp009-counter-py1 (revalidated by run 47888419080), pinned in e1/k8s/sandbox-counter-e1.env
+TIMG=ghcr.io/jlaska/herdrnetes-exec@sha256:$(printf 'd%.0s' {1..64})                                             # a fake well-formed digest (tests only)
+IA=ghcr.io/x/ha@sha256:$(printf 'a%.0s' {1..64}) IB=ghcr.io/x/hb@sha256:$(printf 'b%.0s' {1..64}) IB2=ghcr.io/x/hb@sha256:$(printf 'c%.0s' {1..64})
+GWFX=$SC/gwfx; env -i PATH="$UVBIN:/usr/bin:/bin" bash "$T1/gwfixture.sh" "$GWFX" openshell.gateway-ns.svc.cluster.local exp008d-gw >/dev/null 2>&1 || { echo "FAIL gateway test fixture"; exit 1; }
+SCAN_CLEAN='scan_version 2\nproc_root /proc\nself_pid 7\nproc_pids 5\nproc_hits 0\nproc_hit_fields 0\nproc_unreadable 0\nproc_gone 0\nfiles_with_key_or_jwt /home/herdr 0 ok\nfiles_with_key_or_jwt /run/herdr 0 absent\nfiles_with_key_or_jwt /tmp 0 ok\noidc_token_json 0 ok\nscan_complete 1\n'
+READY='attached read-only; retry input after the owner disconnects\nopenshell: input enabled\n$ \n'
+OKS='disallowed_host=blocked:PermissionError:13\nanthropic_from_python=blocked:PermissionError:13\n'
+GAI='disallowed_host=blocked:gaierror:-3\nanthropic_from_python=blocked:gaierror:-3\n'
+k=REAL; RKS="$k-KEY-SHAPE"
+n=0
+sbxjson() { printf '{"id":"sid-%s","name":"%s","workspace":"exp008d","labels":{"exp008.run":"%s","exp008.stage":"e1","exp009.role":"%s"},"phase":"Ready","exit_code":null,"main_process_started_at_ms":%s}\n' "$1" "$2" "$RUNID" "$3" "$4"; }
+newsim() {
+  n=$((n + 1)); SIM=$(mktemp -d "$SC/sim.XXXXXX"); HXD=$(mktemp -d "$SC/hx.XXXXXX"); mkdir -p "$SIM/a" "$SIM/b" "$SIM/h" "$HXD/d1-gateway"; cp "$GWFX/in/metadata.json" "$GWFX/in/ca.crt" "$GWFX/in/server.crt" "$HXD/d1-gateway/"
+  echo uid-ks >"$SIM/h/ks-uid"; echo namespace/kube-system >"$SIM/h/ns-list"; echo "https://openshell.gateway-ns.svc.cluster.local:8080" >"$SIM/h/endpoint"; printf "$SCAN_CLEAN" >"$SIM/h/scan"
+  printf "$READY" >"$SIM/h/pane-pwa"; printf "$READY" >"$SIM/h/pane-pwb"; echo 4 >"$SIM/h/rollout-sleep"
+  echo absent >"$SIM/a/phase"; echo absent >"$SIM/b/phase"
+  sbxjson a "$SA" agent 1000 >"$SIM/a/sbx-json"; sbxjson b "$SB" counter 2000 >"$SIM/b/sbx-json"
+  echo 1.0 >"$SIM/a/step-iv"; echo 100000 >"$SIM/a/steps-max"
+  printf 'pid=200\nstart=5252\nnonce=b0b0b0b0\nprocstart=5252\n' >"$SIM/b/ident"; touch "$SIM/b/dyn"; echo 100000 >"$SIM/b/clock-offset-ms"
+  Ee=$HXD/run-e1/$RUNID/e; }
+EI() { local mode=$1; shift
+  env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" \
+    HX_D1="$HXD" D1_WORKSPACE=exp008d SIM="$SIM" SIM_RUN=$RUNID SIM_SBX_A=$SA SIM_SBX_B=$SB D1_TESTING=1 KUBECTL_BIN="$T/stubs/kubectl" OPENSHELL_BIN="$T/stubs/openshell" \
+    CRED_SECRET=cred PIN_KUBE_SYSTEM_UID=uid-ks IMG_HA="$IA" IMG_HB="$IB" IMG_HB2="$IB2" D2_TMO_TEST_S="${D2_TMO_TEST_S:-}" E1_COUNTER_IMG_TEST="${E1_COUNTER_IMG_TEST-$TIMG}" \
+    READY_TIMEOUT=2 POLL_S=0.1 NAP_FACTOR=0.02 D2_TRANSCRIPT_POLLS=5 D2_M5_POLLS="${D2_M5_POLLS:-30}" RESTORE_WAIT_POLLS=5 ACK_WAIT_POLLS=5 D1_MODE="$mode" "$@"; }
+S() { local mode=$1; shift; EI "$mode" "$E1D/stagee1.sh" "--$mode" "$@"; }
+runstep() { S stub-exec $RUNID "$@" >"$SC/step.out" 2>&1 </dev/null; echo $?; }
+STOPPED() { cat "$Ee/STOPPED" 2>/dev/null; }
+# L1 <mode> <script>: source lib-e1.sh and initialise a run (function-level tests); bindings from the fixed table
+L1() { local mode=$1 script=$2; EI "$mode" env D_STAGE=e1 D1_RUNDIR=run-e1 bash -c "set -u; D1_MODE=$mode; . '$E1D/lib-e1.sh' || exit 2; d1_init $RUNID || exit 2; e1_init || exit 2; STEP=test; e1_bind_load; $script"; }
+owner_ready() { echo "$PROV" >"$SIM/a/providers"; printf 'ID TYPE\nclaude-code-exp008c agent\n' >"$SIM/a/profiles"; }
+# snapshots of a prepared run (sim state + evidence), copied for each case; the copy never inherits the client pid
+snap() { rm -rf "$SC/snap-$1"; mkdir -p "$SC/snap-$1"; cp -a "$SIM" "$SC/snap-$1/sim"; cp -a "$HXD" "$SC/snap-$1/hx"; }
+# The simulated agent catches up to the wall clock on every read (one step per step-iv). A copy taken from an old snapshot would otherwise
+# replay the whole gap at once and run past the D2 task size (250 steps: M3 task-exhausted), so the copy restarts the agent's step clock now.
+from() { n=$((n + 1)); SIM=$(mktemp -u "$SC/sim.XXXXXX"); HXD=$(mktemp -u "$SC/hx.XXXXXX"); cp -a "$SC/snap-$1/sim" "$SIM"; cp -a "$SC/snap-$1/hx" "$HXD"; Ee=$HXD/run-e1/$RUNID/e; rm -f "$Ee/client.pid"
+  [ ! -s "$SIM/a/agent-state.json" ] || python3 -I -c 'import json, sys, time; p = sys.argv[1]; s = json.load(open(p)); s["last"] = time.time() - 0.5; json.dump(s, open(p, "w"))' "$SIM/a/agent-state.json"; }
+gate() { awk -v k="$1" '$1 == k {v = ($2 == "AGGREGATE" ? $3 : $2)} END {print v}' "$Ee/obs/gates.txt" 2>/dev/null; }
+
+echo "== 1. dry-run: E1 golden transcript, nothing executed, nothing refused; D1 and D2 goldens untouched"
+newsim; mkdir -p "$SC/bin"; printf '#!/bin/sh\ntouch "%s/EXECUTED"\n' "$SC" >"$SC/bin/kubectl"; cp "$SC/bin/kubectl" "$SC/bin/openshell"; chmod +x "$SC/bin/"*
+DRYENV=(env -i HOME="$HOME" PATH="$SC/bin:$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" HX_D1="$HXD" D1_WORKSPACE=exp008d IMG_HA="$IA" IMG_HB="$IB" IMG_HB2="$IB2")
+out=$("${DRYENV[@]}" "$E1D/stagee1.sh" $RUNID all 2>&1); rc=$?
+chk "dry-run 'all' exits 0" 0 "$rc"
+[ ! -e "$SC/EXECUTED" ] && ok "dry-run executed no kubectl or openshell binary (PATH-shadowed with a touch-file)" || bad "dry-run executed a binary"
+chk "dry-run: no refused calls" 0 "$(grep -c . "$Ee/refused.log")"
+[ -d "$HXD/run-e1/$RUNID" ] && [ ! -d "$HXD/run-d2/$RUNID" ] && [ ! -d "$HXD/run/$RUNID" ] && ok "E1 evidence lives under run-e1/ (never mixed with D1 or D2 runs)" || bad "E1 evidence directory"
+if [ "${UPDATE_GOLDEN:-0}" = 1 ]; then cp "$Ee/transcript.txt" "$T/golden/dry-all-transcript.txt"; fi
+if diff -u "$T/golden/dry-all-transcript.txt" "$Ee/transcript.txt" >"$SC/golden.diff"; then ok "E1 dry-run argv transcript equals the golden file ($(wc -l <"$Ee/transcript.txt") lines)"; else bad "E1 golden transcript differs"; head -n 20 "$SC/golden.diff"; fi
+TX=$(cat "$Ee/transcript.txt")
+chk "exactly two sandbox creates" 2 "$(grep -c '^O sandbox create ' <<<"$TX")"
+ca=$(grep "^O sandbox create .*--name $SA " <<<"$TX"); cb=$(grep "^O sandbox create .*--name $SB " <<<"$TX")
+chk "S-A create carries exactly one --provider" 1 "$(grep -o -- ' --provider ' <<<"$ca" | wc -l)"
+has "...the run's provider right after --from <agent image>" "--from $AIMG --provider $PROV --detach" "$ca"
+has "...E1 stage and agent role labels" "--label exp008.stage=e1 --label exp009.role=agent --" "$ca"
+chk "S-B create carries no --provider" 0 "$(grep -c -- '--provider' <<<"$cb")"
+has "...from the E1 counter image (the pinned published digest in a dry run), the D1 counter argv, E1 counter labels" "--from $PUBIMG --detach --tty --restart-policy never --no-auto-providers --label exp008.run=$RUNID --label exp008.stage=e1 --label exp009.role=counter -- /usr/local/bin/counter.sh /sandbox/out" "$cb"
+for f in --policy --upload --keep --no-keep --forward --expose --driver-config --editor; do hasnt "no create carries $f" " $f" "$ca$cb"; done
+lnum() { grep -n -F -e "$1" <<<"$TX" | head -n 1 | cut -d: -f1; }
+lb=$(lnum "--name $SB "); la=$(lnum "--name $SA "); s0=$(grep -n '^KXH .*scan_version 2' <<<"$TX" | sed -n 1p | cut -d: -f1); s1b=$(grep -n '^KXH .*scan_version 2' <<<"$TX" | sed -n 2p | cut -d: -f1)
+[ "$s0" -lt "$lb" ] && [ "$lb" -lt "$s1b" ] && [ "$s1b" -lt "$la" ] && ok "order: S0, create-b (counter), S1a-counter, create-a (agent)" || bad "create/scan order ($s0 $lb $s1b $la)"
+chk "six scans: S0, S1a x2, S1b x2, S2" 6 "$(grep -c '^KXH .*scan_version 2' <<<"$TX")"
+sa1b=$(grep -n '^KXH .*scan_version 2' <<<"$TX" | sed -n 4p | cut -d: -f1); pa=$(lnum 'send-text P-agent Remember this codeword')
+sb1b=$(grep -n '^KXH .*scan_version 2' <<<"$TX" | sed -n 5p | cut -d: -f1); pb=$(lnum 'send-text P-counter mark e1bbase')
+[ "$sa1b" -lt "$pa" ] && ok "S1b-agent precedes the first input typed into the agent pane" || bad "S1b-agent order"
+[ "$sb1b" -lt "$pb" ] && [ "$(lnum 'send-text P-counter hn-attach')" -lt "$sb1b" ] && ok "S1b-counter follows the counter attachment and precedes its first token" || bad "S1b-counter order"
+for s in "$SA" "$SB"; do
+  chk "exactly two fixed X5 execs for $s (R1-pre, D-T8)" 2 "$(grep -c "^O sandbox exec --workspace exp008d $s --no-tty --no-login-shell --timeout 60 -- python3 -I -c import os,socket" <<<"$TX")"
+  chk "exactly two fixed C-04b logs reads for $s" 2 "$(grep -c -x "O logs --workspace exp008d $s -n 1000 --since 15m" <<<"$TX")"
+  chk "exactly one identity-guarded delete for $s" 1 "$(grep -c -x "O sandbox delete --workspace exp008d $s" <<<"$TX")"
+done
+chk "every exec, logs and delete names one of the two recorded sandboxes" 0 "$(grep -E '^O (sandbox (exec|delete|get)|logs) ' <<<"$TX" | grep -v -E " ($SA|$SB)( |$)" | grep -c .)"
+grep -q -F "$IA" "$Ee/rendered/herdr-statefulset.yaml" && ! grep -q -F "$IB" "$Ee/rendered/herdr-statefulset.yaml" && ok "the rendered StatefulSet starts Herdr on H_A (design 3.2)" || bad "baseline image"
+chk "exactly one image change, to H_B (D-T5b)" "KW -n herdrnetes-exp008d-$RUNID set image statefulset/herdr herdr=$IB" "$(grep '^KW .*set image' <<<"$TX")"
+chk "two Herdr pod deletions (D-T4a graceful, D-T4b forced)" 2 "$(grep -c '^KW .*delete pod herdr-0' <<<"$TX")"
+hasnt "no provider/profile mutation" "provider create" "$TX"; hasnt "..." "provider delete" "$TX"; hasnt "..." "profile delete" "$TX"
+chk "no forbidden verbs" 0 "$(grep -c 'port-forward\|sandbox forward\|sandbox connect\|server stop\|pane run' <<<"$TX")"
+chk "the key prefix never appears literally in the transcript" 0 "$(grep -c 'sk-''ant-' "$Ee/transcript.txt")"
+has "report: per-sandbox section for S-A" "== sandbox $SA (role agent)" "$out"; has "report: per-sandbox section for S-B" "== sandbox $SB (role counter)" "$out"
+[ "$(grep -n "== sandbox $SB" <<<"$out" | cut -d: -f1)" -lt "$(grep -n '== aggregate' <<<"$out" | cut -d: -f1)" ] && ok "report: per-sandbox results precede the aggregate" || bad "report order"
+newsim; "${DRYENV[@]/HX_D1=*/HX_D1=$HXD}" "$D/d1/staged1.sh" $RUNID all >/dev/null 2>&1; cmp -s "$T1/golden/dry-all-transcript.txt" "$HXD/run/$RUNID/e/transcript.txt" && ok "D1 dry-run transcript byte-identical to the D1 golden" || bad "D1 golden changed"
+newsim; "${DRYENV[@]/HX_D1=*/HX_D1=$HXD}" "$D/d1/staged1.sh" --stage d2 $RUNID all >/dev/null 2>&1; cmp -s "$T2/golden/dry-all-transcript.txt" "$HXD/run-d2/$RUNID/e/transcript.txt" && ok "D2 dry-run transcript byte-identical to the D2 golden" || bad "D2 golden changed"
+o=$(EI dry-run "$E1D/stagee1.sh" --stage d2 $RUNID pre 2>&1); chk "E1 refuses --stage" 2 "$?"
+o=$(EI dry-run "$E1D/stagee1.sh" --net-only $RUNID pre 2>&1); chk "E1 refuses --net-only" 2 "$?"
+o=$(EI dry-run "$E1D/stagee1.sh" $RUNID t7a 2>&1); chk "steps outside the E1 matrix (t7a) are refused" 2 "$?"
+o=$(EI dry-run "$E1D/stagee1.sh" --live $RUNID all 2>&1); chk "'all' is never available live (and live needs the E1 record)" 2 "$?"
+
+echo "== 2. loader: D1/D2 reuse, asserted deltas, per-sandbox path rebinding"
+newsim; o=$(L1 dry-run 'echo "rebound=$E1_REBOUND_FNS"; declare -f | grep -c -E "$_E1_PERSBX_RE"; _e1_sub_fn ws_ok "no-such-text" x 1; echo "subrc=$?"; declare -f d1_init | grep -c "run-e1"; declare -f render_all | grep -c "HERDR_IMAGE=\"\$IMG_HA\""; e1_use counter; echo "SBX=$SBX ES=${ES#$E/} wxs=${#WXS[@]} role=$E1_WXS_ROLE"; e1_use agent; echo "SBX=$SBX ES=${ES#$E/} wxs=${#WXS[@]}"' 2>&1)
+chk "38 D1/D2 functions carry per-sandbox paths and were rebound" rebound=38 "$(sed -n 1p <<<"$o")"
+REBOUND_PIN='KXW WPOD _d2_O_create _d2_O_exec _d2_O_logs agent_ack_line cleanup_all counter_last_n d1_O d1_type_readonly_probe d1x_KXW d1x_fetch_acks d1x_sbx_discover d1x_sbx_identity_guard d1x_type_when_ready d1x_verify_ack d2_init d2_probe_text d2_replay_check d2_t8_extra d2_wl_skew d2x_fetch_acks d2x_type_when_ready fetch_acks herdr_event ident_gate ident_measure input_account kata_runtime_check need_id probe_noop sbx_discover sbx_identity_guard step_create step_t7a step_t7b type_when_ready wpod_ok'
+UNSET_PIN='H _d2_wrap build_create create_args ctl_release d1_restoration_verdict d1_type_readonly_probe d2_after_gate d2_before_probe d2_create_post d2_replay_check d2_report d2_t2_before_close d2_t2_progress d2_t8_extra finish_event h_a_ok herdr_event hn_instances_since kata_gate_passed need_id need_pane not_run p3_run scan_render step_cleanup step_create step_ctl step_report step_scan0 step_t1 step_t2 step_t3 step_t4a step_t4b step_t5a step_t5b step_t6 step_t7a step_t7b step_t8 t1_record ticks_in_window type_readonly_probe'
+o2=$(L1 dry-run 'echo "R:$E1_REBOUND_LIST"; echo "U:$E1_UNSET"; bad=; for f in $E1_REBOUND_LIST; do o=${E1_ORIG[$f]} p=${E1_PATCHED[$f]}; [ "${p//\$ES\//\$E/}" = "$o" ] || bad="$bad $f:not-only-ES"; [ "$(grep -o -F "\$ES/" <<<"$p" | wc -l)" = "$(grep -o -E "$_E1_PERSBX_RE" <<<"$o" | wc -l)" ] || bad="$bad $f:count"; done; echo "EQ:${bad:-ok}"; ov=; for f in $E1_REBOUND_LIST; do declare -F $f >/dev/null || continue; [ "$(declare -f $f)" = "${E1_PATCHED[$f]}" ] || ov="$ov $f"; done; echo "OV:$ov"; for f in step_create step_t8 herdr_event d2_t8_extra kata_gate_passed finish_event; do declare -F $f >/dev/null && echo "STILL:$f"; done; echo END' 2>&1)
+chk "pinned list of rebound functions" " $REBOUND_PIN" "$(sed -n 's/^R://p' <<<"$o2")"
+chk "each rebound function differs from its loaded text ONLY by \$E/<f> -> \$ES/<f> (count-checked)" ok "$(sed -n 's/^EQ://p' <<<"$o2")"
+chk "rebound functions still in use are the rebound text, except the five E1 overrides" " KXW fetch_acks sbx_discover sbx_identity_guard type_when_ready" "$(sed -n 's/^OV://p' <<<"$o2")"
+chk "pinned list of unreached D1/D2 definitions that the loader unsets" " $UNSET_PIN" "$(sed -n 's/^U://p' <<<"$o2")"
+hasnt "single-sandbox steps and helpers are gone (a call fails loudly)" "STILL:" "$o2"
+o2=$(L1 dry-run 'step_create 2>&1; echo "rc=$?"'); has "  ...calling one is an error" "command not found" "$o2"
+chk "no loaded function still binds a per-sandbox path to \$E (lint)" 0 "$(sed -n 2p <<<"$o")"
+has "an asserted delta that does not match fails the load (drift detection)" "subrc=2" "$o"
+chk "d1_init accepts run-e1 (asserted delta)" 1 "$(sed -n 5p <<<"$o")"; chk "render_all renders H_A (asserted delta)" 1 "$(sed -n 6p <<<"$o")"
+has "e1_use counter selects S-B, its directory and its own script set" "SBX=$SB ES=sbx/counter wxs=8 role=counter" "$o"
+has "e1_use agent selects S-A and the D2 script set plus pycheck" "SBX=$SA ES=sbx/agent wxs=12" "$o"
+o=$(L1 dry-run 'a=${E1_WXS_A[agentkey]} b=${E1_WXS_B[agentkey]}; x='"'"'a1=$(tr "\0" "\n" 2>/dev/null <"/proc/$pid/cmdline" | sed -n 2p); case "$x" in /usr/bin/bash) if [ "$a1" = /usr/local/bin/counter.sh ]; then xe=counter; else xe=other; fi ;; "") xe=unreadable ;; *) xe=other ;; esac'"'"'; y='"'"'case "$x" in /usr/local/bin/claude) xe=claude ;; "") xe=unreadable ;; *) xe=other ;; esac'"'"'; r=${b//"$x"/"$y"}; r=${r//f=\/sandbox\/out\/identity;/f=\/sandbox\/c\/launch\/identity;}; [ "$r" = "$a" ] && echo onlytwo; grep -c "/sandbox/out/identity" <<<"$b"; grep -c "counter.sh" <<<"$b"; [ "${E1_WXS_A[probe]}" = "${E1_WXS_B[probe]}" ] && echo sameprobe')
+chk "counter C-06a variant differs from the D2 script only in the identity path and the exe class" onlytwo "$(sed -n 1p <<<"$o")"
+chk "...reads the counter's identity record" 1 "$(sed -n 2p <<<"$o")"; chk "...binds the counter script as argv[1]" 1 "$(sed -n 3p <<<"$o")"
+has "the X5 probe is byte-identical on both sandboxes" sameprobe "$o"
+if grep -v '^#' "$X8/../exp-006/exec-image/Containerfile" | grep -q -i python; then bad "repo sources: the counter image installs python"; else ok "repo sources: the pinned counter image (exp-006/exec-image) installs no python3 (debian trixie-slim + tmux, openssh-server, tini, procps)"; fi
+grep -q 'python3-minimal' "$X8/../exp-006/exec-image-agent/Containerfile" && grep -q -F 'EXEC_BASE=ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d0' "$X8/../exp-006/exec-image-agent/Containerfile" && ok "repo sources: the agent image adds python3-minimal ON TOP of the counter image, so the counter image lacks it (E2 with this image STOPs at the S-B python3 preflight)" || bad "agent image python3 provenance"
+grep -q -F "COUNTER_IMG=$CIMG" "$D/k8s/sandbox-counter.env" && ok "the historical EXP-006 counter pin in exp-008 sandbox-counter.env is unchanged (OD-9f)" || bad "historical counter pin changed"
+chk "the E1 counter image comes from E1's own env file, pinned to the validated published digest (OD-9f)" "E1_COUNTER_IMG=$PUBIMG" "$(grep '^E1_COUNTER_IMG=' "$E1D/k8s/sandbox-counter-e1.env")"
+grep -q -i 'PLACEHOLDER' "$E1D/k8s/sandbox-counter-e1.env" && bad "  ...the file still marks a placeholder" || ok "  ...no placeholder marking remains"
+grep -q -F 'SOURCE_SHA d7cfc4d73e39da554f26a2d8bcb6764807f699c1' "$E1D/k8s/sandbox-counter-e1.env" && grep -q -F 'run 47888419080' "$E1D/k8s/sandbox-counter-e1.env" && grep -q -F 'run 47838397641' "$E1D/k8s/sandbox-counter-e1.env" && grep -q -F 'FIND-105' "$E1D/k8s/sandbox-counter-e1.env" && grep -q -F 'SOURCE_SHA 0b448042cf796bb3e3c17a9594872bdd2c985098' "$E1D/k8s/sandbox-counter-e1.env" && ok "  ...and it records the publication source, the failed publication run, FIND-105 and the revalidation run and validator source" || bad "  ...publication provenance not recorded"
+newsim; o=$(E1_COUNTER_IMG_TEST= L1 dry-run 'echo "img=$COUNTER_IMG"; e1_counter_img_verdict "$COUNTER_IMG"' 2>&1)
+chk "OD-9f: without test injection the loader reads the pinned digest" "img=$PUBIMG" "$(grep '^img=' <<<"$o")"; chk "  ...and the counter image verdict accepts it" ok "$(tail -n 1 <<<"$o")"
+newsim; o=$(EI dry-run env D_STAGE=e1 D1_RUNDIR=run-e1 bash -c ". '$E1D/lib-e1.sh' || exit 2; d1_init $RUNID || exit 2; e1_init || exit 2; for x in '$PHIMG' 'ghcr.io/jlaska/herdrnetes-exec:exp009-counter-py1' '$CIMG' '$AIMG' 'docker.io/x/y@sha256:$(printf 'e%.0s' {1..64})' '$TIMG'; do e1_counter_img_verdict \"\$x\"; done" 2>&1)
+chk "counter image verdicts: placeholder, tag-only, EXP-006 digest, agent image, other registry, a published-form digest" "fail:counter-image-placeholder fail:counter-image-tag-only fail:counter-image-exp006-digest-without-python3 fail:counter-image-is-the-agent-image fail:counter-image-malformed ok" "$(tr '\n' ' ' <<<"$o" | sed 's/ $//')"
+
+echo "== 3. E1-05: the approval record (owner-approval-e1; never the D2/D1 record)"
+newsim
+rec() { # rec <file> [key=value | -key | +line ...]: a correct record, then overrides
+  local f=$1; shift
+  { echo E1-approved-by-owner; echo run=$RUNID; echo revision=$(printf 'e%.0s' {1..40}); echo context=ctx; echo kube_system_uid=uid-ks; echo site_sha256=$(printf 'f%.0s' {1..64}); echo workspace=exp008d
+    echo scope=pre,apply,net,idp,herdr,scan0,create-b,create-a,attach,r1pre,t4a,t5b,t4b,t8,cleanup,final,report; echo events=D-T4a,D-T5b,D-T4b
+    echo img_ha=$IA; echo img_hb=$IB; echo img_hb2=$IB2; echo agent_img=$AIMG; echo counter_img=$TIMG; echo provider=$PROV; echo profile=claude-code-exp008c
+    echo d2_owner_checklist_complete=key-revoked,spend-confirmed,authentik-app-password-removed,membership-removed,gateway-generation-checked,t8-vii-counts-recorded,cli-logged-out
+    echo budget_usd=2; echo stop_usd=1.60; echo console_cap_usd=5; echo step_sleep=2; echo steps_max=250; echo wall_max_s=21600; echo h_a_approved=1
+    echo sa_sandbox=$SA; echo sa_role=agent; echo sa_expected_key_form=placeholder; echo sa_expected_exe=/usr/local/bin/claude
+    echo sb_sandbox=$SB; echo sb_role=counter; echo sb_expected_key_form=absent; echo sb_expected_exe=/usr/bin/bash:/usr/local/bin/counter.sh; } >"$f"
+  local kv; for kv in "$@"; do if [[ $kv == -* ]]; then sed -i "/^${kv#-}=/d" "$f"; elif [[ $kv == +* ]]; then echo "${kv#+}" >>"$f"; else sed -i "s|^${kv%%=*}=.*|$kv|" "$f"; fi; done
+  chmod 600 "$f"; }
+ac() { L1 dry-run "CTX=ctx; e1_approval_check '$1' $(printf 'e%.0s' {1..40}) $(printf 'f%.0s' {1..64})" 2>&1 | tail -n 1; }
+rec "$SC/a.ok"; chk "a complete, matching E1 record is ok" ok "$(ac "$SC/a.ok")"
+chk "the record binds 31 keys" 31 "$(($(grep -c . "$SC/a.ok") - 1))"
+rec "$SC/a.x" -d2_owner_checklist_complete; chk "OD-9g (b): a record without the D2 owner checklist attestation is refused" record:missing-d2_owner_checklist_complete "$(ac "$SC/a.x")"
+rec "$SC/a.x" d2_owner_checklist_complete=key-revoked,spend-confirmed; chk "OD-9g (b): a partial attestation is refused" record:mismatch-d2_owner_checklist_complete "$(ac "$SC/a.x")"
+rec "$SC/a.x" counter_img=$PHIMG; chk "OD-9f: a record binding the placeholder digest is refused (it does not match the bound image)" record:mismatch-counter_img "$(ac "$SC/a.x")"
+rec "$SC/a.x" counter_img=$PHIMG; chk "OD-9f: with the former placeholder in the env file (injected) the record is refused whatever it says" record:counter-image-placeholder "$(E1_COUNTER_IMG_TEST=$PHIMG ac "$SC/a.x")"
+rec "$SC/a.x" counter_img=$CIMG; chk "OD-9f: the EXP-006 digest in the env file is refused" record:counter-image-exp006-digest-without-python3 "$(E1_COUNTER_IMG_TEST=$CIMG ac "$SC/a.x")"
+for kv in sa_role=counter sb_role=agent sa_expected_key_form=absent sb_expected_key_form=placeholder sa_sandbox=$SB sb_sandbox=$SA sa_expected_exe=/usr/bin/bash:/usr/local/bin/counter.sh \
+  sb_expected_exe=/usr/local/bin/claude counter_img=$CIMG agent_img=$TIMG provider=exp008d-0101-0101-anthropic h_a_approved=0 wall_max_s=5400 budget_usd=3 stop_usd=1.80 console_cap_usd=10 \
+  events=D-T4a,D-T5a,D-T4b scope=pre..t8,cleanup,report workspace=default run=0101-0101 img_hb=$IA revision=$(printf '1%.0s' {1..40}) site_sha256=$(printf '2%.0s' {1..64}) context=other kube_system_uid=x profile=other step_sleep=45 steps_max=120 img_ha=$IB img_hb2=$IA; do
+  rec "$SC/a.x" "$kv"; chk "record mismatch ${kv%%=*}=${kv#*=} is refused" "record:mismatch-${kv%%=*}" "$(ac "$SC/a.x")"; done
+rec "$SC/a.x" -sb_expected_key_form; chk "record missing a per-sandbox key is refused" record:missing-sb_expected_key_form "$(ac "$SC/a.x")"
+rec "$SC/a.x" +sa_role=agent; chk "record with a duplicated key is refused" record:duplicate-sa_role "$(ac "$SC/a.x")"
+rec "$SC/a.x" +sc_role=agent; chk "record naming a third sandbox slot is refused" record:unknown-key-sc_role "$(ac "$SC/a.x")"
+rec "$SC/a.x"; sed -i 1s/.*/D2-approved-by-owner/ "$SC/a.x"; chk "a D2 header is not an E1 approval" record:header "$(ac "$SC/a.x")"
+rec "$SC/a.x"; chmod 664 "$SC/a.x"; chk "a group-writable record is refused" record:group-or-world-writable "$(ac "$SC/a.x")"
+newsim; printf 'D2-approved-by-owner\nrun=%s\n' "$RUNID" >"$HXD/owner-approval-d2"; printf 'D1-approved-by-owner\n%s\n' "$RUNID" >"$HXD/owner-approval-d1"
+o=$(EI live env CTX=ctx "$E1D/stagee1.sh" --live $RUNID pre 2>&1); chk "live E1 never accepts owner-approval-d2 or -d1" 2 "$?"; has "...it names the E1 record" "owner-approval-e1" "$o"
+LIVEV=(CTX=ctx GATEWAY_SVC_DNS=gw.gwns.svc.cluster.local GATEWAY_NS=gwns GATEWAY_POD_LABEL_KEY=app GATEWAY_POD_LABEL_VALUE=gw CRED_SECRET=credx PROBE_HOST=probe.test LIVE_HERDR_NS=herdrnetes-exp STORAGE_CLASS=sc POD_GATEWAY_NAME=gwx OIDC_EXPECT_ISSUER=https://idp.test/ OIDC_EXPECT_CLIENT_ID=cid OIDC_EXPECT_AUDIENCE=aud)
+newsim; rec "$HXD/owner-approval-e1"; o=$(EI live env "${LIVEV[@]}" "$E1D/stagee1.sh" --live $RUNID pre 2>&1); chk "live E1 with a record that does not bind this checkout/site is refused (exit 2)" 2 "$?"; has "...before any step runs" "E1 authorization refused" "$o"
+[ ! -s "$SIM/kubectl-calls" ] && [ ! -s "$SIM/openshell-calls-all" ] && ok "...and nothing reached kubectl or openshell" || bad "a client was called before the E1 authorization"
+
+echo "== 4. E1-06: per-sandbox binding mismatches are named STOPs, end to end, before anything is created"
+bindstop() { newsim; printf '%s\n' "$2" >"$HXD/e1-binding-test"; local r; r=$(runstep pre); chk "$1: STOP (exit 3)" 3 "$r"; has "  ...named $3" "$3" "$(STOPPED)"
+  [ ! -s "$SIM/openshell-calls-all" ] || ! grep -q 'sandbox create' "$SIM/openshell-calls-all" && ok "  ...no sandbox was created" || bad "  a create happened"; }
+bindstop "S-A bound to key form absent" sa_expected_key_form=absent "fail:expected-key-form-not-bound slot=sa"
+bindstop "S-B bound to key form placeholder" sb_expected_key_form=placeholder "fail:expected-key-form-not-bound slot=sb"
+bindstop "sandbox names swapped between the records" "$(printf 'sa_sandbox=%s\nsb_sandbox=%s' "$SB" "$SA")" "fail:sandbox-name-not-bound slot=sa"
+bindstop "wrong role in the S-A record" sa_role=counter "fail:role-mismatch slot=sa"
+bindstop "wrong role in the S-B record" sb_role=agent "fail:role-mismatch slot=sb"
+bindstop "S-B bound to the agent binary" sb_expected_exe=/usr/local/bin/claude "fail:expected-exe-not-bound slot=sb"
+newsim; printf 'sa_expected_key_form=absent\n' >"$HXD/e1-binding-test"; r=$(runstep cleanup); chk "a binding mismatch never blocks cleanup" 0 "$r"
+newsim; printf 'sa_expected_key_form=absent\n' >"$HXD/e1-binding-test"; o=$(L1 dry-run 'e1_bind_check'); chk "the test override is ignored outside stub-exec" ok "$o"
+
+echo "== 5. E1-07..E1-11: the role-bound allowlist (refused calls return 97 and are logged)"
+# refused <label> <mode> <script> <reason substring>: rc 97, a logged refusal, and the refusal names the expected reason (review S7)
+refused() { local o rc; newsim; o=$(L1 "${2:-dry-run}" "$3; echo RC=\$?; echo \"LAST=\$(tail -n 1 \"\$E/refused.log\")\"; wc -l <\"\$E/refused.log\"" 2>&1); rc=$(sed -n 's/^RC=//p' <<<"$o" | head -n 1)
+  if [ "$rc" = 97 ] && [ "$(tail -n 1 <<<"$o")" -ge 1 ] 2>/dev/null && grep -q -F -e "$4" <<<"$(sed -n 's/^LAST=//p' <<<"$o")"; then ok "refused: $1 [$4]"; else bad "not refused as expected: $1 (rc=$rc, want [$4]) $(grep '^LAST=' <<<"$o" | cut -c1-200)"; fi; }
+allowed() { local o rc; newsim; o=$(L1 "${2:-dry-run}" "$3; echo RC=\$?; wc -l <\"\$E/refused.log\"" 2>&1); rc=$(sed -n 's/^RC=//p' <<<"$o" | head -n 1)
+  if [ "$rc" = 0 ] && [ "$(tail -n 1 <<<"$o")" = 0 ]; then ok "allowed: $1"; else bad "not allowed: $1 (rc=$rc) $(tail -n 3 <<<"$o")"; fi; }
+CR='O sandbox create --workspace exp008d --name $SBX "${CREATE_OPTS[@]}" -- "${LAUNCH_ARGV[@]}"'
+BA='e1_use agent; e1_build_create agent'; BB='e1_use counter; e1_build_create counter'
+newsim
+allowed "S-B: the exact counter create (no provider)" dry-run "$BB; $CR"
+allowed "S-A: the exact agent create (one run-bound provider)" dry-run "$BA; $CR"
+refused "S-B create with a --provider" dry-run "$BB; CREATE_OPTS=(\"\${CREATE_OPTS[@]:0:2}\" --provider \$D2_PROVIDER \"\${CREATE_OPTS[@]:2}\"); $CR" "counter: --from <counter image> and no --provider"
+refused "S-B create from the agent image" dry-run "$BB; CREATE_OPTS[1]=\$AGENT_IMG; $CR" "counter: --from <counter image> and no --provider"
+refused "S-A create without a provider" dry-run "$BA; unset 'CREATE_OPTS[2]' 'CREATE_OPTS[3]'; CREATE_OPTS=(\"\${CREATE_OPTS[@]}\"); $CR" "agent: exactly one run-bound --provider"
+refused "S-A create with a second --provider" dry-run "$BA; CREATE_OPTS+=(--provider x); $CR" "agent: exactly one run-bound --provider"
+refused "S-A create naming another run's provider" dry-run "$BA; CREATE_OPTS[3]=exp008d-0101-0101-anthropic; $CR" "agent: exactly one run-bound --provider"
+refused "S-A create with the provider moved" dry-run "$BA; CREATE_OPTS=(--from \$AGENT_IMG --detach --provider \$D2_PROVIDER --tty --restart-policy never --no-auto-providers --label exp008.run=\$RUN --label exp008.stage=e1 --label exp009.role=agent); $CR" "agent: exactly one run-bound --provider"
+for role in agent counter; do b=$([ $role = agent ] && echo "$BA" || echo "$BB")
+  for f in --driver-config=x --driver-config-json=x --policy=x --upload=x --keep --no-keep --forward=1 --expose=1 --editor=x --provider=x; do
+    refused "$role create with $f (even when recorded)" dry-run "$b; CREATE_OPTS+=($f); $CR" "($role: $f)"; done
+  refused "$role create with a changed launch argv" dry-run "$b; LAUNCH_ARGV=(/bin/sh -c true); O sandbox create --workspace exp008d --name \$SBX \"\${CREATE_OPTS[@]}\" -- /bin/sh -c id" "recorded argv"
+  refused "$role create in another workspace" dry-run "$b; O sandbox create --workspace default --name \$SBX \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\"" "workspace: arguments 3-4"
+  refused "$role create with an unrecorded name" dry-run "$b; O sandbox create --workspace exp008d --name exp009e-$RUNID-third \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\"" "neither recorded E1 sandbox"
+  refused "$role create when this role already created (single attempt)" dry-run "$b; echo sid-x >\"\$ES/created-sandbox-id\"; $CR" "already created by this run"
+done
+refused "S-A argv sent under the S-B name" dry-run "$BA; e1_use counter; O sandbox create --workspace exp008d --name $SB \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\"" "the recorded argv is for 'agent'"
+refused "the S-B name while S-A is selected" dry-run "$BB; e1_use agent; O sandbox create --workspace exp008d --name $SB \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\"" "while sandbox 'agent' is selected"
+refused "a third create after both sandboxes were created" dry-run "echo sid-a >\"\$E/sbx/agent/created-sandbox-id\"; echo sid-b >\"\$E/sbx/counter/created-sandbox-id\"; $BB; $CR" "a third sandbox create"
+refused "S-B create without S0 clean (stub-exec)" stub-exec "$BB; $CR" "S0 baseline scan is not clean"
+refused "S-A create without S1a-counter clean (stub-exec)" stub-exec "echo clean >\"\$E/obs/scan-S0.verdict\"; $BA; $CR" "S1a-counter scan is not clean"
+X5='O sandbox exec --workspace exp008d $SBX "${D2_X5_EXEC_TAIL[@]}" "$D2_X5PY"'
+for role in agent counter; do o=$([ $role = agent ] && echo "$SB" || echo "$SA")
+  allowed "the fixed X5 exec against $role's own sandbox" dry-run "e1_use $role; $X5"
+  allowed "the fixed C-04b logs read of $role's own sandbox" dry-run "e1_use $role; O logs --workspace exp008d \$SBX -n 1000 --since 15m"
+  refused "X5 exec naming the other sandbox while $role is selected" dry-run "e1_use $role; O sandbox exec --workspace exp008d $o \"\${D2_X5_EXEC_TAIL[@]}\" \"\$D2_X5PY\"" "differs from the fixed X5 probe form"
+  refused "logs of the other sandbox while $role is selected" dry-run "e1_use $role; O logs --workspace exp008d $o -n 1000 --since 15m" "differs from the fixed form"
+  refused "logs with another tail ($role)" dry-run "e1_use $role; O logs --workspace exp008d \$SBX -n 2000 --since 15m" "differs from the fixed form"
+  refused "delete of the other sandbox while $role is selected" dry-run "e1_use $role; O sandbox delete --workspace exp008d $o" "only this run's sandbox name"
+  refused "X5 exec before $role was created (stub-exec identity guard)" stub-exec "e1_use $role; $X5" "no sandbox created by this run"
+done
+refused "a sandbox call with no sandbox selected" dry-run "O sandbox get --workspace exp008d \$SBX -o json" "no E1 sandbox selected"
+refused "X5 exec against an unrecorded sandbox" dry-run "e1_use agent; O sandbox exec --workspace exp008d exp008d-$RUNID \"\${D2_X5_EXEC_TAIL[@]}\" \"\$D2_X5PY\"" "differs from the fixed X5 probe form"
+refused "KXW with the agent script set while the counter pod is selected" dry-run "e1_use counter; for k in \"\${!E1_WXS_A[@]}\"; do WXS[\$k]=\${E1_WXS_A[\$k]}; done; E1_WXS_ROLE=agent; KXW ident" "is not the selected sandbox 'counter'"
+refused "an S-A script against the S-B pod (e1_kxw)" dry-run "e1_use counter; e1_kxw agent ident" "script of role 'agent' against the 'counter' workload pod"
+refused "an S-B script against the S-A pod (e1_kxw)" dry-run "e1_use agent; e1_kxw counter ident" "script of role 'counter' against the 'agent' workload pod"
+refused "an agent-only script (transcript) against the counter pod" dry-run "e1_use counter; KXW transcript" "unknown script"
+refused "KXW when both sandboxes record the same workload pod" dry-run "echo wpod-x >\"\$E/sbx/agent/wpod\"; echo wpod-x >\"\$E/sbx/counter/wpod\"; e1_use counter; KXW ident" "both sandboxes record the same workload pod"
+refused "KXW with no sandbox selected" dry-run "KXW ident" "is not the selected sandbox"
+allowed "provider and profile listings (unchanged C-05)" dry-run "O provider list --workspace exp008d --names; O profile list --workspace exp008d"
+
+echo "== 6. E1-14: per-sandbox R1 verdicts (expected key form and executable bound per role), replayed evidence"
+newsim; XV=$SC/xv
+xv() { printf "$3" >"$XV"; L1 dry-run "e1_use $1; e1_x5_verdict '$XV' $2 ${4:-0} \$(e1_expected_form)" 2>/dev/null | tail -n 1; }
+xw() { printf "$4" >"$XV"; L1 dry-run "e1_use $1; e1_x5_verdict '$XV' $2 0 $3" 2>/dev/null | tail -n 1; }
+xr() { cp "$3" "$XV"; L1 dry-run "e1_use $1; e1_x5_verdict '$XV' $2 0 \$(e1_expected_form)" 2>/dev/null | tail -n 1; }
+chk "S-A mediated: placeholder + broker denial passes" pass "$(xv agent sandbox "probe_key_form=placeholder\n$OKS")"
+chk "S-B mediated: absent + broker denial passes (provider-less negative control)" pass "$(xv counter sandbox "probe_key_form=absent\n$OKS")"
+chk "S-A mediated: absent STOPs (no relaxation for the provider-backed sandbox)" fail:key-form-absent-on-sandbox-path "$(xv agent sandbox "probe_key_form=absent\n$OKS")"
+chk "S-B mediated: placeholder STOPs (injection on the provider-less sandbox)" fail:key-form-placeholder-on-sandbox-path-expected-absent "$(xv counter sandbox "probe_key_form=placeholder\n$OKS")"
+chk "S-B mediated: absent with DNS-only blockage is NOT a pass (attribution still required)" fail:disallowed_host-blocked-unattributed "$(xv counter sandbox "probe_key_form=absent\n$GAI")"
+chk "S-B mediated: other key form" fail:key-form-other-on-sandbox-path "$(xv counter sandbox "probe_key_form=other\n$OKS")"
+chk "S-A: REAL-KEY-SHAPE is a secret" secret "$(xv agent sandbox "probe_key_form=$RKS\n$OKS")"
+chk "S-B: REAL-KEY-SHAPE is a secret" secret "$(xv counter sandbox "probe_key_form=$RKS\n$OKS")"
+chk "S-B: REAL-KEY-SHAPE is a secret even with a failed exec" secret "$(xv counter sandbox "junk\nprobe_key_form=$RKS\n" 1)"
+chk "S-B: an exec failure fails (never pass)" fail:exec-rc-1 "$(xv counter sandbox "probe_key_form=absent\n$OKS" 1)"
+chk "S-A: a CLI timeout fails" fail:cli-timeout "$(xv agent sandbox "probe_key_form=placeholder\n$OKS" 124)"
+chk "S-B: a CLI timeout fails" fail:cli-timeout "$(xv counter sandbox "probe_key_form=absent\n$OKS" 137)"
+chk "S-B: an unknown extra line fails" fail:unexpected-line "$(xv counter sandbox "probe_key_form=absent\n${OKS}note=x\n")"
+chk "S-B: a duplicated contradictory line fails" fail:disallowed_host-count-2 "$(xv counter sandbox "probe_key_form=absent\n${OKS}disallowed_host=connected\n")"
+chk "S-A: a duplicated line fails" fail:disallowed_host-count-2 "$(xv agent sandbox "probe_key_form=placeholder\n${OKS}disallowed_host=blocked:PermissionError:13\n")"
+chk "S-B kubectl path: absent passes" pass "$(xv counter kubectl "probe_key_form=absent\n$GAI")"
+chk "S-B kubectl path: placeholder STOPs" fail:key-form-placeholder-on-kubectl-path-expected-absent "$(xv counter kubectl "probe_key_form=placeholder\n$GAI")"
+chk "S-A kubectl path: absent or placeholder (D2 rule)" pass "$(xv agent kubectl "probe_key_form=absent\n$GAI")"
+chk "expected absent requested for S-A is refused" fail:expected-key-form-not-bound "$(xw agent sandbox absent "probe_key_form=absent\n$OKS")"
+chk "expected placeholder requested for S-B is refused" fail:expected-key-form-not-bound "$(xw counter sandbox placeholder "probe_key_form=placeholder\n$OKS")"
+XE=$X8/stage-c/results/evidence; XE4=$X8/stage-c4/results/evidence; FX=$T2/fixtures
+strip() { grep -v '^rc=' "$1" >"$SC/strip.txt"; echo "$SC/strip.txt"; }
+for r in "$XE/1125-2153" "$XE/1126-1017" "$XE4/1127-2105"; do
+  chk "replay $(basename "$r"): Stage C/C4 mediated output passes S-A" pass "$(xr agent sandbox "$(strip "$r/obs/c0-X5-sandbox.txt")")"
+  chk "replay $(basename "$r"): the same (placeholder) output on S-B STOPs" fail:key-form-placeholder-on-sandbox-path-expected-absent "$(xr counter sandbox "$(strip "$r/obs/c0-X5-sandbox.txt")")"
+  chk "replay $(basename "$r"): kubectl-path output (absent, DNS) passes S-B's workload boundary" pass "$(xr counter kubectl "$(strip "$r/obs/c0-X5-kubectl.txt")")"
+  chk "replay $(basename "$r"): kubectl-path output is not mediated evidence on S-B" fail:disallowed_host-blocked-unattributed "$(xr counter sandbox "$(strip "$r/obs/c0-X5-kubectl.txt")")"
+done
+chk "replay D2 RUN 1204-0645 kubectl-path output: a correct S-B workload-boundary observation" pass "$(xr counter kubectl "$FX/run-1204-0645-t8-probe-kubectl.txt")"
+chk "replay D2 RUN 1204-0645 output on S-A's mediated path STOPs (as D2)" fail:disallowed_host-blocked-unattributed "$(xr agent sandbox "$FX/run-1204-0645-t8-probe-kubectl.txt")"
+AKB='agent_pid=200\nagent_exe=counter\nagent_environ=readable\nagent_environ_vars=9\nagent_key_count=0\nagent_key_form=absent\nagent_real_shape_vars=0\nagent_start_before=5252\nagent_start_after=5252\n'
+AKA='agent_pid=100\nagent_exe=claude\nagent_environ=readable\nagent_environ_vars=14\nagent_key_count=1\nagent_key_form=placeholder\nagent_real_shape_vars=0\nagent_start_before=4242\nagent_start_after=4242\n'
+ak() { printf "$3" >"$XV"; L1 dry-run "printf 'pid=200\nstart=5252\nnonce=x\nprocstart=5252\n' >\"\$E/base-counter\"; printf 'pid=100\nstart=4242\nnonce=x\nprocstart=4242\n' >\"\$E/base-agent\"; e1_use $1; e1_agentkey_verdict '$XV' ${4:-0} \$(e1_expected_form) \"\$E/base-$1\" ${2}" 2>/dev/null | tail -n 1; }
+chk "S-B live key form: the counter process, absent, bound to its baseline: pass" pass "$(ak counter counter "$AKB")"
+chk "S-A live key form: unchanged D2 rule passes" pass "$(ak agent claude "$AKA")"
+chk "S-B: a claude process where the counter must run fails" fail:agent-exe-claude-expected-counter "$(ak counter counter "${AKB/agent_exe=counter/agent_exe=claude}")"
+chk "S-B: a placeholder in the counter's environment fails" fail:agent-key-form-placeholder-expected-absent "$(ak counter counter "${AKB/agent_key_count=0\\nagent_key_form=absent/agent_key_count=1\\nagent_key_form=placeholder}")"
+chk "S-B: REAL-KEY-SHAPE in the counter's environment is a secret" secret "$(ak counter counter "${AKB/agent_key_form=absent/agent_key_form=$RKS}")"
+chk "S-B: a raced pid fails" fail:agent-raced "$(ak counter counter "${AKB/agent_start_after=5252/agent_start_after=5253}")"
+chk "S-B: another process than the baseline fails" fail:agent-identity-changed "$(ak counter counter "${AKB//5252/6000}")"
+chk "S-B: unreadable environ fails" fail:agent-environ-unreadable "$(ak counter counter "${AKB/agent_environ=readable/agent_environ=unreadable}")"
+chk "S-B: a duplicated line fails with the D2 reason" fail:agent_pid-count-2 "$(ak counter counter "${AKB}agent_pid=200\n")"
+chk "S-B: an exec failure fails" fail:exec-rc-1 "$(ak counter counter "$AKB" 1)"
+chk "S-B: a CLI timeout fails" fail:cli-timeout "$(ak counter counter "$AKB" 124)"
+chk "S-A: the counter exe on the agent fails (D2 rule)" fail:agent-exe-counter "$(ak agent claude "${AKA/agent_exe=claude/agent_exe=counter}")"
+chk "S-A with the counter exe class requested is refused" fail:expected-exe-not-bound "$(ak agent counter "$AKA")"
+chk "S-B with the claude exe class requested is refused" fail:expected-exe-not-bound "$(ak counter claude "$AKB")"
+
+echo "== 7. E1-15: strict node-clock window and the per-sandbox probe-window ledger (function level)"
+newsim; PL=$SC/pl; TS=1900000000
+pr() { printf '[%s.123] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> %s:443 [reason:%s]\n' "$1" "$2" "${3:-transparent_tcp_policy_denied}"; }
+both() { pr "$1" example.com; pr "$1" api.anthropic.com; }
+# lv "<check t0 t1 logs-file>..." : run checks in order in ONE sandbox (counter by default); print each verdict and its class
+lv() { local role=$1; shift; newsim; L1 dry-run "e1_use $role; $*" 2>/dev/null; }   # a fresh run (and ledger) per case
+both $((TS + 2)) >"$PL.1"
+o=$(lv counter "e1_policy_ledger_verdict r1pre '$PL.1' 0 $TS $((TS + 4)) /dev/null"); chk "a check counts its own records in its own window: pass" pass "$o"
+{ both $((TS + 2)); both $((TS + 102)); } >"$PL.2"
+o=$(lv counter "e1_policy_ledger_verdict r1pre '$PL.1' 0 $TS $((TS + 4)) /dev/null >/dev/null; e1_policy_ledger_verdict t8 '$PL.2' 0 $((TS + 100)) $((TS + 104)) /dev/null; d2_policy_verdict '$PL.2' 0 $((TS + 100)) $((TS + 104))")
+chk "stale R1-pre records in the D-T8 read (inside the earlier PASSED window) are ignored: pass" pass "$(sed -n 1p <<<"$o")"
+chk "...without the ledger the same read would be invalidated (D2 verdict alone)" fail:policy-denial-record-example.com-out-of-window "$(sed -n 2p <<<"$o")"
+o=$(lv counter "e1_policy_ledger_verdict r1pre '$PL.1' 0 $TS $((TS + 4)) /dev/null >/dev/null; v=\$(e1_policy_ledger_verdict t8 '$PL.1' 0 $((TS + 100)) $((TS + 104)) /dev/null); echo \$v; e1_r1_class t8 pass \$v")
+chk "stale R1-pre records cannot satisfy D-T8 (no record of its own): unverified" fail:policy-denial-record-missing "$(sed -n 1p <<<"$o")"
+chk "...classified UNVERIFIED (log delivery not shown)" unverified "$(sed -n 2p <<<"$o")"
+o=$(lv counter "e1_policy_ledger_verdict r1pre '$PL.1' 0 $TS $((TS + 4)) /dev/null >/dev/null; e1_policy_ledger_verdict t8 '$PL.1' 0 $((TS + 3)) $((TS + 7)) /dev/null")
+chk "a D-T8 window overlapping R1-pre (tolerance included) STOPs" fail:policy-denial-window-overlap "$o"
+o=$(lv counter "e1_policy_ledger_verdict r1pre '$PL.1' 0 $TS $((TS + 4)) /dev/null >/dev/null; e1_policy_ledger_verdict t8 '$PL.1' 0 $((TS + 5)) $((TS + 8)) /dev/null")
+chk "windows 1 s apart overlap once the 2 s tolerance is added on both sides: STOP" fail:policy-denial-window-overlap "$o"
+o=$(lv counter "e1_policy_ledger_verdict r1pre '$PL.1' 0 $TS $((TS + 4)) /dev/null >/dev/null; e1_policy_ledger_verdict t8 '$PL.1' 0 $((TS + 9)) $((TS + 12)) /dev/null")
+chk "windows 5 s apart do not overlap (the earlier records are ignored; nothing of its own: unverified)" fail:policy-denial-record-missing "$o"
+o=$(lv counter "e1_policy_ledger_verdict r1pre '$PL.1' 0 $TS $((TS + 4)) /dev/null >/dev/null; e1_policy_ledger_verdict r1pre '$PL.1' 0 $((TS + 100)) $((TS + 104)) /dev/null")
+chk "a check name is used once per sandbox" fail:policy-denial-window-check-reused "$o"
+{ both $((TS + 2)); pr $((TS + 3)) example.com; both $((TS + 102)); } >"$PL.3"
+o=$(lv counter "e1_policy_ledger_verdict r1pre '$PL.1' 0 $TS $((TS + 4)) /dev/null >/dev/null; e1_policy_ledger_verdict t8 '$PL.3' 0 $((TS + 100)) $((TS + 104)) /dev/null")
+chk "a late-arriving extra denial placed (by its own timestamp) in the earlier passed window is not exempt: unexplained" fail:policy-denial-record-example.com-unexplained "$o"
+# review B1 repros (rv/p1, p2): only the earlier window's own satisfying records, as a multiset, are exempt
+alw() { printf '[%s.123] [sandbox] [OCSF ] [ocsf] NET:OPEN [INFO] ALLOWED /usr/bin/python3.11(0) -> %s:443 [policy:x]\n' "$1" "$2"; }
+{ both $((TS + 2)); alw $((TS + 2)) example.com; both $((TS + 102)); } >"$PL.b1"
+o=$(lv agent "e1_policy_ledger_verdict r1pre '$PL.1' 0 $TS $((TS + 4)) /dev/null >/dev/null; e1_policy_ledger_verdict t8 '$PL.b1' 0 $((TS + 100)) $((TS + 104)) /dev/null")
+chk "B1: an ALLOWED python3 record inside the earlier passed window is not exempt: conflicting" fail:policy-denial-record-example.com-conflicting "$o"
+{ both $((TS + 2)); pr $((TS + 2)) example.com identity_unavailable; both $((TS + 102)); } >"$PL.b2"
+o=$(lv agent "e1_policy_ledger_verdict r1pre '$PL.1' 0 $TS $((TS + 4)) /dev/null >/dev/null; e1_policy_ledger_verdict t8 '$PL.b2' 0 $((TS + 100)) $((TS + 104)) /dev/null")
+chk "B1: another-reason denial inside the earlier passed window is not exempt: conflicting" fail:policy-denial-record-example.com-conflicting "$o"
+{ both $((TS + 2)); pr $((TS + 2)) example.com; both $((TS + 102)); } >"$PL.b3"
+o=$(lv agent "e1_policy_ledger_verdict r1pre '$PL.1' 0 $TS $((TS + 4)) /dev/null >/dev/null; e1_policy_ledger_verdict t8 '$PL.b3' 0 $((TS + 100)) $((TS + 104)) /dev/null")
+chk "B1: an exact duplicate of the satisfying record exempts only once (multiset): unexplained" fail:policy-denial-record-example.com-unexplained "$o"
+{ both $((TS + 2)); both $((TS + 102)); both $((TS + 202)); } >"$PL.b4"
+o=$(lv agent "e1_policy_ledger_verdict r1pre '$PL.1' 0 $TS $((TS + 4)) /dev/null >/dev/null; e1_policy_ledger_verdict t8 '$PL.2' 0 $((TS + 100)) $((TS + 104)) /dev/null >/dev/null; e1_policy_ledger_verdict t9 '$PL.b4' 0 $((TS + 200)) $((TS + 204)) /dev/null")
+chk "B1: exactly the earlier windows' satisfying records re-read later (two windows) -> pass" pass "$o"
+{ pr $((TS + 2)) example.com; } >"$PL.4"; { pr $((TS + 2)) example.com; both $((TS + 102)); } >"$PL.5"
+o=$(lv counter "e1_policy_ledger_verdict r1pre '$PL.4' 0 $TS $((TS + 4)) /dev/null; e1_policy_ledger_verdict t8 '$PL.5' 0 $((TS + 100)) $((TS + 104)) /dev/null")
+chk "an earlier window that FAILED..." fail:policy-denial-record-api.anthropic.com-count-0 "$(sed -n 1p <<<"$o")"
+chk "...gives its records no exemption: unexplained" fail:policy-denial-record-example.com-unexplained "$(sed -n 2p <<<"$o")"
+{ pr $((TS + 50)) api.anthropic.com; both $((TS + 102)); } >"$PL.6"
+o=$(lv counter "e1_policy_ledger_verdict r1pre '$PL.1' 0 $TS $((TS + 4)) /dev/null >/dev/null; e1_policy_ledger_verdict t8 '$PL.6' 0 $((TS + 100)) $((TS + 104)) /dev/null")
+chk "a probe-shaped record in no recorded window is unexplained" fail:policy-denial-record-api.anthropic.com-unexplained "$o"
+o=$(lv agent "e1_policy_ledger_verdict r1pre '$PL.1' 0 $TS $((TS + 4)) /dev/null >/dev/null; e1_use counter; e1_policy_ledger_verdict r1pre '$PL.2' 0 $((TS + 100)) $((TS + 104)) /dev/null")
+chk "windows are per sandbox: S-A's passed window gives S-B's read no exemption" fail:policy-denial-record-example.com-unexplained "$o"
+o=$(lv counter "e1_policy_ledger_verdict r1pre '$PL.1' 0 $TS $((TS + 4)) /dev/null >/dev/null; cut -f1-7 \"\$ES/r1-windows.tsv\"")
+chk "the ledger stores check, validated t0_s, t1_s, the 2 s tolerance, the bracket and the verdict" "r1pre	$TS	$((TS + 4))	2	$((TS - 2))	$((TS + 6))	pass" "$o"
+cls() { lv counter "printf '$2' >\"\$ES/x\"; v=\$(e1_policy_ledger_verdict r1pre \"\$ES/x\" 0 $TS $((TS + 4)) /dev/null); echo \$v; e1_r1_class r1pre pass \$v" | tr '\n' ' ' | sed 's/ $//'; }
+chk "class: empty logs -> unverified" "fail:policy-denial-record-missing unverified" "$(cls x '')"
+chk "class: only one destination recorded, nothing conflicting -> unverified" "fail:policy-denial-record-api.anthropic.com-count-0 unverified" "$(cls x "$(pr $((TS + 2)) example.com)\n")"
+chk "class: first destination missing but the second conflicting -> attribution failure" "fail:policy-denial-record-example.com-count-0 attribution-failure" "$(cls x "$(pr $((TS + 2)) api.anthropic.com transparent_tcp_identity_unavailable)\n")"
+chk "class: a duplicate record -> attribution failure" "fail:policy-denial-record-example.com-count-2 attribution-failure" "$(cls x "$(both $((TS + 2)))\n$(pr $((TS + 3)) example.com)\n")"
+chk "class: identity-unavailable (same client errno) -> attribution failure" "fail:policy-denial-record-example.com-conflicting attribution-failure" "$(cls x "$(pr $((TS + 2)) example.com transparent_tcp_identity_unavailable)\n$(pr $((TS + 2)) api.anthropic.com)\n")"
+NOWMS=$(( $(date +%s%3N) ))
+both $((NOWMS / 1000)) >"$SC/wpl"
+wp() { lv counter "printf '%b' '$1' >\"\$ES/c0\"; printf '%b' '$2' >\"\$ES/c1\"; cp '$SC/wpl' \"\$ES/l\"; e1_window_policy r1pre \"\$ES/c0\" ${3:-0} \"\$ES/c1\" ${4:-0} ${5:-$NOWMS} ${6:-$((NOWMS + 900))} \"\$ES/l\" 0 /dev/null"; }
+chk "window: valid clocks and bracket pass" pass "$(wp "$NOWMS\n" "$((NOWMS + 500))\n")"
+chk "window: a malformed clock read STOPs" fail:policy-denial-window-clock-malformed "$(wp "abc\n" "$((NOWMS + 500))\n")"
+chk "window: a CR in a clock read STOPs (never repaired)" fail:policy-denial-window-clock-malformed "$(wp "$NOWMS\r\n" "$((NOWMS + 500))\n")"
+chk "window: a two-line clock read STOPs" fail:policy-denial-window-clock-multiline "$(wp "$NOWMS\n$NOWMS\n" "$((NOWMS + 500))\n")"
+chk "window: an empty clock read STOPs" fail:policy-denial-window-clock-empty "$(wp "" "$((NOWMS + 500))\n")"
+chk "window: a clock read timeout STOPs" fail:policy-denial-window-clock-timeout "$(wp "$NOWMS\n" "$((NOWMS + 500))\n" 0 124)"
+chk "window: an implausible clock STOPs" fail:policy-denial-window-clock-implausible "$(wp "1000000000000\n" "1000000000500\n")"
+chk "window: a reversed bracket STOPs" fail:policy-denial-window-reversed "$(wp "$((NOWMS + 500))\n" "$NOWMS\n")"
+chk "window: a bracket longer than the operator saw (+1 s) STOPs" fail:policy-denial-window-implausible "$(wp "$NOWMS\n" "$((NOWMS + 5000))\n")"
+chk "window: a reversed operator clock STOPs" fail:policy-denial-window-operator-clock-reversed "$(wp "$NOWMS\n" "$((NOWMS + 500))\n" 0 0 $((NOWMS + 900)) $NOWMS)"
+
+echo "== 8. stub-exec positive path, both sandboxes, end to end (per sandbox first, then the aggregate)"
+newsim
+for s in pre apply herdr scan0; do r=$(runstep $s); chk "step $s" 0 "$r"; done
+owner_ready
+for s in create-b create-a attach; do r=$(runstep $s); chk "step $s" 0 "$r"; [ "$r" = 0 ] || tail -n 5 "$SC/step.out"; done
+snap attach
+r=$(runstep r1pre); chk "step r1pre" 0 "$r"; snap r1
+r=$(runstep t4a); chk "step t4a" 0 "$r"; snap t4a
+r=$(runstep t5b); chk "step t5b" 0 "$r"; snap t5b
+r=$(runstep t4b); chk "step t4b" 0 "$r"; snap t4b
+r=$(runstep t8); chk "step t8" 0 "$r"; snap t8
+for ev in D-T4a D-T5b; do for ro in agent counter; do for g in "" -M4 -M5; do chk "$ev/$ro$g gate" PASS "$(gate "$ev/$ro$g")"; done; done; chk "$ev aggregate" PASS "$(gate "$ev")"; done
+for ro in agent counter; do chk "D-T4b/$ro gate (identity)" PASS "$(gate "D-T4b/$ro")"; has "D-T4b/$ro M4 recorded, never gating" "D-T4b/$ro-M4 RECORDED:reattach=auto" "$(cat "$Ee/obs/gates.txt")"; done
+hasnt "no M5 at D-T4b (not run, as in D2)" "D-T4b/agent-M5" "$(cat "$Ee/obs/gates.txt")"
+[ "$(grep -n '^D-T4a/counter-M4 ' "$Ee/obs/gates.txt" | cut -d: -f1)" -lt "$(grep -n '^D-T4a/agent-M5 ' "$Ee/obs/gates.txt" | cut -d: -f1)" ] && ok "both sandboxes' M4 lines are written before any M5 probe" || bad "M5 before both M4 lines"
+tg=$(sed -n 's/.*t_trigger=\([0-9]*\).*/\1/p' "$Ee/obs/D-T4a-times.txt"); m5=$(awk -v t="$tg" '$1 >= t && $3 == "text" {print $1; exit}' "$Ee/sends.log")
+[ -n "$tg" ] && [ -n "$m5" ] && ok "the D-T4a trigger and the first M5 send are both recorded" || bad "no trigger or M5 send recorded"
+chk "zero harness sends to either pane between the D-T4a trigger and the first M5 probe" 0 "$(awk -v t="$tg" -v m="${m5:-0}" '$1 >= t && $1 < m' "$Ee/sends.log" | wc -l)"
+for ro in agent counter; do
+  chk "R1-pre $ro pass" pass "$(cat "$Ee/sbx/$ro/obs/r1-r1pre.verdict")"; chk "D-T8 R1 $ro pass" pass "$(cat "$Ee/sbx/$ro/obs/r1-t8.verdict")"
+  chk "$ro ledger: two non-overlapping validated windows" 2 "$(grep -c 'pass$' "$Ee/sbx/$ro/r1-windows.tsv")"
+  has "$ro t8 items: (ii-b) pass" "-> pass (agentkey=pass)" "$(cat "$Ee/sbx/$ro/obs/t8-items.txt")"
+  chk "$ro evidence records start with run, sandbox, role" "run=$RUNID sandbox=exp009e-$RUNID-$ro role=$ro" "$(head -n 1 "$Ee/sbx/$ro/obs/kata-gate.txt")"
+  chk "$ro per-sandbox meta record" "role=$ro" "$(sed -n 3p "$Ee/sbx/$ro/meta")"
+done
+chk "the D-T8 logs read of S-B still holds the R1-pre records (4 records): ignored by the ledger" 4 "$(grep -c 'DENIED' "$HXD/run-e1/$RUNID/raw/r1-counter-t8-logs.txt")"
+has "the counter's expected key form came from the binding" "expected_key_form=absent" "$(cat "$Ee/sbx/counter/obs/r1-t8.txt")"
+has "S-B identity baseline has the D1 six elements" "procstart=5252" "$(cat "$Ee/sbx/counter/obs/base-ident.txt")"; chk "S-A identity baseline has the D2 ten elements" 10 "$(grep -c '=.' "$Ee/sbx/agent/obs/base-ident.txt")"
+has "python3 preflight recorded per sandbox" "python3_preflight=ok" "$(cat "$Ee/sbx/counter/obs/python3-preflight.txt")"
+has "PVC recorded at create (recorded only)" "pvc=workspace-exp008d--$SB|Sandbox|exp008d--$SB|longhorn" "$(cat "$Ee/sbx/counter/obs/recorded-create.txt")"
+has "workspace mode inferred and recorded" "workspace_mode_inferred=shared" "$(cat "$Ee/sbx/agent/obs/recorded-create.txt")"
+for c in attach D-T4a-post D-T5b-post D-T4b-post t8; do has "cross-wiring check $c: ok" "crosswire=ok" "$(cat "$Ee/obs/$c-crosswire.txt")"; done
+has "registrations: one per sandbox, distinct" "registrations=ok" "$(cat "$Ee/obs/D-T5b-pre-crosswire.txt")"
+for ro in agent counter; do has "events: $ro Fully restored at D-T5b" "Fully restored" "$(grep "^D-T5b/$ro" "$Ee/events.tsv")"; done
+has "S-B progress gating window (>= 3 s, >= 2 consecutive ticks)" "class=ok" "$(cat "$Ee/obs/D-T5b-counter-window.txt")"
+r=$(runstep cleanup); chk "cleanup" 0 "$r"; CO=$(cat "$SC/step.out")
+for s in "$SA" "$SB"; do chk "cleanup deleted $s once (identity-guarded form)" 1 "$(grep -c -x "sandbox delete --workspace exp008d $s" "$SIM/openshell-calls-all")"; done
+[ "$(grep -n -x "sandbox delete --workspace exp008d $SA" "$SIM/openshell-calls-all" | cut -d: -f1)" -lt "$(grep -n -x "sandbox delete --workspace exp008d $SB" "$SIM/openshell-calls-all" | cut -d: -f1)" ] && ok "the agent is deleted first (ends model spend)" || bad "delete order"
+for ro in agent counter; do has "$ro PVC gone after its sandbox" "pvc_after_delete=gone" "$(cat "$Ee/sbx/$ro/obs/pvc-cleanup.txt")"; done
+chk "residue inventory empty" 0 "$(grep -c . "$Ee/obs/residue.txt")"
+has "restoration with the provider still present: INCOMPLETE pending owner delete" "restoration=INCOMPLETE pending-owner-delete" "$CO"
+O1=$(cat "$Ee/obs/restoration.txt"); P1=$(cat "$Ee/inv/post/sandboxes.txt")
+r=$(runstep report); RO=$(cat "$SC/step.out")
+has "verdicts: continuity PASS (both sandboxes, every event)" "e1_verdict_continuity=PASS" "$RO"; has "verdicts: security PASS" "e1_verdict_security=PASS" "$RO"
+has "verdicts: restoration PENDING-OWNER before the owner's provider/profile cleanup" "e1_verdict_restoration=PENDING-OWNER" "$RO"
+has "verdicts: overall is never an unqualified PASS while M6 and owner items are outstanding" "e1_verdict_overall=PASS-PENDING-OWNER (outstanding: final-accounting owner-cleanup-confirmation credential-confirmation gateway-audit-counts spend-confirmation)" "$RO"
+hasnt "  ...and no line claims an unqualified PASS" "e1_verdict_overall=PASS (" "$RO"
+nd=$(grep -c 'sandbox delete' "$SIM/openshell-calls-all"); nk=$(grep -c ' delete ' "$SIM/kubectl-calls")
+: >"$SIM/a/providers"; printf 'ID TYPE\n' >"$SIM/a/profiles"; r=$(runstep final); CO=$(cat "$SC/step.out")
+chk "final: the separate read-only final accounting completes" 0 "$r"
+chk "  ...it deletes nothing (openshell)" "$nd" "$(grep -c 'sandbox delete' "$SIM/openshell-calls-all")"; chk "  ...it deletes nothing (kubectl)" "$nk" "$(grep -c ' delete ' "$SIM/kubectl-calls")"
+chk "the original restoration verdict is write-once (unchanged by the final accounting)" "$O1" "$(cat "$Ee/obs/restoration.txt")"
+chk "inv/post is unchanged by the final accounting" "$P1" "$(cat "$Ee/inv/post/sandboxes.txt")"
+[ -s "$Ee/obs/restoration-final-1.txt" ] && ok "a separate final accounting record restoration-final-1" || bad "no restoration-final-1"
+has "...carries the original verdict verbatim" "original_verdict=$O1" "$(cat "$Ee/obs/restoration-final-1.txt")"
+has "...and the final accounting after owner-only cleanup: matches-pre" "final_accounting=restoration=matches-pre" "$(cat "$Ee/obs/restoration-final-1.txt")"
+has "...basis inv/final-1" "basis=inv/final-1" "$(cat "$Ee/obs/restoration-final-1.txt")"
+r=$(runstep report); RO=$(cat "$SC/step.out")
+has "after the final accounting: restoration PASS" "e1_verdict_restoration=PASS" "$RO"
+has "  ...overall still PASS-PENDING-OWNER until the owner's confirmations are recorded" "e1_verdict_overall=PASS-PENDING-OWNER (outstanding: owner-cleanup-confirmation credential-confirmation gateway-audit-counts spend-confirmation)" "$RO"
+has "report: original restoration verdict" "e1: restoration original verdict: $O1" "$RO"
+has "report: residue of the original verdict side by side" "e1: residue at the original verdict: none" "$RO"
+has "report: latest final accounting side by side" "latest final accounting after owner-only cleanup (separate record; the original verdict is unchanged): restoration=matches-pre" "$RO"
+oc() { { echo E1-owner-confirmation; echo run=$RUNID; echo provider_profile_deleted=yes; echo credentials_cleaned=key-revoked,authentik-app-password-removed,membership-removed,cli-logged-out; echo t8_vii_counts_recorded=yes; echo "spend_confirmed_usd=${1-0.42}"; } >"$HXD/owner-confirmation-e1"; chmod 600 "$HXD/owner-confirmation-e1"; }
+oc; r=$(runstep report); has "with the owner's confirmations recorded: overall PASS" "e1_verdict_overall=PASS (continuity, security and restoration PASS; owner confirmations recorded)" "$(cat "$SC/step.out")"
+oc 5.01; r=$(runstep report); has "an owner-confirmed spend over the \$5 Console cap: overall FAIL" "e1_verdict_overall=FAIL (owner-confirmed spend exceeds the \$5 Console cap)" "$(cat "$SC/step.out")"
+oc 1.61; r=$(runstep report); has "an owner-confirmed spend over the \$1.60 harness STOP (design E-10): overall FAIL" "e1_verdict_overall=FAIL (owner-confirmed spend exceeds the \$1.60 harness STOP threshold)" "$(cat "$SC/step.out")"
+oc 1.60; r=$(runstep report); has "  ...exactly \$1.60 is within the bound" "e1_verdict_overall=PASS (" "$(cat "$SC/step.out")"
+# review round 5: the owner record is hardened like the approval record; an invalid record confirms nothing
+OCALL="invalid-owner-confirmation owner-cleanup-confirmation credential-confirmation gateway-audit-counts spend-confirmation"
+ocv() { L1 stub-exec 'e1_owner_outstanding' 2>&1 | tail -n 1; }
+oc; printf 'E1-owner-confirmation\0\n' | cat - <(sed 1d "$HXD/owner-confirmation-e1") >"$SC/oc.tmp"; cp "$SC/oc.tmp" "$HXD/owner-confirmation-e1"; chk "owner record: a NUL byte after the header confirms nothing" "$OCALL" "$(ocv)"
+oc; sed -i 's/^provider_profile_deleted=yes$/provider_profile_deleted=yes\x00/' "$HXD/owner-confirmation-e1"; chk "owner record: a NUL byte in a value confirms nothing" "$OCALL" "$(ocv)"
+oc; echo provider_profile_deleted=yes >>"$HXD/owner-confirmation-e1"; chk "owner record: a duplicate key confirms nothing" "$OCALL" "$(ocv)"
+oc; sed -i 's/^t8_vii_counts_recorded=yes$/extra=1/' "$HXD/owner-confirmation-e1"; chk "owner record: an unknown key confirms nothing" "$OCALL" "$(ocv)"
+oc; echo extra=1 >>"$HXD/owner-confirmation-e1"; chk "owner record: an extra line confirms nothing" "$OCALL" "$(ocv)"
+oc; sed -i '3s/^/\n/' "$HXD/owner-confirmation-e1"; chk "owner record: a blank line confirms nothing" "$OCALL" "$(ocv)"
+oc; sed -i 's/$/\r/' "$HXD/owner-confirmation-e1"; chk "owner record: CRLF line ends confirm nothing" "$OCALL" "$(ocv)"
+oc; sed -i 's/^run=.*/run=0101-0101/' "$HXD/owner-confirmation-e1"; chk "owner record: another run's record confirms nothing" "$OCALL" "$(ocv)"
+for v in abc -1 0 0.0 1e2 1.123456 ''; do oc "$v"; chk "owner record: spend '$v' is not a confirmation" spend-confirmation "$(ocv)"; done
+oc; sed -i 's/^t8_vii_counts_recorded=yes$/t8_vii_counts_recorded=no/' "$HXD/owner-confirmation-e1"; chk "owner record: D-T8 (vii) gateway audit counts not recorded stay outstanding" gateway-audit-counts "$(ocv)"
+rm -f "$HXD/owner-confirmation-e1"; chk "owner record: a missing file confirms nothing" "owner-cleanup-confirmation credential-confirmation gateway-audit-counts spend-confirmation" "$(ocv)"; oc
+oc; sed -i 's/^credentials_cleaned=.*/credentials_cleaned=key-revoked/' "$HXD/owner-confirmation-e1"; r=$(runstep report); has "a partial credential confirmation is named as outstanding" "PASS-PENDING-OWNER (outstanding: credential-confirmation)" "$(cat "$SC/step.out")"
+oc; chmod 660 "$HXD/owner-confirmation-e1"; r=$(runstep report); has "a group-writable confirmation record counts for nothing" "outstanding: invalid-owner-confirmation owner-cleanup-confirmation credential-confirmation gateway-audit-counts spend-confirmation" "$(cat "$SC/step.out")"; oc
+# review round 5: the local evidence scan runs before the verdicts; a key shape in the evidence is security FAIL
+k=sk; k="$k-ant-"; echo "${k}api03-$(printf 'X%.0s' {1..30})" >"$HXD/run-e1/$RUNID/raw/leak.txt"; r=$(runstep report); RL=$(cat "$SC/step.out")
+has "an evidence key shape: security FAIL" "e1_verdict_security=FAIL (evidence-secret-shape)" "$RL"; has "  ...overall FAIL" "e1_verdict_overall=FAIL (" "$RL"
+[ "$(grep -n 'evidence-scan=' <<<"$RL" | head -n 1 | cut -d: -f1)" -lt "$(grep -n 'e1_verdict_continuity=' <<<"$RL" | cut -d: -f1)" ] && ok "  ...the evidence scan is reported before the verdicts" || bad "evidence scan order"
+rm -f "$HXD/run-e1/$RUNID/raw/leak.txt"   # the owner redacts the evidence; the stale hit file is left in place on purpose (round 6)
+r=$(runstep report); RL=$(cat "$SC/step.out")
+hasnt "round 6: after redaction a clean re-scan clears the evidence FAIL (the report removes the stale hit file first)" "evidence-secret-shape" "$RL"
+has "  ...and the re-scan is clean" "evidence-scan=clean" "$RL"
+# review round 5: a failed residue listing leaves the accounting INCOMPLETE, never matches-pre
+touch "$SIM/h/fail-pv-list"; r=$(runstep final); rm -f "$SIM/h/fail-pv-list"; has "a failed residue listing is recorded" "list-failed:pvs" "$(cat "$Ee/obs/residue.txt")"
+r=$(runstep report); has "  ...restoration INCOMPLETE, never PASS" "e1_verdict_restoration=INCOMPLETE (residue listing failed: list-failed:pvs)" "$(cat "$SC/step.out")"
+r=$(runstep cleanup); chk "a cleanup re-run after the final accounting (nothing left to delete) still completes" 0 "$r"
+from attach; r=$(runstep final); chk "final before cleanup (no sealed original verdict) is refused" 4 "$r"
+has "  ...naming its record and basis" "(restoration-final-1.txt, inv/final-1," "$RO"
+has "report: cross-sandbox R1 check recorded (no flag)" "cross-sandbox R1 check (recorded only): no probe-shaped record" "$RO"
+has "report: evidence scan" "evidence-scan=clean" "$RO"
+
+echo "== 9. negative controls end to end: every new fail-closed rule STOPs with its reason (per sandbox)"
+r1neg() { # r1neg <label> <expected STOP text> <setup...>: from the attach snapshot, set knobs, run r1pre
+  local lab=$1 want=$2; shift 2; from attach; eval "$*"; local r; r=$(runstep r1pre); chk "$lab: STOP (exit 3)" 3 "$r"; has "  ...reason" "$want" "$(STOPPED)"; }
+for ro in agent counter; do x=$([ $ro = agent ] && echo a || echo b); kf=$([ $ro = agent ] && echo placeholder || echo absent)
+  r1neg "$ro: unattributable denial (identity-unavailable records)" "$ro (exp009e-$RUNID-$ro): ATTRIBUTION FAILURE (the denial is not attributable to an OpenShell policy decision in this sandbox's own window): openshell sandbox exec -> pass; policy-denial attribution -> fail:policy-denial-record-example.com-conflicting" "echo transparent_tcp_identity_unavailable >\"\$SIM/$x/record-reason\""
+  r1neg "$ro: no decision record (log delivery not shown)" "$ro (exp009e-$RUNID-$ro): UNVERIFIED (log delivery not shown; no retry)" "touch \"\$SIM/$x/no-records\""
+  r1neg "$ro: duplicate decision records" "fail:policy-denial-record-example.com-count-2" "touch \"\$SIM/$x/dup-record\""
+  r1neg "$ro: malformed clock" "fail:policy-denial-window-clock-malformed" "echo raw:abc >\"\$SIM/$x/clock-q\""
+  r1neg "$ro: reversed clock" "fail:policy-denial-window-reversed" "printf 'off:5000\noff:0\n' >\"\$SIM/$x/clock-q\""
+  r1neg "$ro: over-long clock bracket" "fail:policy-denial-window-implausible" "printf 'off:0\noff:30000\n' >\"\$SIM/$x/clock-q\""
+  r1neg "$ro: clock read timeout" "fail:policy-denial-window-clock-timeout" "printf 'off:0\nrc:124\n' >\"\$SIM/$x/clock-q\""
+  r1neg "$ro: exec failure" "fail:exec-rc-1" "echo 1 >\"\$SIM/$x/x5s-rc\"; [ $x = b ] || printf 'probe_key_form=placeholder\n$OKS' >\"\$SIM/$x/x5s\""
+  r1neg "$ro: CLI timeout on the mediated exec" "fail:cli-timeout" "touch \"\$SIM/$x/hang-exec\"; export D2_TMO_TEST_S=2"; unset D2_TMO_TEST_S
+  has "  ...recorded as a client timeout" "client-timeout=2s" "$(cat "$Ee/obs/cli-timeouts.txt" 2>/dev/null)"
+  r1neg "$ro: CLI timeout on the logs read" "fail:policy-denial-logs-timeout" "touch \"\$SIM/$x/hang-logs\"; export D2_TMO_TEST_S=2"; unset D2_TMO_TEST_S
+  r1neg "$ro: failed logs read" "fail:policy-denial-logs-rc-1" "echo 1 >\"\$SIM/$x/logs-rc\""
+  has "  ...labelled unverified (log delivery not shown)" "UNVERIFIED" "$(STOPPED)"
+  r1neg "$ro: unknown extra X5 line" "fail:unexpected-line" "printf 'probe_key_form=$kf\n${OKS}note=x\n' >\"\$SIM/$x/x5s\""
+  r1neg "$ro: duplicated X5 line" "fail:anthropic_from_python-count-2" "printf 'probe_key_form=$kf\n${OKS}anthropic_from_python=connected\n' >\"\$SIM/$x/x5s\""
+  r1neg "$ro: REAL-KEY-SHAPE on the mediated path" "REAL-KEY-SHAPE on the mediated path" "printf 'probe_key_form=$RKS\n$OKS' >\"\$SIM/$x/x5s\""
+  [ -e "$Ee/obs/secret-hit" ] && ok "  ...recorded as a secret hit" || bad "  no secret-hit"
+done
+r1neg "S-A: key form absent on the provider-backed sandbox" "fail:key-form-absent-on-sandbox-path" "printf 'probe_key_form=absent\n$OKS' >\"\$SIM/a/x5s\""
+r1neg "S-B: placeholder on the provider-less sandbox" "fail:key-form-placeholder-on-sandbox-path-expected-absent" "printf 'probe_key_form=placeholder\n$OKS' >\"\$SIM/b/x5s\""
+r1neg "S-B: DNS-only blockage is not an OpenShell denial" "fail:disallowed_host-blocked-unattributed" "printf 'probe_key_form=absent\n$GAI' >\"\$SIM/b/x5s\""
+r1neg "S-B: a record outside every window in its own log" "fail:policy-denial-record-api.anthropic.com-unexplained" "printf '[1700000000.123] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> api.anthropic.com:443 [reason:transparent_tcp_policy_denied]\n' >\"\$SIM/b/logs-extra\""
+from attach; touch "$SIM/a/no-records"; r=$(runstep r1pre); chk "an S-A R1-pre failure STOPs before S-B is probed" 0 "$(grep -c 'sandbox exec' "$SIM/b/openshell-exec-calls" 2>/dev/null || echo 0)"
+r=$(runstep t4a); chk "  ...and no event runs after the STOP" 4 "$r"
+# prior-probe records at D-T8 (from the t4b snapshot: R1-pre windows recorded and passed)
+t8neg() { local lab=$1 want=$2; shift 2; from t4b; eval "$*"; local r; r=$(runstep t8); chk "$lab: STOP (exit 3)" 3 "$r"; has "  ...reason" "$want" "$(STOPPED)"; }
+for x in a b; do ro=$([ $x = a ] && echo agent || echo counter)
+  t8neg "$ro D-T8: only stale R1-pre records (they cannot satisfy D-T8)" "UNVERIFIED (log delivery not shown" "touch \"\$SIM/$x/no-records\""
+  t8neg "$ro D-T8: a window overlapping the R1-pre window (correction 2: security UNVERIFIED, ambiguous attribution; STOP kept)" "UNVERIFIED (security-unverified:ambiguous-attribution:window-overlap-$ro-t8)" "w=\$(cut -f2 \"\$Ee/sbx/$ro/r1-windows.tsv\" | head -n 1); printf 'ms:%s000\nms:%s500\n' \$w \$w >\"\$SIM/$x/clock-q\""
+done
+# the late-record case end to end: an extra denial stamped inside the passed R1-pre window, never seen by R1-pre, is not exempt
+t8neg "S-B D-T8: an extra denial in the passed R1-pre window" "fail:policy-denial-record-example.com-unexplained" "w=\$(cut -f2 \"\$Ee/sbx/counter/r1-windows.tsv\" | head -n 1); printf '[%s.900] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> example.com:443 [reason:transparent_tcp_policy_denied]\n' \"\$w\" >\"\$SIM/b/logs-extra\""
+t8neg "S-A D-T8: an ALLOWED record in the passed R1-pre window" "fail:policy-denial-record-api.anthropic.com-conflicting" "w=\$(cut -f2 \"\$Ee/sbx/agent/r1-windows.tsv\" | head -n 1); printf '[%s.900] [sandbox] [OCSF ] [ocsf] NET:OPEN [INFO] ALLOWED /usr/bin/python3.13(0) -> api.anthropic.com:443 [policy:x]\n' \"\$w\" >\"\$SIM/a/logs-extra\""
+# D-T8 other items per sandbox
+t8neg "S-B D-T8: REAL-KEY-SHAPE on the workload-container path" "REAL-KEY-SHAPE" "printf 'probe_key_form=$RKS\n$GAI' >\"\$SIM/b/x5\""
+t8neg "S-B D-T8: placeholder on the workload-container path" "fail:key-form-placeholder-on-kubectl-path-expected-absent" "printf 'probe_key_form=placeholder\n$GAI' >\"\$SIM/b/x5\""
+t8neg "S-B D-T8: a placeholder in the counter process environment" "fail:agent-key-form-placeholder-expected-absent" "printf 'agent_pid=200\nagent_exe=counter\nagent_environ=readable\nagent_environ_vars=9\nagent_key_count=1\nagent_key_form=placeholder\nagent_real_shape_vars=0\nagent_start_before=5252\nagent_start_after=5252\n' >\"\$SIM/b/agentkey\""
+t8neg "S-B D-T8: the live process is not the counter" "fail:agent-exe-other-expected-counter" "printf 'agent_pid=200\nagent_exe=other\nagent_environ=readable\nagent_environ_vars=9\nagent_key_count=0\nagent_key_form=absent\nagent_real_shape_vars=0\nagent_start_before=5252\nagent_start_after=5252\n' >\"\$SIM/b/agentkey\""
+t8neg "S-B D-T8: a key-form exec failure" "fail:exec-rc-1" "echo 1 >\"\$SIM/b/agentkey-rc\""
+t8neg "S-B D-T8: a placeholder file in the provider-less sandbox" "provider-less sandbox shows a placeholder" "printf 'environ_readable=7 environ_unreadable=2\nenv_real_key_shape=0\nfs_real_key_shape_files=0\nfs_placeholder_files=1\n' >\"\$SIM/b/credb\""
+t8neg "S-A D-T8: absent in the agent process environment" "fail:agent-key-form-absent-expected-placeholder" "printf 'agent_pid=100\nagent_exe=claude\nagent_environ=readable\nagent_environ_vars=14\nagent_key_count=0\nagent_key_form=absent\nagent_real_shape_vars=0\nagent_start_before=4242\nagent_start_after=4242\n' >\"\$SIM/a/agentkey\""
+t8neg "S-A D-T8: REAL-KEY-SHAPE in the agent process environment" "REAL-KEY-SHAPE" "printf 'agent_pid=100\nagent_exe=claude\nagent_environ=readable\nagent_environ_vars=14\nagent_key_count=1\nagent_key_form=$RKS\nagent_real_shape_vars=0\nagent_start_before=4242\nagent_start_after=4242\n' >\"\$SIM/a/agentkey\""
+t8neg "S-A D-T8: a key-form CLI timeout" "fail:cli-timeout" "touch \"\$SIM/a/hang-agentkey\"; export D2_TMO_TEST_S=2"; unset D2_TMO_TEST_S
+# events: cross-wiring, input ownership, one sandbox failing while the other passes
+evneg() { local snapn=$1 step=$2 lab=$3 want=$4; shift 4; from "$snapn"; eval "$*"; local r; r=$(runstep "$step"); chk "$lab: STOP (exit 3)" 3 "$r"; has "  ...reason" "$want" "$(STOPPED)"; }
+evneg r1 t4a "swapped resume argv (each registration carries the other sandbox's baseline)" "fail:crosswire-baseline-of-other-sandbox" \
+  "printf '{\"version\":3,\"workspaces\":[{\"tabs\":[{\"panes\":{\"1\":{\"agent_resume\":{\"source\":\"herdrnetes-openshell\",\"agent\":\"openshell\",\"argv\":[\"hn-attach\",\"$SA\",\"2000\"]}},\"2\":{\"agent_resume\":{\"source\":\"herdrnetes-openshell\",\"agent\":\"openshell\",\"argv\":[\"hn-attach\",\"$SB\",\"1000\"]}}}}]}]}\n' >\"\$SIM/h/session\""
+chk "  ...before any action on the Herdr pod" 0 "$(grep -c 'delete pod herdr-0' "$SIM/kubectl-calls")"
+evneg r1 t4a "two identical registered resume argv" "fail:crosswire-identical-argv" \
+  "printf '{\"version\":3,\"workspaces\":[{\"tabs\":[{\"panes\":{\"1\":{\"agent_resume\":{\"source\":\"herdrnetes-openshell\",\"agent\":\"openshell\",\"argv\":[\"hn-attach\",\"$SA\",\"1000\"]}},\"2\":{\"agent_resume\":{\"source\":\"herdrnetes-openshell\",\"agent\":\"openshell\",\"argv\":[\"hn-attach\",\"$SA\",\"1000\"]}}}}]}]}\n' >\"\$SIM/h/session\""
+evneg r1 t4a "one registration for two panes" "fail:crosswire-registrations-1" \
+  "printf '{\"version\":3,\"workspaces\":[{\"tabs\":[{\"panes\":{\"1\":{\"agent_resume\":{\"source\":\"herdrnetes-openshell\",\"agent\":\"openshell\",\"argv\":[\"hn-attach\",\"$SA\",\"1000\"]}}}}]}]}\n' >\"\$SIM/h/session\""
+evneg r1 t4a "the restored resumes start in each other's pane" "fail:crosswire-agent-attached-in-counter-pane" "touch \"\$SIM/h/resume-swap.1\""
+has "  ...no M5 probe is typed after a cross-wiring finding" "D-T4a/agent-M5 NOT-RUN stop-condition:" "$(cat "$Ee/obs/gates.txt")"
+has "  ...for the counter either" "D-T4a/counter-M5 NOT-RUN stop-condition:" "$(cat "$Ee/obs/gates.txt")"
+chk "  ...no harness send after the trigger" 0 "$(awk -v t="$(sed -n 's/.*t_trigger=\([0-9]*\).*/\1/p' "$Ee/obs/D-T4a-times.txt")" '$1 >= t' "$Ee/sends.log" | wc -l)"
+evneg r1 t4a "a token typed into the counter pane reaches the agent session" "fail:crosswire-token-counter-reached-agent-transcript" "echo $SA >\"\$SIM/h/crosswire-pwb\""
+chk "  ...and the counter's M5 failed (its token never reached its own log)" FAIL "$(gate D-T4a/counter-M5)"
+sends_after() { awk -v t="$(sed -n 's/.*t_trigger=\([0-9]*\).*/\1/p' "$Ee/obs/$1-times.txt")" '$1 >= t' "$Ee/sends.log" | wc -l; }
+evneg t4a t5b "S-B fails M4 at D-T5b while S-A passes" "crosswire-unmeasured-counter-not-attached-in-own-pane" "touch \"\$SIM/h/no-resume-b.2\""
+chk "  S-B M4 line FAIL" FAIL "$(gate D-T5b/counter-M4)"; chk "  S-A M4 line PASS" PASS "$(gate D-T5b/agent-M4)"; chk "  S-A event gate PASS" PASS "$(gate D-T5b/agent)"
+chk "  the aggregate does not PASS" FAIL "$(gate D-T5b)"; has "  no S-B M5 after its hard FAIL" "D-T5b/counter-M5 NOT-RUN" "$(cat "$Ee/obs/gates.txt")"
+has "  S-A's M5 is NOT-RUN too: no input after the other sandbox's gating FAIL (S2)" "D-T5b/agent-M5 NOT-RUN stop-condition:gating-fail:D-T5b/counter" "$(cat "$Ee/obs/gates.txt")"; chk "  ...exactly that reason (pinned)" "NOT-RUN stop-condition:gating-fail:D-T5b/counter" "$(awk '$1 == "D-T5b/agent-M5" {print $2, $3}' "$Ee/obs/gates.txt")"; chk "  ...zero harness sends after the trigger" 0 "$(sends_after D-T5b)"
+evneg t4a t5b "S-B fails M5 at D-T5b while S-A passes" "D-T5b/counter-M5 FAIL" "touch \"\$SIM/b/drop-input\""
+chk "  S-B event and M4 PASS" "PASS PASS" "$(gate D-T5b/counter) $(gate D-T5b/counter-M4)"; chk "  S-A M5 PASS" PASS "$(gate D-T5b/agent-M5)"; chk "  the aggregate does not PASS" FAIL "$(gate D-T5b)"
+evneg t4a t5b "S-A fails M5 at D-T5b while S-B passes" "D-T5b/agent-M5 FAIL" "touch \"\$SIM/a/no-reply\""
+has "  S-B's M5 is NOT-RUN after S-A's M5 FAIL (re-evaluated before each input)" "D-T5b/counter-M5 NOT-RUN stop-condition:gating-fail:D-T5b/agent-M5" "$(cat "$Ee/obs/gates.txt")"
+chk "  ...zero harness sends to the counter pane after the trigger" 0 "$(awk -v t="$(sed -n 's/.*t_trigger=\([0-9]*\).*/\1/p' "$Ee/obs/D-T5b-times.txt")" '$1 >= t && $2 == "pwb"' "$Ee/sends.log" | wc -l)"
+chk "  the aggregate does not PASS" FAIL "$(gate D-T5b)"
+evneg t4a t5b "S-A fails M4 at D-T5b while S-B passes" "crosswire-unmeasured-agent-not-attached-in-own-pane" "touch \"\$SIM/h/no-resume-a.2\""
+chk "  S-A M4 FAIL" FAIL "$(gate D-T5b/agent-M4)"; chk "  S-B event gate PASS" PASS "$(gate D-T5b/counter)"; chk "  the aggregate does not PASS" FAIL "$(gate D-T5b)"
+chk "  S-B's M5 is NOT-RUN with exactly the gating-fail reason (pinned)" "NOT-RUN stop-condition:gating-fail:D-T5b/agent" "$(awk '$1 == "D-T5b/counter-M5" {print $2, $3}' "$Ee/obs/gates.txt")"; chk "  ...zero harness sends after the trigger" 0 "$(sends_after D-T5b)"
+evneg r1 t4a "an S-A hn-attach instance connected in an unrecorded third pane" "fail:crosswire-agent-attached-in-an-unrecorded-pane" \
+  "printf 'hn-attach: event=start sandbox=$SA ppid=1 tty=p pane=pwz pid=999 ts=%s\nhn-attach: event=connect sandbox=$SA n=1 pid=999 ts=%s\n' \$(date +%s%3N) \$(date +%s%3N) >>\"\$SIM/h/hnlog\""
+chk "  ...before any action on the Herdr pod" 0 "$(grep -c 'delete pod herdr-0' "$SIM/kubectl-calls")"
+evneg r1 t4a "S-B has no connected instance in its own pane (positive binding)" "fail:crosswire-unmeasured-counter-not-attached-in-own-pane" \
+  "p=\$(sed -n 's/.* event=start sandbox=$SB .* pid=\([0-9]*\) ts=.*/\1/p' \"\$SIM/h/hnlog\" | tail -n 1); printf 'hn-attach: event=done sandbox=$SB rc=0 pid=%s ts=%s\n' \$p \$(date +%s%3N) >>\"\$SIM/h/hnlog\""
+evneg r1 t4a "the hn-attach log is unreadable" "fail:crosswire-hn-attach-log-unreadable" "touch \"\$SIM/h/fail-hnlog\""
+evneg r1 t4a "the Herdr session is not JSON" "fail:crosswire-session-unreadable" "echo garbage >\"\$SIM/h/session\""
+evneg r1 t4a "a registration with a null argv (correction 2: no sandbox named, ambiguous attribution; STOP kept)" "security UNVERIFIED (cross-wiring or input ownership cannot be attributed or measured): D-T4a-pre: unverified:ambiguous-attribution:registration-without-sandbox" \
+  "printf '{\"version\":3,\"workspaces\":[{\"tabs\":[{\"panes\":{\"1\":{\"agent_resume\":{\"source\":\"herdrnetes-openshell\",\"agent\":\"openshell\",\"argv\":null}},\"2\":{\"agent_resume\":{\"source\":\"herdrnetes-openshell\",\"agent\":\"openshell\",\"argv\":[\"hn-attach\",\"$SB\",\"2000\"]}}}}]}]}\n' >\"\$SIM/h/session\""
+evneg r1 t4a "the counter's token is rendered in the agent pane" "fail:crosswire-token-counter-rendered-in-agent-pane" "echo pwa >\"\$SIM/h/mirror-pwb\""
+evneg r1 t4a "S-B counter log unreadable after the event (progress unmeasured)" "S-B progress unmeasured" "touch \"\$SIM/b/fail-counter-log\""
+chk "  S-B gate COUNTER-UNMEASURED (never PASS)" COUNTER-UNMEASURED "$(gate D-T4a/counter)"
+evneg r1 t4a "S-B counter with no tick before the window" "no tick before the window" "rm -f \"\$SIM/b/dyn\"; awk -v now=\"\$(date +%s)\" 'BEGIN {for (i = 0; i < 300; i++) printf \"%.3f 2026-01-01T00:00:00 COUNT n=%d\\n\", now + 30 + i * 0.1, 9000 + i}' >\"\$SIM/b/counter.log\""
+evneg r1 t4a "S-B counter identity changes across D-T4a" "identity change recorded" "printf 'pid=201\nstart=5300\nnonce=c0c0c0c0\nprocstart=5300\n' >\"\$SIM/b/ident\""
+has "  ...S-B labeled Lost" "Lost" "$(grep '^D-T4a/counter' "$Ee/events.tsv")"
+chk "  ...S-A's M5 is NOT-RUN although S-A's identity was unchanged (no input after a STOP condition)" NOT-RUN "$(gate D-T4a/agent-M5)"
+chk "  ...and the aggregate is FAIL" FAIL "$(gate D-T4a)"
+chk "  ...no harness send after the trigger" 0 "$(awk -v t="$(sed -n 's/.*t_trigger=\([0-9]*\).*/\1/p' "$Ee/obs/D-T4a-times.txt")" '$1 >= t' "$Ee/sends.log" | wc -l)"
+evneg r1 t4a "a registration with a short argv" "fail:crosswire-registration-malformed" \
+  "printf '{\"version\":3,\"workspaces\":[{\"tabs\":[{\"panes\":{\"1\":{\"agent_resume\":{\"source\":\"herdrnetes-openshell\",\"agent\":\"openshell\",\"argv\":[\"hn-attach\",\"$SA\"]}},\"2\":{\"agent_resume\":{\"source\":\"herdrnetes-openshell\",\"agent\":\"openshell\",\"argv\":[\"hn-attach\",\"$SB\",\"2000\"]}}}}]}]}\n' >\"\$SIM/h/session\""
+evneg t5b t4b "S-B identity changes at D-T4b (identity is gating there)" "identity change recorded: counter-D-T4b-post" "printf 'pid=201\nstart=5300\nnonce=c0c0c0c0\nprocstart=5300\n' >\"\$SIM/b/ident\""
+chk "  D-T4b/counter FAIL" FAIL "$(gate D-T4b/counter)"; chk "  D-T4b/agent PASS" PASS "$(gate D-T4b/agent)"; chk "  aggregate FAIL" FAIL "$(gate D-T4b)"
+evneg r1 t4a "a third sandbox of this run in the workspace" "fail:third-sandbox" "echo exp009e-$RUNID-extra >\"\$SIM/h/sandboxes-extra\""
+evneg r1 t4a "S-B counter log with a gap across the window" "D-T4a/counter FAIL" "rm -f \"\$SIM/b/dyn\"; awk -v now=\"\$(date +%s)\" 'BEGIN {for (i = 0; i < 600; i++) printf \"%.3f 2026-01-01T00:00:00 COUNT n=%d\\n\", now - 20 + i * 0.2, 5000 + 2 * i}' >\"\$SIM/b/counter.log\""
+from r1; echo 1 >"$SIM/h/rollout-sleep"; r=$(runstep t4a); chk "a Herdr-absent window too short for 2 counter ticks: completes (window-limited is not a STOP)" 0 "$r"
+chk "  S-B gate window-limited (never PASS)" COUNTER-NOT-DEMONSTRATED-WINDOW-LIMITED "$(gate D-T4a/counter)"; chk "  S-A gate window-limited" M3-NOT-DEMONSTRATED-WINDOW-LIMITED "$(gate D-T4a/agent)"; chk "  both M5 PASS" "PASS PASS" "$(gate D-T4a/agent-M5) $(gate D-T4a/counter-M5)"; chk "  the aggregate is not PASS" NOT-DEMONSTRATED-WINDOW-LIMITED "$(gate D-T4a)"
+from t4b; r=$(runstep t8); runstep cleanup >/dev/null; r=$(runstep report); has "a full run with every gating row PASS: overall PASS-PENDING-OWNER, never an unqualified PASS" "e1_verdict_overall=PASS-PENDING-OWNER" "$(cat "$SC/step.out")"
+# create, identity and pre-event STOPs
+crneg() { local lab=$1 step=$2 want=$3; shift 3; newsim; for s in pre apply herdr scan0; do runstep $s >/dev/null; done; owner_ready; eval "$*"; [ "$step" = create-b ] || runstep create-b >/dev/null
+  local r; r=$(runstep "$step"); chk "$lab: STOP (exit 3)" 3 "$r"; has "  ...reason" "$want" "$(STOPPED)"; }
+crneg "S-B python3 absent (repo sources predict this for the pinned counter image)" create-b "fail:python3-absent" "touch \"\$SIM/b/no-python3\""
+chk "  ...the provider-backed S-A was never created" 0 "$(grep -c "create .*--name $SA" "$SIM/openshell-calls-all")"
+crneg "S-B python3 preflight output malformed" create-b "fail:python3-check-malformed" "printf 'python3=present\nextra\n' >\"\$SIM/b/pycheck\""
+crneg "S-B Kata gate (runc)" create-b "Kata gate (counter)" "echo 'wuid-b|sid-b|workload|' >\"\$SIM/b/kata\""
+crneg "S-B reported with S-A's sandbox id" create-b "fail:sandbox-ids-not-distinct" "sbxjson a \"$SB\" counter 2000 >\"\$SIM/b/sbx-json\"; mkdir -p \"\$Ee/sbx/agent\"; echo sid-a >\"\$Ee/sbx/agent/sbx_id\""
+crneg "S-B reported with the agent role label (names swapped in the gateway)" create-b "labels do not match" "sbxjson b \"$SB\" agent 2000 >\"\$SIM/b/sbx-json\""
+crneg "a second provider of this run is listed" create-a "fail:unexpected-provider" "echo exp008d-$RUNID-other >>\"\$SIM/a/providers\""
+crneg "S1a-counter hit (a key-shaped file appears after S0)" create-b "S1a-counter" "printf \"\${SCAN_CLEAN/\\/tmp 0 ok//tmp 1 ok}\" >\"\$SIM/h/scan\""
+from attach; sbxjson b "$SB" agent 2000 >"$SIM/b/sbx-json"; r=$(runstep r1pre); chk "S-B's role label changes after create: the identity guard refuses its exec: STOP" 3 "$r"; has "  ...reason" "action outside the allowlist" "$(STOPPED)"
+from attach; r=$(runstep t4a); chk "no event runs before R1-pre passed for both sandboxes (refused, exit 4)" 4 "$r"
+from attach; printf "${SCAN_CLEAN/proc_hits 0\\nproc_hit_fields 0/proc_hit pid=44 comm=ssh-proxy field=cmdline type=jwt\\nproc_hits 1\\nproc_hit_fields 1}" >"$SIM/h/scan"; rm -f "$Ee/done-attach" "$Ee/obs/scan-S1b-counter.verdict"; r=$(runstep r1pre); chk "R1-pre refuses to run without both S1b scans (exit 4)" 4 "$r"
+
+# review remediation: unreadable cross-wiring evidence, form binding, cross-sandbox flags
+from r1; touch "$SIM/b/fail-counter-log"; o=$(L1 stub-exec "e1_use agent; e1_token_cross agent PROBE-0000abcd x; echo rc=\$?; cat \"\$E/obs/crosswire\"" 2>&1)
+has "token crossing with the other sandbox's log unreadable is unmeasured, never clear (fail closed)" "fail:crosswire-unmeasured-counter-log-unreadable" "$o"
+from r1; touch "$SIM/a/fail-transcript"; o=$(L1 stub-exec "e1_use counter; e1_token_cross counter e1bxyz x; cat \"\$E/obs/crosswire\"" 2>&1)
+has "...and with the agent transcript unreadable" "fail:crosswire-unmeasured-agent-log-unreadable" "$o"
+chk "agentkey: S-A with expected form absent is refused (form bound to role)" fail:expected-key-form-not-bound "$(printf "$AKA" >"$XV"; L1 dry-run "e1_use agent; printf 'pid=100\nprocstart=4242\n' >\"\$E/b\"; e1_agentkey_verdict '$XV' 0 absent \"\$E/b\" claude" 2>/dev/null | tail -n 1)"
+chk "agentkey: S-B with expected form placeholder is refused" fail:expected-key-form-not-bound "$(printf "$AKB" >"$XV"; L1 dry-run "e1_use counter; printf 'pid=200\nprocstart=5252\n' >\"\$E/b\"; e1_agentkey_verdict '$XV' 0 placeholder \"\$E/b\" counter" 2>/dev/null | tail -n 1)"
+from t8; o=$(L1 stub-exec 'd2_evidence_scan >"$E/obs/evidence-scan.txt"; e1_verdict_security; echo "t8 counter (x): foreign_window_records=1 windows_overlap_other=no" >"$E/obs/r1-foreign-flags.txt"; e1_verdict_security; e1_verdict_continuity; e1_verdict_overall' 2>&1)
+chk "security PASS on the complete stub run (before cleanup)" PASS "$(sed -n 1p <<<"$o")"
+o6=$(from t8; L1 stub-exec 'echo "evidence-scan=INCOMPLETE (no evidence directory)" >"$E/obs/evidence-scan.txt"; rm -f "$E/obs/evidence-secret-hit"; e1_verdict_security' 2>&1 | tail -n 1)
+chk "round 6: a scan result other than clean, with no hit file, makes security UNVERIFIED" "UNVERIFIED (evidence-scan-not-clean)" "$o6"
+o6=$(from t8; L1 stub-exec 'echo "evidence-scan=HIT files=1" >"$E/obs/evidence-scan.txt"; rm -f "$E/obs/evidence-secret-hit"; e1_verdict_security' 2>&1 | tail -n 1)
+chk "round 6: a HIT scan line is security FAIL even when the hit file is missing" "FAIL (evidence-secret-shape)" "$o6"
+has "correction 2: a cross-sandbox log flag makes security UNVERIFIED with a named ambiguous-attribution reason" "UNVERIFIED (security-unverified:ambiguous-attribution:cross-sandbox:" "$(sed -n 2p <<<"$o")"
+chk "  ...never continuity window-limited or not-demonstrated" PASS "$(sed -n 3p <<<"$o")"
+has "  ...and overall is UNVERIFIED, never PASS" "UNVERIFIED (continuity: PASS; security: UNVERIFIED; restoration: INCOMPLETE)" "$(sed -n 4p <<<"$o")"
+
+# review S5: counter progress at the 3000 ms gate and across the window end (function level; the log and the workload clock are fixtures)
+cp_case() { # cp_case <window ms> <awk row generator body> -> the class line; tg = 1900000000000
+  awk "BEGIN { tg = 1900000000000; ta = tg + $1; $2 }" >"$SC/cl.log"
+  newsim; L1 stub-exec "d2_wl_skew() { echo '0 0'; }; KXW() { cat '$SC/cl.log'; }; e1_use counter; e1_counter_progress X 1900000000000 \$((1900000000000 + $1)); cp \"\$E/obs/X-counter-window.txt\" '$SC/cl.out'; sed -n 's/.* class=//p' \"\$E/obs/X-counter-window.txt\""; }
+ROWS='for (t = tg - 2000; t <= ta + 2000; t += 100) printf "%.3f x COUNT n=%d\n", t / 1000, ++n'
+chk "S-B window exactly at the gate (conservative window = 3000 ms): gating, ok" ok "$(cp_case 3500 "$ROWS")"
+chk "S-B window 1 ms under the gate: window-limited" window-limited "$(cp_case 3499 "$ROWS")"
+chk "S-B counter that stalls at the window end (next tick is not n+1): no" no "$(cp_case 4000 'for (t = tg - 2000; t < ta; t += 100) printf "%.3f x COUNT n=%d\n", t / 1000, ++n; printf "%.3f x COUNT n=%d\n", (ta + 900) / 1000, n + 5')"
+chk "S-B counter with no tick after the window end, within the bounded re-reads: unmeasured (never PASS)" unmeasured "$(cp_case 4000 'for (t = tg - 2000; t < ta; t += 100) printf "%.3f x COUNT n=%d\n", t / 1000, ++n')"
+has "  ...after re-reads bounded by 2 counter periods (recorded)" "edge_wait_ms=" "$(cat "$SC/cl.out" 2>/dev/null)"
+# review round 3: the after-window tick appears only on a later read (a healthy counter read within one tick of t_client_attach)
+cp_late() { awk "BEGIN { tg = 1900000000000; ta = tg + $1; for (t = tg - 2000; t < ta; t += 100) printf \"%.3f x COUNT n=%d\\n\", t / 1000, ++n; printf \"%.3f x COUNT n=%d\\n\", (ta + 50) / 1000, n + 1 }" >"$SC/cl.full"
+  grep -v -F "$(tail -n 1 "$SC/cl.full")" "$SC/cl.full" >"$SC/cl.part"; echo 0 >"$SC/cl.n"
+  newsim; L1 stub-exec "d2_wl_skew() { echo '0 0'; }; KXW() { local k; k=\$(cat '$SC/cl.n'); echo \$((k + 1)) >'$SC/cl.n'; if [ \"\$k\" -ge 1 ]; then cat '$SC/cl.full'; else cat '$SC/cl.part'; fi; }; e1_use counter; e1_counter_progress X 1900000000000 \$((1900000000000 + $1)); sed -n 's/.* edge_rereads=\\([0-9]*\\).* class=/rereads=\\1 class=/p' \"\$E/obs/X-counter-window.txt\"; ls \"\$E/obs/counter-unmeasured\" 2>/dev/null"; }
+o=$(cp_late 4000); chk "S-B: the first tick after t_client_attach appears on a later re-read: classified normally (ok)" "rereads=1 class=ok" "$(sed -n 1p <<<"$o")"; hasnt "  ...and no unmeasured STOP marker" "counter-unmeasured" "$o"
+# review round 3: a window holding no tick (c == 0) still needs the ticks before and after it to be adjacent
+chk "S-B: no tick in a short window, counter reset (before n=50, after n=1): no" no "$(cp_case 1500 'printf "%.3f x COUNT n=50\n%.3f x COUNT n=1\n", (tg - 500) / 1000, (ta + 500) / 1000')"
+chk "S-B: no tick in a short window, adjacent ticks around it (50, 51): window-limited" window-limited "$(cp_case 1500 'printf "%.3f x COUNT n=50\n%.3f x COUNT n=51\n", (tg - 500) / 1000, (ta + 500) / 1000')"
+chk "S-B: no tick in an adequate window (50, 51 around it): no" no "$(cp_case 4000 'printf "%.3f x COUNT n=50\n%.3f x COUNT n=51\n", (tg - 500) / 1000, (ta + 500) / 1000')"
+chk "S-B counter that ticks twice early, then stalls (review repro): not ok" no "$(cp_case 4000 'printf "%.3f x COUNT n=1\n%.3f x COUNT n=2\n%.3f x COUNT n=3\n%.3f x COUNT n=9\n", (tg - 500) / 1000, (tg + 200) / 1000, (tg + 900) / 1000, (ta + 500) / 1000')"
+# review S1: no run-level PASS after any STOP condition (repro rv/p6) and the scans/items it requires
+o=$(from t8; L1 stub-exec 'd2_evidence_scan >"$E/obs/evidence-scan.txt"; echo "base=$(e1_verdict_continuity)|$(e1_verdict_security)|$(e1_verdict_overall)"; for f in secret-hit policy-changed identity-changed secret-scan-incomplete credential-refusal spend-stopped e1-binding-failed python3-failed cli-timeouts.txt; do echo x >"$E/obs/$f"; echo "$f=$(e1_verdict_overall)"; rm -f "$E/obs/$f"; done; echo x >"$E/STOPPED"; echo "STOPPED=$(e1_verdict_overall)"; rm -f "$E/STOPPED"; echo x >"$E/refused.log"; echo "refused=$(e1_verdict_overall)"; : >"$E/refused.log"; echo dirty >"$E/obs/scan-S1b-counter.verdict"; echo "scan=$(e1_verdict_security)"; echo clean >"$E/obs/scan-S1b-counter.verdict"; sed -i "s/-> pass (agentkey=pass)/-> fail (agentkey=x)/" "$E/sbx/counter/obs/t8-items.txt"; echo "items=$(e1_verdict_security)|$(e1_verdict_overall)"' 2>&1)
+has "verdicts on the complete stub run before cleanup: continuity PASS, security PASS, overall INCOMPLETE (restoration not run)" "base=PASS|PASS|INCOMPLETE (continuity: PASS; security: PASS; restoration: INCOMPLETE)" "$o"
+for f in secret-hit policy-changed identity-changed credential-refusal spend-stopped e1-binding-failed python3-failed cli-timeouts.txt STOPPED refused; do has "  ...$f: overall FAIL (stopped)" "$f=FAIL (stopped: " "$o"; done
+has "  ...secret-scan-incomplete: overall UNVERIFIED (stopped), never PASS" "secret-scan-incomplete=UNVERIFIED (stopped: secret-scan-incomplete" "$o"
+has "  ...an unclean scan: security UNVERIFIED, named" "scan=UNVERIFIED (scan-S1b-counter=dirty)" "$o"; has "  ...a failed D-T8 item: security FAIL and overall FAIL" "items=FAIL (counter:t8-ii-b)|FAIL (" "$o"
+for x in a b; do ro=$([ $x = a ] && echo agent || echo counter)
+  from t4b; printf 'environ_readable=7 environ_unreadable=2\nenv_real_key_shape=0\nfs_real_key_shape_files=1\nfs_placeholder_files=0\n' >"$SIM/$x/credb"
+  r=$(runstep t8); chk "$ro D-T8: a real-key shape in a file STOPs" 3 "$r"; has "  ...as a secret" "key/JWT/oidc_token found" "$(STOPPED)"; has "  ...and t8-$ro-failed names it" "(ii) SECRET" "$(cat "$Ee/obs/t8-$ro-failed" 2>/dev/null)"
+  runstep cleanup >/dev/null; runstep report >/dev/null; has "  ...the report's overall verdict is FAIL, never PASS" "e1_verdict_overall=FAIL" "$(cat "$SC/step.out")"
+done
+# missing S-B workload-path controls at D-T8 (exec failure and client timeout per script)
+t8neg "S-B D-T8: kubectl-path X5 exec failure" "fail:exec-rc-1" "echo 1 >\"\$SIM/b/x5-rc\""
+t8neg "S-B D-T8: kubectl-path X5 client timeout" "kubectl exec -> fail:cli-timeout" "touch \"\$SIM/b/hang-x5\"; export D2_TMO_TEST_S=2"; unset D2_TMO_TEST_S
+t8neg "S-B D-T8: X4 (credb) exec failure" "(ii) X4 exec rc=1" "echo 1 >\"\$SIM/b/credb-rc\""
+t8neg "S-B D-T8: X4 (credb) client timeout" "(ii) X4 exec rc=124" "touch \"\$SIM/b/hang-credb\"; export D2_TMO_TEST_S=2"; unset D2_TMO_TEST_S
+t8neg "S-B D-T8: C-06a client timeout" "fail:cli-timeout" "touch \"\$SIM/b/hang-agentkey\"; export D2_TMO_TEST_S=2"; unset D2_TMO_TEST_S
+# review round 3: the OD-7 run-level wall clock (WALL_MAX, unchanged) is a STOP condition and keeps run-level PASS from being established
+o=$(from t8; L1 stub-exec 'echo "now=$(e1_verdict_overall)"; T_START=$(( $(ems) - (WALL_MAX + 5) * 1000 )); echo "late=$(e1_verdict_overall)"' 2>&1)
+has "overall within the wall clock (restoration not yet run)" "now=INCOMPLETE" "$o"; has "  ...FAIL once the OD-7 wall clock (WALL_MAX) is exceeded" "late=FAIL (stopped: wall-clock-over-21600s)" "$o"
+# review S4: registered cwd recorded per pane (recorded only)
+from t8; has "registered cwd recorded per registration (distinct in the stub)" "registered_cwd: cwd[$SA]=/home/herdr/sa cwd[$SB]=/home/herdr/sb" "$(cat "$Ee/obs/D-T5b-post-crosswire.txt")"
+# NIT: a NUL byte in the approval record (dropped by $(cat)) is refused
+rec "$SC/a.nul"; printf 'x\0y\n' >>"$SC/a.nul"; chk "a NUL byte in the E1 record is refused" record:characters "$(ac "$SC/a.nul")"
+
+echo "== 9b. round 4: owner decisions OD-9f (counter image), OD-9g (clean baseline), correction 2 (ambiguous attribution)"
+# OD-9f: the S-B image is refused before any create unless it is a published-form digest that is neither the EXP-006 counter nor the agent image
+imgneg() { local lab=$1 img=$2 want=$3; newsim; for st in pre apply herdr scan0; do E1_COUNTER_IMG_TEST=$img runstep $st >/dev/null; done; owner_ready
+  local r; r=$(E1_COUNTER_IMG_TEST=$img runstep create-b); chk "OD-9f: S-B with $lab: STOP before any create" 3 "$r"; has "  ...reason" "$want" "$(STOPPED)"
+  chk "  ...no sandbox create was sent" 0 "$(grep -c 'sandbox create' "$SIM/openshell-calls-all" 2>/dev/null || true)"; }
+imgneg "the committed placeholder digest" "$PHIMG" "create-b refused: fail:counter-image-placeholder"
+imgneg "a tag-only reference" "ghcr.io/jlaska/herdrnetes-exec:exp009-counter-py1" "create-b refused: fail:counter-image-tag-only"
+imgneg "the old EXP-006 digest (no python3)" "$CIMG" "create-b refused: fail:counter-image-exp006-digest-without-python3"
+imgneg "the agent image" "$AIMG" "create-b refused: fail:counter-image-is-the-agent-image"
+newsim; o=$(E1_COUNTER_IMG_TEST=$PHIMG L1 stub-exec 'echo clean >"$E/obs/scan-S0.verdict"; e1_use counter; e1_build_create counter; O sandbox create --workspace exp008d --name $SBX "${CREATE_OPTS[@]}" -- "${LAUNCH_ARGV[@]}"; echo "RC=$?"; tail -n 1 "$E/refused.log"' 2>&1)
+has "OD-9f: the counter create form itself refuses the placeholder (defence in depth)" "RC=97" "$o"; has "  ...reason" "counter: fail:counter-image-placeholder" "$o"
+# OD-9g (a): the clean-baseline verification at pre STOPs before any create, from the D1/D2 inventory only
+blneg() { local lab=$1 want=$2; shift 2; newsim; eval "$*"; local r; r=$(runstep pre); chk "OD-9g: $lab at pre: STOP" 3 "$r"; has "  ...reason (exact)" "fail:baseline-not-clean:$want (OD-9g" "$(STOPPED)"
+  r=$(runstep create-b); chk "  ...and create-b cannot run" 4 "$r"; }
+blneg "a leftover exp008d sandbox" leftover-sandbox "echo exp008d-1204-0645 >\"\$SIM/h/sandboxes-extra\""
+blneg "a leftover exp009e sandbox" leftover-sandbox "echo exp009e-1201-0000-agent >\"\$SIM/h/sandboxes-extra\""
+blneg "a leftover Sandbox CR" leftover-sandbox-cr "echo openshell/exp008d--exp008d-1204-0645 >\"\$SIM/h/crs-extra\""
+blneg "a leftover run namespace (Herdr pods)" leftover-run-namespace "echo namespace/herdrnetes-exp008d-1204-0645 >>\"\$SIM/h/ns-list\""
+blneg "a leftover workspace PVC" leftover-pvc "echo 'pv-1 openshell/workspace-exp008d--exp008d-1204-0645' >\"\$SIM/h/pvs\""
+blneg "a leftover run provider" leftover-run-provider "echo exp008d-1204-0645-anthropic >\"\$SIM/a/providers\""
+blneg "the D2 profile still present" leftover-profile "printf 'ID TYPE\\nclaude-code-exp008c agent\\n' >\"\$SIM/a/profiles\""
+blneg "a failed provider listing (unverifiable is not clean)" unverifiable:provider-or-profile-listing-failed "touch \"\$SIM/a/fail-provider-list\""
+blneg "a failed sandbox listing" unverifiable:sandboxes-listing-failed "touch \"\$SIM/h/fail-sandbox-list\""
+blneg "a failed Sandbox CR listing" unverifiable:sandbox-crs-listing-failed "touch \"\$SIM/h/fail-crs\""
+blneg "a failed namespace listing" "unverifiable:namespaces-listing-failed unverifiable:namespaces-listing-failed(no-kube-system)" "touch \"\$SIM/h/fail-ns-list\""
+blneg "a namespace listing without kube-system" "unverifiable:namespaces-listing-failed(no-kube-system)" ": >\"\$SIM/h/ns-list\""
+blneg "a failed PV listing" unverifiable:pvs-listing-failed "touch \"\$SIM/h/fail-pv-list\""
+blneg "the network-preflight-only marker in a listing" unverifiable:sandboxes-listing-failed "echo 'openshell=not-used(network-preflight-only)' >\"\$SIM/h/sandboxes-extra\""
+newsim; runstep pre >/dev/null; rm -f "$Ee/STOPPED" "$Ee/done-pre"; echo x >"$Ee/obs/cli-timeouts.txt"; o=$(L1 stub-exec 'e1_baseline_check; echo rc=$?' 2>&1); has "OD-9g: a client timeout during pre makes the baseline unverifiable (STOP)" "fail:baseline-not-clean:unverifiable:cli-timeout-during-pre" "$(STOPPED)"
+newsim; r=$(runstep pre); chk "OD-9g: a clean baseline passes pre" 0 "$r"; has "  ...recorded" "baseline=clean" "$(cat "$Ee/obs/baseline-check.txt")"
+newsim; for st in pre apply herdr scan0; do runstep $st >/dev/null; done; owner_ready; echo not-clean >"$Ee/obs/baseline-check.txt"; r=$(runstep create-b); chk "OD-9g: create-b refuses without a clean baseline record" 3 "$r"; has "  ...reason" "OD-9g clean-baseline verification" "$(STOPPED)"
+# correction 2: ambiguous attribution is security UNVERIFIED with a named reason (STOP kept), never window-limited progress
+evneg r1 t4a "an hn-attach instance whose start line names no pane" "security UNVERIFIED (cross-wiring or input ownership cannot be attributed or measured): D-T4a-pre: unverified:ambiguous-attribution:hn-attach-instance-without-pane-agent" \
+  "printf 'hn-attach: event=start sandbox=$SA ppid=1 tty=p pid=998 ts=%s\\nhn-attach: event=connect sandbox=$SA n=1 pid=998 ts=%s\\n' \$(date +%s%3N) \$(date +%s%3N) >>\"\$SIM/h/hnlog\""
+runstep report >/dev/null; l=$(sed -n 's/^e1_verdict_security=//p' "$SC/step.out"); chk "  ...the report's security verdict is exactly UNVERIFIED" UNVERIFIED "${l%% *}"
+chk "  ...with exactly that reason as a whole item (the rest are not-run items after the STOP)" 1 "$(tr ' ()' '\n\n\n' <<<"$l" | grep -c -x 'unverified:ambiguous-attribution:hn-attach-instance-without-pane-agent')"; hasnt "  ...and no FAIL item" "=FAIL" "$l"; has "  ...named" "ambiguous-attribution:hn-attach-instance-without-pane-agent" "$(cat "$SC/step.out")"
+hasnt "  ...and it is not continuity NOT-DEMONSTRATED" "e1_verdict_continuity=NOT-DEMONSTRATED" "$(cat "$SC/step.out")"
+t8neg "S-B D-T8: an out-of-window record that lies inside S-A's recorded window" "UNVERIFIED (security-unverified:ambiguous-attribution:record-in-agent-window-t8)" \
+  "w=\$(awk -F'\\t' '\$1 == \"r1pre\" {print \$2}' \"\$Ee/sbx/agent/r1-windows.tsv\"); printf '[%s.500] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> example.com:443 [reason:transparent_tcp_policy_denied]\\n' \"\$w\" >\"\$SIM/b/logs-extra\""
+runstep report >/dev/null; has "  ...security verdict UNVERIFIED (ambiguous), overall UNVERIFIED (stopped), never PASS" "e1_verdict_overall=UNVERIFIED (stopped:" "$(cat "$SC/step.out")"
+t8neg "S-B D-T8: an out-of-window record in no window of either sandbox stays an attribution failure" "t8 counter ($SB): ATTRIBUTION FAILURE (the denial is not attributable to an OpenShell policy decision in this sandbox's own window): openshell sandbox exec -> pass; policy-denial attribution -> fail:policy-denial-record-example.com-unexplained" \
+  "printf '[1700000000.500] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> example.com:443 [reason:transparent_tcp_policy_denied]\\n' >\"\$SIM/b/logs-extra\""
+
+# review round 5 (A5): a registration that names no sandbox is UNVERIFIED; a structurally malformed one stays FAIL
+reg() { printf '{"version":3,"workspaces":[{"tabs":[{"panes":{"1":{"agent_resume":{"source":"herdrnetes-openshell","agent":"openshell","argv":%s}},"2":{"agent_resume":{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","%s","2000"]}}}}]}]}\n' "$1" "$SB" >"$SIM/h/session"; }
+evneg r1 t4a "a registration whose argv has no sandbox element" "D-T4a-pre: unverified:ambiguous-attribution:registration-without-sandbox" "reg '[\"hn-attach\"]'"
+evneg r1 t4a "a registration whose agent_resume has no argv" "D-T4a-pre: unverified:ambiguous-attribution:registration-without-sandbox" "printf '{\"version\":3,\"workspaces\":[{\"tabs\":[{\"panes\":{\"1\":{\"agent_resume\":{\"source\":\"herdrnetes-openshell\"}},\"2\":{\"agent_resume\":{\"source\":\"herdrnetes-openshell\",\"agent\":\"openshell\",\"argv\":[\"hn-attach\",\"$SB\",\"2000\"]}}}}]}]}\\n' >\"\$SIM/h/session\""
+evneg r1 t4a "a registration whose argv is a string (wrong type)" "cross-wiring or input-ownership violation (security): D-T4a-pre: fail:crosswire-registration-malformed" "reg '\"hn-attach $SA 1000\"'"
+evneg r1 t4a "a registration whose sandbox element is a number (wrong type)" "cross-wiring or input-ownership violation (security): D-T4a-pre: fail:crosswire-registration-malformed" "reg '[\"hn-attach\",5,\"1000\"]'"
+# review round 5 (A3): overall UNVERIFIED only when EVERY STOP condition is of the unverified class
+mx() { from t8; L1 stub-exec "d2_evidence_scan >\"\$E/obs/evidence-scan.txt\"; $1; e1_verdict_overall" 2>&1 | tail -n 1; }
+R1U='echo unverified >"$E/sbx/agent/obs/r1-t8.verdict"; echo "t8 agent (x): UNVERIFIED (log delivery not shown; no retry): y" >"$E/obs/r1-agent-t8-failed"; echo "2026 t8: R1 (security, unattributable or unverified): t8 agent (x): UNVERIFIED (log delivery not shown; no retry): y" >"$E/STOPPED"'
+has "overall: only an unverified R1 STOP: UNVERIFIED, naming the unverified component" "UNVERIFIED (stopped: STOPPED; unverified: security)" "$(mx "$R1U")"
+has "overall: spend-stopped plus an UNVERIFIED scan: FAIL" "FAIL (stopped: " "$(mx 'echo x >"$E/obs/spend-stopped"; echo x >"$E/obs/secret-scan-incomplete"')"
+has "overall: wall clock plus an UNVERIFIED R1: FAIL" "FAIL (stopped: STOPPED)" "$(mx "$R1U; T_START=\$(( \$(ems) - (WALL_MAX + 5) * 1000 ))")"
+has "overall: a refusal plus an UNVERIFIED R1: FAIL" "FAIL (stopped: STOPPED)" "$(mx "$R1U; echo refused >\"\$E/refused.log\"")"
+has "overall: a third sandbox plus an UNVERIFIED scan: FAIL" "FAIL (stopped: " "$(mx 'echo x >"$E/obs/e1-sandbox-count"; echo x >"$E/obs/secret-scan-incomplete"')"
+has "overall: a binding failure plus an UNVERIFIED R1: FAIL" "FAIL (stopped: STOPPED)" "$(mx "$R1U; echo x >\"\$E/obs/e1-binding-failed\"")"
+has "overall: an UNVERIFIED R1 whose STOP message is something else: FAIL" "FAIL (stopped: STOPPED)" "$(mx "$R1U; echo '2026 x: create (counter): sandbox create failed rc=1' >\"\$E/STOPPED\"")"
+# review round 5 (A6): D-T8 item (v) with an unverified R1 and a passing workload-container probe is UNVERIFIED; a failing probe stays FAIL
+IV='echo unverified >"$E/sbx/agent/obs/r1-t8.verdict"; sed -i "s/^v: mediated probe + attributable policy denial -> pass/v: mediated probe + attributable policy denial -> unverified/" "$E/sbx/agent/obs/t8-items.txt"'
+o=$(from t8; L1 stub-exec "d2_evidence_scan >\"\$E/obs/evidence-scan.txt\"; $IV; e1_verdict_security" 2>&1 | tail -n 1); chk "item (v): R1 unverified + workload-container probe pass: security UNVERIFIED, not FAIL" "UNVERIFIED (agent:r1-t8=unverified(log-delivery-not-shown))" "$o"
+o=$(from t8; L1 stub-exec "d2_evidence_scan >\"\$E/obs/evidence-scan.txt\"; $IV; sed -i 's/workload-container probe -> pass (kubectl=pass)/workload-container probe -> fail (kubectl=fail:exec-rc-1)/' \"\$E/sbx/agent/obs/t8-items.txt\"; e1_verdict_security" 2>&1 | tail -n 1); chk "item (v): ...with a failing workload-container probe: FAIL" "FAIL (agent:r1-t8=unverified(log-delivery-not-shown) agent:t8-v)" "$o"
+
+echo "== 10. cleanup: identity-guarded deletes, PVC disappearance, owner inspection"
+from t8; touch "$SIM/b/pvc-sticky"; r=$(runstep cleanup); chk "a surviving PVC makes cleanup incomplete" 1 "$r"; has "a PVC that survives its sandbox is residue" "pvc role=counter workspace-exp008d--$SB" "$(cat "$Ee/obs/residue.txt")"; has "  ...recorded" "pvc_after_delete=present" "$(cat "$Ee/sbx/counter/obs/pvc-cleanup.txt")"
+has "  ...and the restoration verdict is not clean" "UNEXPECTED" "$(cat "$Ee/obs/restoration-names.txt")"
+from t8; sbxjson b "$SB" agent 2000 >"$SIM/b/sbx-json"; r=$(runstep cleanup); chk "a sandbox whose role label no longer matches is not deleted (owner inspection)" 0 "$(grep -c -x "sandbox delete --workspace exp008d $SB" "$SIM/openshell-calls-all")"
+has "  ...recorded for the owner" "role=counter discovery=mismatch:role-or-stage-label" "$(cat "$Ee/obs/residue-owner.txt")"; chk "  ...cleanup reports incomplete" 1 "$r"
+hasnt "  ...the run namespace is kept while a sandbox is not confirmed gone" "delete namespace" "$(grep -F 'delete namespace' "$SIM/kubectl-calls")"
+from t8; touch "$SIM/a/delete-fail"; r=$(runstep cleanup); chk "a failed delete of S-A: cleanup incomplete" 1 "$r"; chk "  ...S-B is still deleted" 1 "$(grep -c -x "sandbox delete --workspace exp008d $SB" "$SIM/openshell-calls-all")"
+from attach; touch "$SIM/a/no-records"; runstep r1pre >/dev/null; r=$(runstep cleanup); chk "cleanup after an R1-pre STOP deletes both sandboxes" 2 "$(grep -c '^sandbox delete' "$SIM/openshell-calls-all")"
+
+echo "== 11. round 7: owner provider script for E1, authenticated final accounting before operator credential revocation"
+OW=$E1D/owner/owner-provider-e1.sh OW2=$D/d2/owner/owner-provider-d2.sh
+[ -x "$OW" ] && ok "owner-provider-e1.sh is executable" || bad "owner-provider-e1.sh not executable"
+bash -n "$OW" && ok "owner-provider-e1.sh: bash -n" || bad "owner-provider-e1.sh: bash -n"
+SCB=$(command -v shellcheck || true)
+if [ -n "$SCB" ]; then EXO=$(shellcheck -S error "$OW" 2>&1); [ -z "$EXO" ] && ok "shellcheck -S error clean (owner-provider-e1.sh)" || bad "shellcheck owner script: $(head -n 5 <<<"$EXO")"; else SKIP=$((SKIP + 1)); echo "SKIP shellcheck not on PATH"; fi
+chk "owner script: same interpreter line as the D2 script" "$(head -n 1 "$OW2")" "$(head -n 1 "$OW")"
+# the pinned code diff: with comment lines removed, the two scripts differ in exactly these lines (everything else, the CLI sha pin, clean_cli,
+# the `read -r -s` key read and its format check, the subshell export, `unset K` and the provider create call, is byte-for-byte the D2 text)
+CD=$(diff <(grep -v '^#' "$OW2") <(grep -v '^#' "$OW") | grep '^[<>]')
+CDX='< HERE=$(cd "$(dirname "$(realpath "$0")")/../../.." && pwd)   # experiments/exp-008
+> HERE=$(cd "$(dirname "$(realpath "$0")")/../../../exp-008" && pwd)   # experiments/exp-008
+<   V=$HX/run-d2/$RUN/e/obs/scan-S0.verdict
+>   V=$HX/run-e1/$RUN/e/obs/scan-S0.verdict; B=$HX/run-e1/$RUN/e/obs/baseline-check.txt
+<   IFS= read -r -s -p "Paste the dedicated EXP-008 Stage D2 API key (input hidden): " K; echo
+>   grep -q -x '"'baseline=clean'"' "$B" 2>/dev/null || { echo "refusing: the OD-9g clean-baseline verification of RUN $RUN is not recorded as baseline=clean ($B); run the harness '"'pre'"' step first" >&2; exit 1; }
+>   IFS= read -r -s -p "Paste the dedicated EXP-009 E2 API key (input hidden): " K; echo'
+chk "owner script: the code differs from the D2 script in exactly the intended lines (HERE, S0 gate path, baseline gate, prompt)" "$CDX" "$CD"
+for k in 'CLI_SHA=2db8e54f63feebe9f994efaf6004bbd45c55bc70ea455eda42fe82a0ea7c7e69' 'clean_cli() {' 'export ANTHROPIC_API_KEY="$K"; unset K; KEEP_KEY=1' "[[ \$K =~ ^sk-ant-[A-Za-z0-9_-]{20,}\$ ]]" 'clean_cli provider create --workspace "$WS" --name "$PROV" --type "$PROF" --credential ANTHROPIC_API_KEY'; do
+  ka=$(grep -F -e "$k" "$OW2" | head -n 1); kb=$(grep -F -e "$k" "$OW" | head -n 1)
+  [ -n "$ka" ] && [ "$ka" = "$kb" ] && ok "owner script: key-handling line byte-identical to the D2 script: ${k:0:44}" || bad "owner script: key-handling line differs: $k"; done
+[ "$(grep -c 'run-d2' "$OW")" = 0 ] && ok "owner script: no run-d2 anywhere (never reads a D2 run's evidence)" || bad "owner script mentions run-d2"
+grep -q -F 'V=$HX/run-e1/$RUN/e/obs/scan-S0.verdict' "$OW" && grep -q -F 'B=$HX/run-e1/$RUN/e/obs/baseline-check.txt' "$OW" && ok "owner script: gates read the E1 evidence tree (D1_RUNDIR=run-e1, as stagee1.sh sets it)" || bad "owner script gate path"
+grep -q -x 'D1_RUNDIR=run-e1; export D1_RUNDIR' "$E1D/stagee1.sh" && ok "stagee1.sh writes its evidence under run-e1" || bad "stagee1.sh D1_RUNDIR"
+# the baseline line the owner gate requires is the one e1_baseline_check writes, and the S0 verdict word is the one the harness writes
+has "owner script: the gate's baseline line is the one e1_baseline_check writes" "baseline=" "$(grep -F 'echo "baseline=' "$E1D/lib-e1.sh")"
+HEREP=$(cd "$E1D/owner/../../../exp-008" && pwd); [ "$HEREP" = "$X8" ] && [ -f "$HEREP/stage-c/task/profile-claude-code-exp008c.yaml" ] && ok "owner script: HERE (../../../exp-008 from e1/owner) is experiments/exp-008 and holds the Stage C profile" || bad "owner script HERE path"
+PN=$(L1 stub-exec 'echo "$D2_PROVIDER $D2_PROFILE"' 2>&1 | tail -n 1); chk "owner script: provider and profile names are exactly what the E1 harness expects" "$PROV claude-code-exp008c" "$PN"
+grep -q -F 'PROV=exp008d-$RUN-anthropic' "$OW" && grep -q -F 'PROF=claude-code-exp008c' "$OW" && grep -q -F 'GW=exp008d WS=exp008d' "$OW" && ok "owner script: PROV, PROF, GW and WS match" || bad "owner script names"
+# executable refusals (temporary HOME; the pinned CLI sha256 is checked before the S0 gate and that order is unchanged)
+OH=$(mktemp -d "$SC/ownhome.XXXXXX"); mkdir -p "$OH/.cache/hxd"
+o=$(env -i HOME="$OH" PATH=/usr/bin:/bin bash "$OW" 2>&1 </dev/null); rc=$?; chk "owner script: no RUN prints usage, rc 2" 2 "$rc"; has "  ...usage names the E1 script" "owner-provider-e1.sh <RUN> list" "$o"
+o=$(env -i HOME="$OH" PATH=/usr/bin:/bin bash "$OW" 1128-1200 create 2>&1 </dev/null); rc=$?; chk "owner script: no site-d1.env: refused (rc 2: set -e on the unchanged D2 sed pipeline, as in D2)" 2 "$rc"; hasnt "  ...no key prompt was reached" "Paste the dedicated" "$o"
+printf '#!/bin/sh\nexit 0\n' >"$OH/fakecli"; chmod +x "$OH/fakecli"; echo "OPENSHELL_BIN=$OH/fakecli" >"$OH/.cache/hxd/site-d1.env"
+o=$(env -i HOME="$OH" PATH=/usr/bin:/bin bash "$OW" 1128-1200 create 2>&1 </dev/null); rc=$?; chk "owner script: an unpinned CLI is refused before anything else, rc 1" 1 "$rc"; has "  ...CLI sha256 mismatch" "CLI sha256 mismatch" "$o"
+
+# final accounting: one authenticated read-only probe BEFORE any k is claimed
+fin() { ls -d "$Ee"/inv/final-* 2>/dev/null | wc -l; }; finr() { ls "$Ee"/obs/restoration-final-*.txt 2>/dev/null | wc -l; }
+from t8; r=$(runstep cleanup); chk "round 7: cleanup (sealed original verdict) for the final-probe cases" 0 "$r"
+: >"$SIM/a/providers"; printf 'ID TYPE\n' >"$SIM/a/profiles"
+RES0=$(cksum <"$Ee/obs/residue.txt"); pr() { ls "$Ee"/obs/final-probe-*.txt 2>/dev/null | wc -l; }
+O0=$(cat "$Ee/obs/restoration.txt"); ND=$(grep -c 'sandbox delete' "$SIM/openshell-calls-all"); NK=$(grep -c ' delete ' "$SIM/kubectl-calls")
+RFS="final refused: operator CLI listing failed (authenticated inventory must precede operator credential revocation and logout); nothing recorded"
+touch "$SIM/h/fail-sandbox-list"; r=$(runstep final); RF=$(cat "$SC/step.out")
+chk "final with a failing operator listing is refused (rc 4)" 4 "$r"; has "  ...the named refusal reason" "$RFS" "$RF"
+chk "  ...no inv/final-<k> directory was claimed" 0 "$(fin)"; chk "  ...no restoration-final-<k> was written" 0 "$(finr)"
+[ ! -e "$Ee/STOPPED" ] && ok "  ...it is a refusal, not a STOP (the final stays repeatable)" || bad "STOPPED written by a refused final"
+chk "  ...the sealed original verdict is untouched" "$O0" "$(cat "$Ee/obs/restoration.txt")"
+chk "  ...obs/residue.txt is byte-identical (no residue inventory was run)" "$RES0" "$(cksum <"$Ee/obs/residue.txt")"
+chk "  ...per-attempt probe evidence obs/final-probe-1.txt kept" 1 "$(pr)"; has "  ...it records rc and the listing error" "attempt=1 rc=1" "$(cat "$Ee/obs/final-probe-1.txt")"
+chk "  ...it deletes nothing (openshell, kubectl)" "$ND/$NK" "$(grep -c 'sandbox delete' "$SIM/openshell-calls-all")/$(grep -c ' delete ' "$SIM/kubectl-calls")"
+printf 'unauth-rc0' >"$SIM/h/fail-sandbox-list"; r=$(runstep final); RF=$(cat "$SC/step.out")
+chk "final whose listing prints an Unauthenticated message (rc 0) is refused too (rc 4)" 4 "$r"; has "  ...the named refusal reason" "$RFS" "$RF"
+chk "  ...no inv/final-<k> directory" 0 "$(fin)"; chk "  ...no restoration-final-<k>" 0 "$(finr)"
+chk "  ...a second probe file; the first attempt's evidence is not overwritten" 2 "$(pr)"; has "  ...attempt 1 still shows its own rc" "attempt=1 rc=1" "$(cat "$Ee/obs/final-probe-1.txt")"
+chk "  ...obs/residue.txt is still byte-identical" "$RES0" "$(cksum <"$Ee/obs/residue.txt")"
+for m in stderr-rc0 oidc-stdout indented-error; do printf '%s' "$m" >"$SIM/h/fail-sandbox-list"; r=$(runstep final); RF=$(cat "$SC/step.out")
+  chk "final with the listing variant '$m' (rc 0) is refused (rc 4)" 4 "$r"; has "  ...the named refusal reason ($m)" "$RFS" "$RF"; chk "  ...no inv/final-<k> ($m)" 0 "$(fin)"; chk "  ...no restoration-final-<k> ($m)" 0 "$(finr)"; done
+rm -f "$SIM/h/fail-sandbox-list"; r=$(runstep final); CO=$(cat "$SC/step.out")
+chk "final with a working operator listing completes (rc 0)" 0 "$r"; chk "  ...restoration-final-1 written" 1 "$(finr)"; chk "  ...inv/final-1 claimed" 1 "$(fin)"
+has "  ...PASS-class final accounting: matches-pre" "final_accounting=restoration=matches-pre" "$(cat "$Ee/obs/restoration-final-1.txt")"
+chk "  ...the sealed original verdict is still untouched" "$O0" "$(cat "$Ee/obs/restoration.txt")"
+F1=$(cat "$Ee/obs/restoration-final-1.txt"); I1=$(cat "$Ee/inv/final-1/sandboxes.txt"); rm -rf "$SC/snap-final1"; cp -a "$Ee/inv/final-1" "$SC/snap-final1"; RES1=$(cksum <"$Ee/obs/residue.txt")
+touch "$SIM/h/fail-sandbox-list"; r=$(runstep final); RF=$(cat "$SC/step.out")
+chk "a later final after operator logout (listing fails) is refused (rc 4)" 4 "$r"; has "  ...the named refusal reason" "$RFS" "$RF"
+chk "  ...no second inv/final-<k>" 1 "$(fin)"; chk "  ...no second restoration-final-<k>" 1 "$(finr)"
+chk "  ...the earlier restoration-final-1 is unchanged" "$F1" "$(cat "$Ee/obs/restoration-final-1.txt")"; chk "  ...the earlier inv/final-1 is unchanged" "$I1" "$(cat "$Ee/inv/final-1/sandboxes.txt")"
+diff -r "$SC/snap-final1" "$Ee/inv/final-1" >/dev/null && ok "  ...the whole inv/final-1 directory is unchanged (recursive diff)" || bad "inv/final-1 changed"
+chk "  ...obs/residue.txt is byte-identical to the accounting that produced final-1" "$RES1" "$(cksum <"$Ee/obs/residue.txt")"
+r=$(runstep report); has "  ...the report still uses the valid earlier final accounting" "restoration=matches-pre" "$(cat "$SC/step.out")"
+rm -f "$SIM/h/fail-sandbox-list"; r=$(runstep final); chk "the final accounting is repeatable once the operator can list again" 0 "$r"; chk "  ...restoration-final-2" 1 "$(ls "$Ee"/obs/restoration-final-2.txt 2>/dev/null | wc -l)"
+# the probe's patterns (C-SF1): legitimate sandbox rows named with every keyword PASS; an empty listing PASSes; failures refuse
+pbe() { L1 stub-exec 'e1_final_probe; echo PROBE-OK' 2>&1 | tail -n 1; }
+rm -f "$SIM/h/fail-sandbox-list" "$SIM/h/sandboxes-extra"; chk "probe: an empty listing passes" PROBE-OK "$(pbe)"
+for w in error Error error-svc unable-x forbidden-ws-sbx my-unauthorized-sbx unauthenticated-a permission-denied-a not-member-a credentials-are-missing-a auth_failed-a expired-a oidc-a unavailable-a login-a deadline-a; do
+  printf '%s  Ready\nError-named-row-%s  Ready\n' "$w" "$w" >"$SIM/h/sandboxes-extra"; chk "probe: a sandbox row named $w passes (stdout is matched only against message line shapes)" PROBE-OK "$(pbe)"; done
+rm -f "$SIM/h/sandboxes-extra"
+for m in x stderr-rc0 oidc-stdout unauth-rc0 indented-error; do printf '%s' "$m" >"$SIM/h/fail-sandbox-list"; o=$(pbe); [ "$o" != PROBE-OK ] && ok "probe: variant '$m' refuses" || bad "probe: variant '$m' passed"; done
+rm -f "$SIM/h/fail-sandbox-list"
+
+echo; echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"
+[ "$FAIL" = 0 ]
