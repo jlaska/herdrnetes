@@ -28,19 +28,24 @@ RUN=${1:-}
 [[ $RUN =~ ^[0-9]{4}-[0-9]{4}$ ]] || { sed -n '2,/^# ---- end of usage/p' "$0" | sed '$d'; exit 2; }
 REAL_HX=$HOME/.cache/hxd
 E1D=$(cd "$(dirname "$(realpath "$0")")/.." && pwd)   # experiments/exp-009/e1
+# per-step inputs and an HX override in the owner's shell would make the live start-up differ: report them (never their values)
+[ -z "${IDP_CIDR+x}" ] || { echo "approval-precheck: env:idp_cidr-set (accepted only on the idp step; unset it)"; exit 2; }
+[ -z "${IDP_CIDRS+x}" ] || { echo "approval-precheck: env:idp_cidrs-set (accepted only on the idp step; unset it)"; exit 2; }
+[ -z "${HX_D1+x}" ] || { echo "approval-precheck: env:hx_d1-set (live E2 uses \$HOME/.cache/hxd; unset it)"; exit 2; }
 for f in site-d1.env owner-approval-e1; do
   [ ! -L "$REAL_HX/$f" ] && [ -f "$REAL_HX/$f" ] || { echo "approval-precheck: file:$f-missing-or-not-regular"; exit 2; }
   [ "$(stat -c %u -- "$REAL_HX/$f")" = "$(id -u)" ] || { echo "approval-precheck: file:$f-not-owned-by-you"; exit 2; }
 done
 T=$(mktemp -d "${TMPDIR:-/tmp}/e1-precheck.XXXXXX") || exit 2
-trap 'rm -rf -- "$T"' EXIT INT TERM HUP
+trap 'rm -rf -- "$T"' EXIT
+trap 'exit 130' INT TERM HUP   # a signal ends the script; the EXIT trap then removes the temp HX
 chmod 700 "$T" || exit 2
 mkdir -m 700 "$T/hx" || exit 2
 cp -p -P -- "$REAL_HX/site-d1.env" "$REAL_HX/owner-approval-e1" "$T/hx/" || { echo "approval-precheck: file:cannot-stage-copies"; exit 2; }
 # The owner's environment (as for the live harness) minus the test hooks and per-step inputs, which live never honours or which belong to a
 # single step. HX_D1 points the harness at the temp copy; KUBECONFIG=/dev/null is an extra guard (no step runs).
 # shellcheck disable=SC2016  # the inner script is expanded by the inner bash
-out=$(env -u D1_TESTING -u E1_COUNTER_IMG_TEST -u D2_TMO_TEST_S -u SIM -u IDP_CIDR -u IDP_CIDRS -u D1_MODE -u STEP -u ARG \
+out=$(env -u D1_TESTING -u E1_COUNTER_IMG_TEST -u D2_TMO_TEST_S -u SIM -u D1_MODE -u STEP -u ARG \
   KUBECONFIG=/dev/null HX_D1="$T/hx" D_STAGE=e1 D1_RUNDIR=run-e1 D1_SCOPE=full PC_RUN="$RUN" E1D="$E1D" PC_ERR="$T/err" bash -c '
   set -u; RUN=$PC_RUN; D1_MODE=live; STEP=pre; ARG=
   # map a start-up refusal (stderr) to a fixed code; key names only, never values
@@ -70,6 +75,8 @@ out=$(env -u D1_TESTING -u E1_COUNTER_IMG_TEST -u D2_TMO_TEST_S -u SIM -u IDP_CI
   PC_STAGE=params:site-file-refused; eval "$_p" >/dev/null 2>"$PC_ERR" </dev/null || exit 2
   PC_DONE=1
   [ "$WALL_MAX" = "$D2_WALL_MAX" ] || { echo env:wall_max-changed-after-init; exit 2; }
+  # stagee1.sh then runs e1_bind_load/e1_bind_check; after an ok gate they cannot refuse (the gate already requires every sa_/sb_ key to equal
+  # the same e1_bind_want values that e1_bind_check compares against), so they are not repeated here
   w=$(e1_approval_gate 2>/dev/null) && { echo ok; exit 0; }
   echo "${w:-gate:refused-without-reason}"; exit 1' 2>/dev/null </dev/null)
 rc=$?

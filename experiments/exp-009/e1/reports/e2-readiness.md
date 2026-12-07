@@ -19,7 +19,7 @@ credential step.
 | Publishing workflows | **disabled** | `exp009-counter-image` and `exp009-counter-revalidate`: `disabled_manually`. The two EXP-006 image workflows are active. They do not touch the pinned digests, because E2 uses digests, never tags |
 | Site file shape | **pass (names and counts only)** | `$HX/site-d1.env` exists (0600) and sets all 20 D1 site keys. Its `IMG_HA`, `IMG_HB` and `IMG_HB2` lines each exactly equal the D-5 digests above. No value other than those public digests was read or printed |
 | B6: offline regression at `efc8bf9` | see section 6 | must be repeated at `<COMMIT>` if `<COMMIT>` differs from `efc8bf9` |
-| B5 support | **new, offline** | `e1/owner/owner-approval-precheck-e1.sh` (section 4) and its tests `tests/e1/precheck.sh` (54/0/0) |
+| B5 support | **new, offline** | `e1/owner/owner-approval-precheck-e1.sh` (section 4) and its tests `tests/e1/precheck.sh` (57/0/0) |
 
 Not verified, and not verifiable offline: everything listed in `e2-authorization.md` "Not verified live".
 
@@ -122,7 +122,10 @@ experiments/exp-009/e1/owner/owner-approval-precheck-e1.sh <RUN>
 
 Run it **in the same shell environment you will use for the live steps**. The live harness reads `CTX`, `KUBECTL_BIN`, `OPENSHELL_BIN` and
 `D1_WORKSPACE=exp008d` from the environment at start-up, before it sources the site file. It refuses to start if a credential-like variable is
-set (`SSH_AUTH_SOCK`, `ANTHROPIC_*`, `OPENAI_*`, `CLAUDE_*`, `GH_*`, `GITHUB_TOKEN`). The pre-check reports each of these as an `env:*` code.
+set (`SSH_AUTH_SOCK`, `ANTHROPIC_*`, `OPENAI_*`, `CLAUDE_*`, `GH_*`, `GITHUB_TOKEN`). `pre` also refuses a leftover `IDP_CIDR` or
+`IDP_CIDRS` export, which belongs to the `idp` step only, and the run must use `$HOME/.cache/hxd`, so `HX_D1` must be unset. The pre-check
+reports each of these as an `env:*` code. Run it from your own terminal. Inside an agent session, the `CLAUDE_*` variables trip the
+credential check, and it correctly reports `env:credential-like-variable-set`.
 
 The pre-check copies the site file and the record (`cp -p -P`, after checking that both are regular files owned by you) into a temporary
 0700 directory. In live mode, it then runs the harness's own start-up code: `d1_init`, `e1_init`, the site-parameter region (sourcing the site

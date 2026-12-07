@@ -117,6 +117,9 @@ site; rec
 chk "CTX/KUBECTL_BIN/OPENSHELL_BIN not exported is refused (live reads them before the site file)" "approval-precheck: env:ctx-kubectl_bin-openshell_bin-must-be-exported" \
   "$(pce $R D1_WORKSPACE=exp008d)"
 chk "D1_WORKSPACE not exported is refused" "approval-precheck: env:d1_workspace-must-be-exported-as-exp008d" "$(pce $R CTX=ctx-test KUBECTL_BIN="$SC/bin/kubectl" OPENSHELL_BIN="$SC/bin/openshell")"
+chk "a leftover IDP_CIDRS export is reported, not unset (live pre would refuse it)" "approval-precheck: env:idp_cidrs-set (accepted only on the idp step; unset it)" "$(pce $R "${LIVEENV[@]}" IDP_CIDRS=192.0.2.1/32)"
+chk "a leftover IDP_CIDR export is reported" "approval-precheck: env:idp_cidr-set (accepted only on the idp step; unset it)" "$(pce $R "${LIVEENV[@]}" IDP_CIDR=192.0.2.0/24)"
+chk "an HX_D1 export is reported (live would use that directory)" "approval-precheck: env:hx_d1-set (live E2 uses \$HOME/.cache/hxd; unset it)" "$(pce $R "${LIVEENV[@]}" HX_D1=/nonexistent)"
 chk "SSH_AUTH_SOCK in the environment is refused" "approval-precheck: env:credential-like-variable-set" "$(pce $R "${LIVEENV[@]}" SSH_AUTH_SOCK=/nonexistent)"
 chk "ANTHROPIC_* in the environment is refused" "approval-precheck: env:credential-like-variable-set" "$(pce $R "${LIVEENV[@]}" ANTHROPIC_BASE_URL=x)"
 chk "WALL_MAX in the environment is overridden by the D2 overlay, as live (still ok on a clean checkout)" "$( [ "$clean" = 1 ] && echo "approval-precheck: ok" || echo skip)" \
