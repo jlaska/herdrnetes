@@ -22,7 +22,8 @@
 # 0700 temp HX (holding only same-owner `cp -p -P` copies of the site file and the record, so no operator CLI session), which is removed on
 # exit. Nothing under the real $HX is written. Note: like the live harness, it SOURCES the site file.
 # Not checked (measured live by `pre` and later steps): the live kube-system UID, cluster reachability, the clean baseline of the workspace,
-# the operator CLI session, KUBECTL_BIN/OPENSHELL_BIN versions and hashes, and everything after start-up.
+# the operator CLI session, KUBECTL_BIN/OPENSHELL_BIN versions and hashes, STOPPED or done-* markers left in the real run tree by an
+# earlier attempt (the copy starts from a fresh temp tree), and everything after start-up.
 # ---- end of usage
 set -uo pipefail
 RUN=${1:-}

@@ -79,7 +79,9 @@ grep -q -x '  D1_MODE=live D1_SCOPE=full D_STAGE=e1' "$P" && ok "it runs the har
 # start-up fidelity (static): the shell options, readonly declarations and exports of stagee1.sh's start-up (up to e1_bind_load), in order,
 # equal those of the pre-check's mirrored block
 E1D=$ROOT/experiments/exp-009/e1
-sseq() { grep -oE '(^|;)[[:space:]]*(set -[a-z]+( [a-z]+)?|readonly [A-Za-z_0-9 ]*[A-Za-z_0-9]|export [A-Za-z_0-9 ]*[A-Za-z_0-9])' | sed -E 's/^;?[[:space:]]*//'; }
+# statements: set -/+, readonly/export/declare/typeset (with flags), shopt, umask, trap; at line start or after ; && || { then do else
+sseq() { grep -oE '(^|;|&&|\|\||\{|then|do|else)[[:space:]]*(set [-+][a-z]+( [a-z]+)?|(readonly|export|declare|typeset)( -[a-zA-Z]+)*( [A-Za-z_][A-Za-z_0-9]*)+|shopt -[su]( [a-z_]+)+|umask [0-7]+|trap [^;]*)' \
+  | sed -E 's/^(;|&&|\|\||\{|then|do|else)?[[:space:]]*//'; }
 SQ_S=$(sed -n '/^set -uo pipefail$/,/^e1_bind_load$/p' "$E1D/stagee1.sh" | sseq)
 SQ_P=$(sed -n '/# >>> stagee1.sh start-up/,/# <<< stagee1.sh start-up/p' "$P" | sed 's/^  //' | sseq)
 chk "stagee1.sh start-up has the expected option/readonly/export sequence" "set -uo pipefail|readonly D1_MODE D1_SCOPE|export D1_MODE D1_SCOPE D_STAGE|export D1_RUNDIR|readonly D_STAGE|export STEP" "$(paste -sd'|' <<<"$SQ_S")"
@@ -151,13 +153,13 @@ st() { # st: copy the fixture into a second HOME and run stagee1.sh --live <R> p
   env -i HOME="$FH2" PATH="$UVDIR:/usr/bin:/bin" TMPDIR="$TD2" KUBECONFIG=/dev/null "${LIVEENV[@]}" "$E1D/stagee1.sh" --live $R pre >"$SC/st.out" 2>&1 </dev/null; echo $?; }
 probe() { # probe <dump>: append to the site file a probe that records the shell state the site file is sourced in, then refuses (exit 3)
   cat >>"$H/site-d1.env" <<EOF
-{ echo "opts=\$SHELLOPTS"; for _v in D1_MODE D1_SCOPE D_STAGE D1_RUNDIR STEP ARG RUN E1_DIR; do declare -p "\$_v" 2>&1; done; echo "args=\$#:\$*"; export -p | sed -n 's/^declare -[a-zA-Z]* \([A-Za-z_][A-Za-z_0-9]*\).*/\1/p' | grep -v -x -e HX_D1 -e SHLVL -e OLDPWD -e PWD | sort; } >"$1"; exit 3
+{ echo "opts=\$SHELLOPTS"; for _v in D1_MODE D1_SCOPE D_STAGE D1_RUNDIR STEP ARG RUN E1_DIR; do declare -p "\$_v" 2>&1; done; echo "args=\$#:\$*"; export -p | sed -n 's/^declare -[a-zA-Z]* \([A-Za-z_][A-Za-z_0-9]*\).*/\1/p' | grep -v -x -e HX_D1 -e SHLVL -e OLDPWD -e PWD | sort; echo ro:; readonly -p | sed -n 's/^declare -[a-zA-Z]* \([A-Za-z_][A-Za-z_0-9]*\).*/\1/p' | sort; echo fn:; declare -F | sed 's/^declare -[a-z]* //' | grep -v -x -e why -e pc_exit | sort; echo sh:; shopt -p; umask; } >"$1"; exit 3
 EOF
 }
 site; probe "$SC/state.stagee1"; rec; chk "stagee1.sh refuses on the probe site file (exit 3, at the parameter region)" 3 "$(st)"
 cp -p -- "$H2/site-d1.env" "$H/site-d1.env"; sed -i "s|$SC/state.stagee1|$SC/state.precheck|" "$H/site-d1.env"; rec
 chk "...and so does the pre-check (same stage)" "approval-precheck: params:site-file-refused" "$(pc $R)"
-chk "the site file sees the same shell options, readonly/exported start-up variables, positional parameters and exported names" \
+chk "the site file sees the same shell options, start-up variables, positional parameters, exported and readonly names, functions (minus the pre-check's why/pc_exit), shopt and umask" \
   "$(cat "$SC/state.stagee1" 2>/dev/null)" "$(cat "$SC/state.precheck" 2>/dev/null)"
 grep -q -x 'opts=.*pipefail.*' "$SC/state.precheck" && grep -q '^declare -rx D1_MODE="live"$' "$SC/state.precheck" && grep -q '^declare -rx D_STAGE="e1"$' "$SC/state.precheck" \
   && grep -q '^declare -rx D1_SCOPE="full"$' "$SC/state.precheck" && grep -q '^declare -x STEP="pre"$' "$SC/state.precheck" \
