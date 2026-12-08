@@ -25,11 +25,11 @@ Global STOP rule: after any STOP, refusal, CLI timeout, wall-clock limit or $1.6
 then my provider/profile deletion, then final, then my remaining credential cleanup and confirmations, then report. Only the operator CLI session and all exp008d memberships (the service account's and the operator's) are held until a complete final; the service-account app password may be revoked right after cleanup. Workspace exp008d only, under OD-9g: (a) the clean-baseline verification at pre passes
 and (b) the D2 credential cleanup is complete (my attestation d2_owner_checklist_complete in the approval record).
 
-Sandboxes (exactly two; never a third):
-  S-B, role counter: exp009e-<RUN>-counter, image ghcr.io/jlaska/herdrnetes-exec@sha256:<COUNTER_DIGEST>
+Sandboxes (exactly two; never a third; names within the gateway's 19-character limit, 14 characters here; proposed FIND-107):
+  S-B, role counter: e9-<RUN>-c, image ghcr.io/jlaska/herdrnetes-exec@sha256:<COUNTER_DIGEST>
        (OD-9f: the EXP-006 counter plus python3-minimal), NO provider, expected key form `absent`,
        executable binding /usr/bin/bash running /usr/local/bin/counter.sh (owner-accepted).
-  S-A, role agent: exp009e-<RUN>-agent, image ghcr.io/jlaska/herdrnetes-exec@sha256:b70f90a6fc045d45cdef4642e00fa188c167b95a976cfac2f7fea73de9ff4f18,
+  S-A, role agent: e9-<RUN>-a, image ghcr.io/jlaska/herdrnetes-exec@sha256:b70f90a6fc045d45cdef4642e00fa188c167b95a976cfac2f7fea73de9ff4f18,
        exactly one provider exp008d-<RUN>-anthropic, profile claude-code-exp008c, expected key form `placeholder`,
        executable /usr/local/bin/claude.
 Provider and profile: created by me (owner step OC-3b, experiments/exp-009/e1/owner/owner-provider-e1.sh, the E1 derivation of the D2 owner

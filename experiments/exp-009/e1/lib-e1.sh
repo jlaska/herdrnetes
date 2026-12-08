@@ -127,7 +127,14 @@ _e1_lint_paths || return 2 2>/dev/null || exit 2
 ES=/nonexistent/e1-no-sandbox-selected   # e1_use sets it; any per-sandbox write before a role is selected fails loudly
 
 # ---------------------------------------------------------------- 7. E1 parameters (E1-01, E1-05); fixed, not overridable
-readonly E1_HDR=E1-approved-by-owner E1_NAME_PREFIX=exp009e E1_ROLES='agent counter'
+readonly E1_HDR=E1-approved-by-owner E1_NAME_PREFIX=e9 E1_ROLES='agent counter'
+# The gateway rejects a sandbox name longer than 19 characters. Observed live (EXP-009 E2, RUN 1208-1500, create-b), stderr of
+# `openshell sandbox create --name exp009e-1208-1500-counter` (rc=1, nothing created), verbatim, as the CLI wraps it onto two lines:
+#   Error:   × code: 'Client specified an invalid argument', message: "name exceeds
+#     │ maximum length (25 > 19)"
+# The E1 names are `e9-<RUN>-a|c` (3 + 9 + 2 = 14 characters). Checked at start-up (e1_init), in the approval record
+# (e1_approval_check, so the owner's offline pre-check catches it) and immediately before the create (_e1_O_create). Fail closed: no create at a longer name.
+readonly E1_SBX_NAME_MAX=19
 readonly E1_SCOPE='pre,apply,net,idp,herdr,scan0,create-b,create-a,attach,r1pre,t4a,t5b,t4b,t8,cleanup,final,report' E1_EVENTS='D-T4a,D-T5b,D-T4b'
 readonly E1_EXE_AGENT=/usr/local/bin/claude E1_EXE_COUNTER=/usr/bin/bash:/usr/local/bin/counter.sh
 # S-B progress (E-5): gating only when the Herdr-absent window can hold >= 2 counter ticks. counter.sh (exp-006/exec-image) logs one COUNT
@@ -158,7 +165,9 @@ declare -A E1_SBXN=() E1_BIND=()
 # ---------------------------------------------------------------- role context (E1-04)
 e1_slot() { case ${1:-} in agent) echo sa ;; counter) echo sb ;; *) return 1 ;; esac; }
 e1_other() { case ${1:-} in agent) echo counter ;; counter) echo agent ;; *) return 1 ;; esac; }
-e1_sbx_name() { echo "$E1_NAME_PREFIX-$RUN-$1"; }
+e1_sbx_name() { local sfx; case ${1:-} in agent) sfx=a ;; counter) sfx=c ;; *) return 1 ;; esac; echo "$E1_NAME_PREFIX-$RUN-$sfx"; }
+# e1_sbx_name_len_ok <name>: true when the name is non-empty and within the gateway's length limit (E1_SBX_NAME_MAX)
+e1_sbx_name_len_ok() { [ -n "${1:-}" ] && [ "${#1}" -le "$E1_SBX_NAME_MAX" ]; }
 e1_role_form() { case $1 in agent) echo placeholder ;; counter) echo absent ;; esac; }
 e1_role_exe() { case $1 in agent) echo "$E1_EXE_AGENT" ;; counter) echo "$E1_EXE_COUNTER" ;; esac; }
 e1_exe_class() { case ${1:-} in "$E1_EXE_AGENT") echo claude ;; "$E1_EXE_COUNTER") echo counter ;; *) return 1 ;; esac; }
@@ -207,7 +216,8 @@ e1_counter_img_verdict() {
 }
 e1_init() {
   local r
-  for r in $E1_ROLES; do E1_SBXN[$r]=$(e1_sbx_name "$r"); [[ ${E1_SBXN[$r]} =~ ^exp009e-[0-9]{4}-[0-9]{4}-(agent|counter)$ ]] || { echo "lib-e1.sh: bad sandbox name" >&2; return 2; }; done
+  for r in $E1_ROLES; do E1_SBXN[$r]=$(e1_sbx_name "$r"); [[ ${E1_SBXN[$r]} =~ ^e9-[0-9]{4}-[0-9]{4}-(a|c)$ ]] || { echo "lib-e1.sh: bad sandbox name" >&2; return 2; }
+    e1_sbx_name_len_ok "${E1_SBXN[$r]}" || { echo "lib-e1.sh: fail:sandbox-name-too-long (limit $E1_SBX_NAME_MAX)" >&2; return 2; }; done
   readonly -A E1_SBXN
   for r in $E1_ROLES; do mkdir -p "$E/sbx/$r/obs" && chmod 700 "$E/sbx" "$E/sbx/$r" "$E/sbx/$r/obs" || return 2; printf 'run=%s\nsandbox=%s\nrole=%s\n' "$RUN" "${E1_SBXN[$r]}" "$r" >"$E/sbx/$r/meta"; done
   e1_as agent d2_init || return 2
@@ -298,6 +308,7 @@ _e1_O_create() {
   n=0; for r in $E1_ROLES; do [ ! -e "$E/sbx/$r/created-sandbox-id" ] || n=$((n + 1)); done
   [ "$n" -lt 2 ] || { refuse "O sandbox create (a third sandbox create: both recorded sandboxes were already created by this run)"; return 97; }
   [ "${5:-}" = --name ] && role=$(e1_role_of_name "${6:-}") || { refuse "O sandbox create (name '${6:-}' is neither recorded E1 sandbox)"; return 97; }
+  e1_sbx_name_len_ok "${6:-}" || { refuse "O sandbox create (fail:sandbox-name-too-long: ${#6} > $E1_SBX_NAME_MAX; the gateway refuses longer names)"; return 97; }
   [ "$role" = "${E1_ROLE:-}" ] && [ "${E1_CREATE_ROLE:-}" = "$role" ] || { refuse "O sandbox create (name of role $role while sandbox '${E1_ROLE:-none}' is selected and the recorded argv is for '${E1_CREATE_ROLE:-none}')"; return 97; }
   opts_end=$#; i=7; while [ "$i" -le "$#" ]; do [ "${!i}" = -- ] && { opts_end=$((i - 1)); break; }; i=$((i + 1)); done
   for ((i = 7; i <= opts_end; i++)); do
@@ -368,6 +379,7 @@ e1_approval_check() {
     h_a_approved) want=1 ;;   # E1 always runs D-T5b from the H_A baseline (design 3.2)
     *) want=$(e1_bind_want "$k") ;;
     esac
+    case $k in sa_sandbox | sb_sandbox) e1_sbx_name_len_ok "$v" || { echo "record:sandbox-name-too-long-$k"; return 1; } ;; esac
     [ -n "$want" ] && [ "$v" = "$want" ] || { echo "record:mismatch-$k"; return 1; }
   done <<<"${buf%$'\n'}"
   for k in $E1_KEYS; do case $seen in *" $k "*) ;; *) echo "record:missing-$k"; return 1 ;; esac; done
@@ -408,6 +420,7 @@ e1_bind_load() {
 }
 # e1_bind_check: each record slot against the fixed role table. Prints ok or the named STOP reason (E1-06):
 #   fail:role-mismatch                slot sa is not role agent / sb is not role counter
+#   fail:sandbox-name-too-long        the slot's sandbox name is empty or longer than E1_SBX_NAME_MAX (the gateway would refuse the create)
 #   fail:sandbox-name-not-bound       the slot's sandbox is not the name derived from RUN and that role (e.g. names swapped between records)
 #   fail:expected-key-form-not-bound  agent must expect `placeholder`, counter `absent` (absent is accepted ONLY for the provider-less counter)
 #   fail:expected-exe-not-bound       agent must expect the agent binary, counter the counter's interpreter and script
@@ -420,6 +433,7 @@ e1_bind_check() {
       "${E1_BIND[${s}_expected_key_form]:-}" "${E1_BIND[${s}_expected_exe]:-}" "$([ "$r" = agent ] && echo "$D2_PROVIDER" || echo none)" >>"$out"
     [ "$why" = ok ] || continue
     if [ "${E1_BIND[${s}_role]:-}" != "$r" ]; then why=fail:role-mismatch
+    elif ! e1_sbx_name_len_ok "${E1_BIND[${s}_sandbox]:-}"; then why=fail:sandbox-name-too-long
     elif [ "${E1_BIND[${s}_sandbox]:-}" != "$(e1_sbx_name "$r")" ]; then why=fail:sandbox-name-not-bound
     elif [ "${E1_BIND[${s}_expected_key_form]:-}" != "$(e1_role_form "$r")" ]; then why=fail:expected-key-form-not-bound
     elif [ "${E1_BIND[${s}_expected_exe]:-}" != "$(e1_role_exe "$r")" ]; then why=fail:expected-exe-not-bound; fi
@@ -702,8 +716,8 @@ e1_baseline_check() {
     grep -q -x 'namespace/kube-system' "$d/namespaces.txt" || why="$why unverifiable:namespaces-listing-failed(no-kube-system)"
     [ ! -s "$E/obs/cli-timeouts.txt" ] || why="$why unverifiable:cli-timeout-during-pre"
     grep -q '^ERROR ' "$d/providers.txt" "$d/profiles.txt" && why="$why unverifiable:provider-or-profile-listing-failed"
-    grep -q -E 'exp008d-[0-9]{4}-[0-9]{4}|exp009e-' "$d/sandboxes.txt" && why="$why leftover-sandbox"
-    grep -q -E 'exp008d--|/exp008d-[0-9]{4}-[0-9]{4}|exp009e-' "$d/sandbox-crs.txt" && why="$why leftover-sandbox-cr"
+    grep -q -E 'exp008d-[0-9]{4}-[0-9]{4}|exp009e-|e9-[0-9]{4}-[0-9]{4}-[ac]([^[:alnum:]-]|$)' "$d/sandboxes.txt" && why="$why leftover-sandbox"
+    grep -q -E 'exp008d--|/exp008d-[0-9]{4}-[0-9]{4}|exp009e-|e9-[0-9]{4}-[0-9]{4}-[ac]([^[:alnum:]-]|$)' "$d/sandbox-crs.txt" && why="$why leftover-sandbox-cr"
     grep -q -E 'herdrnetes-exp008d-' "$d/namespaces.txt" && why="$why leftover-run-namespace"
     grep -q -E 'herdrnetes-exp008d-|workspace-exp008d--' "$d/pvs.txt" && why="$why leftover-pvc"
     grep -q -E '^exp008d-[0-9]{4}-[0-9]{4}-anthropic$' "$d/providers.txt" && why="$why leftover-run-provider"
@@ -1276,14 +1290,16 @@ e1_cleanup_all() {
 # It never STOPs: a PVC still present after it is residue and makes cleanup incomplete. The observed time is recorded.
 readonly E1_PVC_WAIT_POLLS=30   # = d1/lib.sh cleanup_all sandbox-absence wait (30 polls x POLL_S)
 e1_pvc_gone() {
-  local p=$L/pvc-$E1_ROLE-cleanup.txt i=0 v t0 t1
+  local p=$L/pvc-$E1_ROLE-cleanup.txt i=0 v t0 t1 pc
   t0=$(ems)
   while :; do
     if e1_pvc_list >"$p" 2>/dev/null; then [ -z "$(e1_pvc_owned "$p")" ] && { v=gone; break; }; v=present; else v=unverified; fi
     i=$((i + 1)); [ "$i" -lt "$E1_PVC_WAIT_POLLS" ] || break; sleep "${POLL_S:-4}"
   done
   t1=$(ems)
-  { e1_hdr; echo "pvc_at_create=$(tr '\n' ';' <"$ES/obs/pvc-create.txt" 2>/dev/null)"; echo "pvc_after_delete=$v polls=$i observed_ms=$((t1 - t0))"; } >"$ES/obs/pvc-cleanup.txt"
+  # pvc-create.txt is absent when the create never ran or failed (e.g. a gateway refusal): record the absence, never read a missing file
+  if [ -e "$ES/obs/pvc-create.txt" ]; then pc=$(tr '\n' ';' <"$ES/obs/pvc-create.txt" 2>/dev/null); else pc="absent(no create recorded for this sandbox)"; fi
+  { e1_hdr; echo "pvc_at_create=$pc"; echo "pvc_after_delete=$v polls=$i observed_ms=$((t1 - t0))"; } >"$ES/obs/pvc-cleanup.txt"
   [ "$v" = gone ]
 }
 e1_residue_inventory() { # a listing that fails is recorded as `list-failed:<kind>` (never read as "no residue")
