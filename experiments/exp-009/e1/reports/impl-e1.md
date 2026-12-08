@@ -166,13 +166,14 @@ Round 7 counts: E1 860/0/0 after round 7c (853 after round 7b, 819 after round 7
   The leftover-baseline greps match both the old and the new names. D1 and D2 code, behaviour and goldens are unchanged.
 - **Tests.** The E1 openshell stub refuses a `sandbox create` name over 19 characters (rc 1, the gateway's error shape; the literal limit is independent of the harness constant).
   Section 12 of `tests/e1/run.sh` covers the old 25/23-character names (function, create guard, approval record, binding STOP), the stub's refusal end to end, a harness STOP on a gateway refusal its own check did not predict (stub limit lowered), cleanup after a failed create, and boundary RUNs. No existing assertion was changed except the names themselves.
+- **Results (offline, `env -i`).** E1 902/0/0 (was 863), E1 approval pre-check 75/0/0 (was 73), D2 685/0/0, D1 1739/0/2, scanner 80/0/0, counter-image `validate.sh --self-test` 49/0/0 and `tests/run.sh` 130/0/0. The E1 golden changed only in the sandbox names (reverse-mapping `e9-<RUN>-a|c` to the old names reproduces the previous golden byte for byte); the D1 and D2 goldens are untouched.
 - **Not verified.** Live behaviour of the new names at the gateway, and whether any other gateway limit applies (for example to labels, the default PVC name `workspace-exp008d--<sandbox>`, or other resource names), is unmeasured. The owner must re-accept the new names and reissue the approval record.
 
 ## Results
 
 | Suite | Result | Note |
 |---|---|---|
-| E1 (`tests/e1/run.sh`) | PASS 863 / FAIL 0 / SKIP 0 | after round 9 (the counter pin; 860 after round 7c, 853 after round 7b, 819 after round 7, 769 after round 6; 765 at `99d9685`, 703 at `93cd7f5`, 626 at `b653275`, 617 at `64f1a94`, 541 at `92f0bca`); about 17 minutes; the E1 golden changed by one line in round 4 (see below) and not in round 5 |
+| E1 (`tests/e1/run.sh`) | PASS 902 / FAIL 0 / SKIP 0 | after round 10 (sandbox names; 863 after round 9, the counter pin; 860 after round 7c, 853 after round 7b, 819 after round 7, 769 after round 6; 765 at `99d9685`, 703 at `93cd7f5`, 626 at `b653275`, 617 at `64f1a94`, 541 at `92f0bca`); about 17 minutes; the E1 golden changed by one line in round 4 (see below) and not in round 5 |
 | D2 (`tests/d2/run.sh`) | PASS 685 / FAIL 0 / SKIP 0 | at `c45def3` + E1; the D2 golden is byte-identical to `b984e8b` |
 | D1 (`tests/d1/run.sh`) | PASS 1739 / FAIL 0 / SKIP 2 | the two SKIPs are opt-in (kubeconform schema download, existing Stage C/C4 suites); D1 golden byte-identical |
 | Scanner (`tests/d1/scan.sh`) | PASS 80 / FAIL 0 / SKIP 0 | |
