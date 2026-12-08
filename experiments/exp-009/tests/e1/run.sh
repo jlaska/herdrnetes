@@ -13,7 +13,7 @@ skip() { SKIP=$((SKIP + 1)); echo "SKIP $*"; }
 chk() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 has() { if grep -q -F -e "$2" <<<"$3"; then ok "$1"; else bad "$1: [$2] not in output"; fi; }
 hasnt() { if grep -q -F -e "$2" <<<"$3"; then bad "$1: [$2] unexpectedly present"; else ok "$1"; fi; }
-RUNID=1128-1200 SA=exp009e-1128-1200-agent SB=exp009e-1128-1200-counter PROV=exp008d-1128-1200-anthropic
+RUNID=1128-1200 SA=e9-1128-1200-a SB=e9-1128-1200-c PROV=exp008d-1128-1200-anthropic
 AIMG=ghcr.io/jlaska/herdrnetes-exec@sha256:b70f90a6fc045d45cdef4642e00fa188c167b95a976cfac2f7fea73de9ff4f18
 CIMG=ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16   # EXP-006 (refused for S-B, OD-9f)
 PHIMG=ghcr.io/jlaska/herdrnetes-exec@sha256:0000000000000000000000000000000000000000000000000000000000000000      # the former placeholder (still refused)
@@ -59,6 +59,7 @@ gate() { awk -v k="$1" '$1 == k {v = ($2 == "AGGREGATE" ? $3 : $2)} END {print v
 echo "== 1. dry-run: E1 golden transcript, nothing executed, nothing refused; D1 and D2 goldens untouched"
 newsim; mkdir -p "$SC/bin"; printf '#!/bin/sh\ntouch "%s/EXECUTED"\n' "$SC" >"$SC/bin/kubectl"; cp "$SC/bin/kubectl" "$SC/bin/openshell"; chmod +x "$SC/bin/"*
 DRYENV=(env -i HOME="$HOME" PATH="$SC/bin:$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" HX_D1="$HXD" D1_WORKSPACE=exp008d IMG_HA="$IA" IMG_HB="$IB" IMG_HB2="$IB2")
+DRYHX=$HXD   # the HX_D1 the dry-run env above points at (section 12 re-uses it for other RUN values)
 out=$("${DRYENV[@]}" "$E1D/stagee1.sh" $RUNID all 2>&1); rc=$?
 chk "dry-run 'all' exits 0" 0 "$rc"
 [ ! -e "$SC/EXECUTED" ] && ok "dry-run executed no kubectl or openshell binary (PATH-shadowed with a touch-file)" || bad "dry-run executed a binary"
@@ -206,7 +207,7 @@ for role in agent counter; do b=$([ $role = agent ] && echo "$BA" || echo "$BB")
     refused "$role create with $f (even when recorded)" dry-run "$b; CREATE_OPTS+=($f); $CR" "($role: $f)"; done
   refused "$role create with a changed launch argv" dry-run "$b; LAUNCH_ARGV=(/bin/sh -c true); O sandbox create --workspace exp008d --name \$SBX \"\${CREATE_OPTS[@]}\" -- /bin/sh -c id" "recorded argv"
   refused "$role create in another workspace" dry-run "$b; O sandbox create --workspace default --name \$SBX \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\"" "workspace: arguments 3-4"
-  refused "$role create with an unrecorded name" dry-run "$b; O sandbox create --workspace exp008d --name exp009e-$RUNID-third \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\"" "neither recorded E1 sandbox"
+  refused "$role create with an unrecorded name" dry-run "$b; O sandbox create --workspace exp008d --name e9-$RUNID-t \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\"" "neither recorded E1 sandbox"
   refused "$role create when this role already created (single attempt)" dry-run "$b; echo sid-x >\"\$ES/created-sandbox-id\"; $CR" "already created by this run"
 done
 refused "S-A argv sent under the S-B name" dry-run "$BA; e1_use counter; O sandbox create --workspace exp008d --name $SB \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\"" "the recorded argv is for 'agent'"
@@ -380,7 +381,7 @@ for ro in agent counter; do
   chk "R1-pre $ro pass" pass "$(cat "$Ee/sbx/$ro/obs/r1-r1pre.verdict")"; chk "D-T8 R1 $ro pass" pass "$(cat "$Ee/sbx/$ro/obs/r1-t8.verdict")"
   chk "$ro ledger: two non-overlapping validated windows" 2 "$(grep -c 'pass$' "$Ee/sbx/$ro/r1-windows.tsv")"
   has "$ro t8 items: (ii-b) pass" "-> pass (agentkey=pass)" "$(cat "$Ee/sbx/$ro/obs/t8-items.txt")"
-  chk "$ro evidence records start with run, sandbox, role" "run=$RUNID sandbox=exp009e-$RUNID-$ro role=$ro" "$(head -n 1 "$Ee/sbx/$ro/obs/kata-gate.txt")"
+  chk "$ro evidence records start with run, sandbox, role" "run=$RUNID sandbox=e9-$RUNID-${ro:0:1} role=$ro" "$(head -n 1 "$Ee/sbx/$ro/obs/kata-gate.txt")"
   chk "$ro per-sandbox meta record" "role=$ro" "$(sed -n 3p "$Ee/sbx/$ro/meta")"
 done
 chk "the D-T8 logs read of S-B still holds the R1-pre records (4 records): ignored by the ledger" 4 "$(grep -c 'DENIED' "$HXD/run-e1/$RUNID/raw/r1-counter-t8-logs.txt")"
@@ -463,8 +464,8 @@ echo "== 9. negative controls end to end: every new fail-closed rule STOPs with 
 r1neg() { # r1neg <label> <expected STOP text> <setup...>: from the attach snapshot, set knobs, run r1pre
   local lab=$1 want=$2; shift 2; from attach; eval "$*"; local r; r=$(runstep r1pre); chk "$lab: STOP (exit 3)" 3 "$r"; has "  ...reason" "$want" "$(STOPPED)"; }
 for ro in agent counter; do x=$([ $ro = agent ] && echo a || echo b); kf=$([ $ro = agent ] && echo placeholder || echo absent)
-  r1neg "$ro: unattributable denial (identity-unavailable records)" "$ro (exp009e-$RUNID-$ro): ATTRIBUTION FAILURE (the denial is not attributable to an OpenShell policy decision in this sandbox's own window): openshell sandbox exec -> pass; policy-denial attribution -> fail:policy-denial-record-example.com-conflicting" "echo transparent_tcp_identity_unavailable >\"\$SIM/$x/record-reason\""
-  r1neg "$ro: no decision record (log delivery not shown)" "$ro (exp009e-$RUNID-$ro): UNVERIFIED (log delivery not shown; no retry)" "touch \"\$SIM/$x/no-records\""
+  r1neg "$ro: unattributable denial (identity-unavailable records)" "$ro (e9-$RUNID-${ro:0:1}): ATTRIBUTION FAILURE (the denial is not attributable to an OpenShell policy decision in this sandbox's own window): openshell sandbox exec -> pass; policy-denial attribution -> fail:policy-denial-record-example.com-conflicting" "echo transparent_tcp_identity_unavailable >\"\$SIM/$x/record-reason\""
+  r1neg "$ro: no decision record (log delivery not shown)" "$ro (e9-$RUNID-${ro:0:1}): UNVERIFIED (log delivery not shown; no retry)" "touch \"\$SIM/$x/no-records\""
   r1neg "$ro: duplicate decision records" "fail:policy-denial-record-example.com-count-2" "touch \"\$SIM/$x/dup-record\""
   r1neg "$ro: malformed clock" "fail:policy-denial-window-clock-malformed" "echo raw:abc >\"\$SIM/$x/clock-q\""
   r1neg "$ro: reversed clock" "fail:policy-denial-window-reversed" "printf 'off:5000\noff:0\n' >\"\$SIM/$x/clock-q\""
@@ -557,7 +558,7 @@ evneg r1 t4a "a registration with a short argv" "fail:crosswire-registration-mal
   "printf '{\"version\":3,\"workspaces\":[{\"tabs\":[{\"panes\":{\"1\":{\"agent_resume\":{\"source\":\"herdrnetes-openshell\",\"agent\":\"openshell\",\"argv\":[\"hn-attach\",\"$SA\"]}},\"2\":{\"agent_resume\":{\"source\":\"herdrnetes-openshell\",\"agent\":\"openshell\",\"argv\":[\"hn-attach\",\"$SB\",\"2000\"]}}}}]}]}\n' >\"\$SIM/h/session\""
 evneg t5b t4b "S-B identity changes at D-T4b (identity is gating there)" "identity change recorded: counter-D-T4b-post" "printf 'pid=201\nstart=5300\nnonce=c0c0c0c0\nprocstart=5300\n' >\"\$SIM/b/ident\""
 chk "  D-T4b/counter FAIL" FAIL "$(gate D-T4b/counter)"; chk "  D-T4b/agent PASS" PASS "$(gate D-T4b/agent)"; chk "  aggregate FAIL" FAIL "$(gate D-T4b)"
-evneg r1 t4a "a third sandbox of this run in the workspace" "fail:third-sandbox" "echo exp009e-$RUNID-extra >\"\$SIM/h/sandboxes-extra\""
+evneg r1 t4a "a third sandbox of this run in the workspace" "fail:third-sandbox" "echo e9-$RUNID-x >\"\$SIM/h/sandboxes-extra\""
 evneg r1 t4a "S-B counter log with a gap across the window" "D-T4a/counter FAIL" "rm -f \"\$SIM/b/dyn\"; awk -v now=\"\$(date +%s)\" 'BEGIN {for (i = 0; i < 600; i++) printf \"%.3f 2026-01-01T00:00:00 COUNT n=%d\\n\", now - 20 + i * 0.2, 5000 + 2 * i}' >\"\$SIM/b/counter.log\""
 from r1; echo 1 >"$SIM/h/rollout-sleep"; r=$(runstep t4a); chk "a Herdr-absent window too short for 2 counter ticks: completes (window-limited is not a STOP)" 0 "$r"
 chk "  S-B gate window-limited (never PASS)" COUNTER-NOT-DEMONSTRATED-WINDOW-LIMITED "$(gate D-T4a/counter)"; chk "  S-A gate window-limited" M3-NOT-DEMONSTRATED-WINDOW-LIMITED "$(gate D-T4a/agent)"; chk "  both M5 PASS" "PASS PASS" "$(gate D-T4a/agent-M5) $(gate D-T4a/counter-M5)"; chk "  the aggregate is not PASS" NOT-DEMONSTRATED-WINDOW-LIMITED "$(gate D-T4a)"
@@ -791,6 +792,48 @@ for w in error Error error-svc unable-x forbidden-ws-sbx my-unauthorized-sbx una
 rm -f "$SIM/h/sandboxes-extra"
 for m in x stderr-rc0 oidc-stdout unauth-rc0 indented-error; do printf '%s' "$m" >"$SIM/h/fail-sandbox-list"; o=$(pbe); [ "$o" != PROBE-OK ] && ok "probe: variant '$m' refuses" || bad "probe: variant '$m' passed"; done
 rm -f "$SIM/h/fail-sandbox-list"
+
+echo "== 12. sandbox names within the gateway's 19-character limit (live E2 RUN 1208-1500 STOP at create-b); cleanup after a failed create"
+OLDA=exp009e-$RUNID-agent OLDC=exp009e-$RUNID-counter
+chk "the observed names: the old counter name is 25 characters and the old agent name 23" "25 23" "${#OLDC} ${#OLDA}"
+chk "the new names (agent, counter)" "e9-$RUNID-a e9-$RUNID-c" "$SA $SB"
+# (a) the harness check refuses the old names, at every layer
+o=$(L1 dry-run "for n in $OLDA $OLDC; do e1_sbx_name_len_ok \$n && echo LONG-OK \$n || echo refused \$n; done; e1_sbx_name_len_ok $SA && e1_sbx_name_len_ok $SB && echo new-ok; echo \$E1_SBX_NAME_MAX" 2>&1)
+chk "length check: both old names refused, both new names pass, the limit constant is 19" "refused $OLDA refused $OLDC new-ok 19" "$(tr '\n' ' ' <<<"$o" | sed 's/ $//')"
+chk "length check: an empty name is refused" refused "$(L1 dry-run 'e1_sbx_name_len_ok "" && echo ok || echo refused' 2>&1)"
+chk "length check: exactly 19 characters passes, 20 is refused" "ok refused" "$(L1 dry-run 'e1_sbx_name_len_ok 1234567890123456789 && printf "ok "; e1_sbx_name_len_ok 12345678901234567890 || echo refused' 2>&1)"
+refused "create with the old 23-character agent name (immediately before the create)" dry-run "$BA; e1_role_of_name() { echo agent; }; O sandbox create --workspace exp008d --name $OLDA \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\"" "fail:sandbox-name-too-long: 23 > 19"
+refused "create with the old 25-character counter name (immediately before the create)" dry-run "$BB; e1_role_of_name() { echo counter; }; O sandbox create --workspace exp008d --name $OLDC \"\${CREATE_OPTS[@]}\" -- \"\${LAUNCH_ARGV[@]}\"" "fail:sandbox-name-too-long: 25 > 19"
+rec "$SC/a.x" sa_sandbox=$OLDA; chk "approval record naming the old agent name: refused by the offline gate with the length reason" record:sandbox-name-too-long-sa_sandbox "$(ac "$SC/a.x")"
+rec "$SC/a.x" sb_sandbox=$OLDC; chk "approval record naming the old counter name: refused by the offline gate with the length reason" record:sandbox-name-too-long-sb_sandbox "$(ac "$SC/a.x")"
+bindstop "old 25-character counter name in the S-B record" "sb_sandbox=$OLDC" "fail:sandbox-name-too-long slot=sb"
+bindstop "old 23-character agent name in the S-A record" "sa_sandbox=$OLDA" "fail:sandbox-name-too-long slot=sa"
+# (b) the stub models the gateway limit, end to end
+newsim; o=$(env -i SIM="$SIM" SIM_SBX_A="$SA" SIM_SBX_B="$SB" "$T/stubs/openshell" -g gw sandbox create --workspace exp008d --name "$OLDC" 2>&1); rc=$?
+chk "stub: the old 25-character name is refused with rc 1" 1 "$rc"
+has "  ...with the gateway's error text" "Error: × code: 'Client specified an invalid argument', message: \"name exceeds maximum length (25 > 19)\"" "$o"
+newsim; env -i SIM="$SIM" SIM_SBX_A="$SA" SIM_SBX_B="$SB" "$T/stubs/openshell" -g gw sandbox create --workspace exp008d --name "$SB" >/dev/null 2>&1; chk "stub: a 14-character name is not refused for its length" 0 "$([ -e "$SIM/gateway-name-refused" ] && echo 1 || echo 0)"
+# the harness STOPs on a gateway refusal that its own check did not predict (the stub limit is lowered below the new names), creates nothing
+newsim; for s in pre apply herdr scan0; do runstep $s >/dev/null; done; owner_ready; echo 10 >"$SIM/h/gateway-name-max"
+r=$(runstep create-b); chk "gateway name-length refusal at create-b: STOP (exit 3)" 3 "$r"
+has "  ...the harness names the failed create" "create" "$(STOPPED)"
+has "  ...the stub recorded the refusal at create" "name exceeds maximum length (14 > 10)" "$(cat "$SIM/gateway-name-refused" 2>/dev/null)"
+cid=$(cat "$Ee/sbx/counter/created-sandbox-id" 2>/dev/null); { [ -z "$cid" ] || [ "$cid" = none ]; } && ok "  ...no sandbox id was recorded (nothing created)" || bad "  a sandbox id was recorded: $cid"
+# (4) cleanup after the failed create: no shell error on the missing pvc-create.txt; the absence is recorded explicitly
+[ ! -e "$Ee/sbx/counter/obs/pvc-create.txt" ] && ok "  ...pvc-create.txt was never written (the precondition of the cleanup defect)" || bad "pvc-create.txt exists"
+r=$(runstep cleanup); co=$(cat "$SC/step.out"); hasnt "cleanup after a failed create: no 'No such file or directory'" "No such file or directory" "$co"
+has "  ...the absence is recorded explicitly" "pvc_at_create=absent(no create recorded for this sandbox)" "$(cat "$Ee/sbx/counter/obs/pvc-cleanup.txt" 2>/dev/null)"
+# (c) the new names for boundary RUN values: every name within 19 characters, a complete dry-run, no refusal
+for rr in 0101-0000 0000-0000 1231-2359 9999-9999; do
+  o=$(L1 dry-run "RUN=$rr; for r in agent counter; do e1_sbx_name \$r; done" 2>&1 | tr '\n' ' ')
+  read -ra nm <<<"$o"; ok_=1; for x in "${nm[@]}"; do [ "${#x}" -le 19 ] && [[ $x =~ ^e9-[0-9]{4}-[0-9]{4}-[ac]$ ]] || ok_=0; done
+  chk "boundary RUN $rr: both names within 19 characters and of the form e9-<RUN>-a|c" "e9-$rr-a e9-$rr-c " "$o"; chk "  ...(length check)" 1 "$ok_"
+done
+for rr in 0101-0000 1231-2359; do out=$("${DRYENV[@]}" "$E1D/stagee1.sh" $rr all 2>&1); rc=$?
+  chk "boundary RUN $rr: a complete dry-run passes" 0 "$rc"
+  mx=$(grep -o -E -- '--name [^ ]+' "$DRYHX/run-e1/$rr/e/transcript.txt" | awk '{ if (length($2) > m) m = length($2) } END { print m + 0 }')
+  [ "$mx" -gt 0 ] && [ "$mx" -le 19 ] && ok "  ...every sandbox name in its transcript is within 19 characters (longest $mx)" || bad "  transcript name length $mx"
+  chk "  ...nothing refused" 0 "$(grep -c . "$DRYHX/run-e1/$rr/e/refused.log")"; done
 
 echo; echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"
 [ "$FAIL" = 0 ]

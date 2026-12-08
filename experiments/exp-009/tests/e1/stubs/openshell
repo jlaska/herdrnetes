@@ -29,6 +29,14 @@ fi; for r in a b; do [ -e "$SIM/$r/phase" ] || continue; SIM=$SIM/$r SIM_SBX=$( 
 "provider list" | "profile list") SIM=$SIM/a exec "$D2S" "$@" ;;
 *) SIM=$SIM/h exec "$D1S" "$@" ;;
 esac
+# The gateway limit (observed live, EXP-009 E2 RUN 1208-1500): a sandbox name over 19 characters is refused at create, rc 1, nothing created.
+# The literal 19 is deliberate: it does not read the harness constant, so a harness regression of the names or its own check is still caught.
+# Test knob $SIM/h/gateway-name-max lowers the limit, to drive the harness's STOP on a gateway refusal that its own check did not predict.
+gmax=$(cat "$SIM/h/gateway-name-max" 2>/dev/null || echo 19)
+if [ "${3:-} ${4:-}" = "sandbox create" ] && [ "${#n}" -gt "$gmax" ]; then
+  echo "name exceeds maximum length (${#n} > $gmax)" >>"$SIM/gateway-name-refused"
+  echo "Error: × code: 'Client specified an invalid argument', message: \"name exceeds maximum length (${#n} > $gmax)\"" >&2; exit 1
+fi
 r=$(role "$n")
 [ -n "$r" ] || { echo "Error: status: NotFound, message: \"sandbox not found\"" >&2; exit 1; }
 R=$SIM/$r

@@ -148,6 +148,26 @@ Round 7 counts: E1 860/0/0 after round 7c (853 after round 7b, 819 after round 7
   D1 ran with the stray `/tmp/x` moved aside; it was restored with sha256 and stat unchanged. The D1 and D2 goldens are byte-identical
   to `b984e8b`, and `git diff main HEAD -- experiments/exp-008` is empty. E1 rose from 860 to 863 for the new pin checks.
 
+## Round 10 (2026-12-08: sandbox names within the gateway limit; offline only, not live-verified)
+
+- **Observed live (EXP-009 E2, RUN 1208-1500, 2026-12-08).** `create-b` STOPPED: the gateway refused `openshell sandbox create --workspace exp008d
+  --name exp009e-1208-1500-counter ...` with `Error: x code: 'Client specified an invalid argument', message: "name exceeds maximum length (25 > 19)"`,
+  rc=1, nothing created. The agent name `exp009e-<RUN>-agent` (23 characters) also exceeds 19. D2's `exp008d-<RUN>` (17) worked; the run provider
+  name `exp008d-<RUN>-anthropic` (27) was accepted, so the limit applies to sandbox names.
+- **Proposed FIND-107 (sandbox-name length; the offline stubs did not model the gateway limit).** The names were derived and checked only
+  against their own pattern, and the E1 openshell stub accepted any name, so 863/0/0 E1 tests passed. Status: observed live (one gateway refusal, one RUN);
+  fixed offline, not live-verified. FIND-106 is reserved by open PR #85.
+- **Proposed FIND-108 (cleanup read of a file that was never written).** After that STOP, `cleanup` printed `.../sbx/counter/obs/pvc-create.txt: No such file or directory`
+  from `e1_pvc_gone`: the `2>/dev/null` followed the `<` redirection, so the shell reported the open failure. Cleanup otherwise behaved correctly. Status: observed live; fixed offline.
+- **Change.** Names are `e9-<RUN>-a` (agent) and `e9-<RUN>-c` (counter): 14 characters for every valid RUN (`MMDD-HHMM` is 9). Nothing parses names by
+  prefix or suffix except `e1_init`, the leftover/third-sandbox greps and the tests; PVC, label, identity-guard and cross-wiring code use the role or the whole name. The role keys, panes and evidence directories keep `agent`/`counter`.
+  `E1_SBX_NAME_MAX=19` (one readonly constant) is checked in `e1_init`, in `e1_approval_check` (`record:sandbox-name-too-long-sa_sandbox|sb_sandbox`, found by the owner's offline pre-check), in `e1_bind_check`
+  (`fail:sandbox-name-too-long`) and in `_e1_O_create` immediately before the create (refused, rc 97). The cleanup read is guarded and records `pvc_at_create=absent(no create recorded for this sandbox)`.
+  The leftover-baseline greps match both the old and the new names. D1 and D2 code, behaviour and goldens are unchanged.
+- **Tests.** The E1 openshell stub refuses a `sandbox create` name over 19 characters (rc 1, the gateway's error shape; the literal limit is independent of the harness constant).
+  Section 12 of `tests/e1/run.sh` covers the old 25/23-character names (function, create guard, approval record, binding STOP), the stub's refusal end to end, a harness STOP on a gateway refusal its own check did not predict (stub limit lowered), cleanup after a failed create, and boundary RUNs. No existing assertion was changed except the names themselves.
+- **Not verified.** Live behaviour of the new names at the gateway, and whether any other gateway limit applies (for example to labels, the default PVC name `workspace-exp008d--<sandbox>`, or other resource names), is unmeasured. The owner must re-accept the new names and reissue the approval record.
+
 ## Results
 
 | Suite | Result | Note |

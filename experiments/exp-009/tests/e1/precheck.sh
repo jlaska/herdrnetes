@@ -62,8 +62,8 @@ rec() { # rec [key=value ...]: the record E2 needs for this fixture, then overri
     echo profile=claude-code-exp008c
     echo d2_owner_checklist_complete=key-revoked,spend-confirmed,authentik-app-password-removed,membership-removed,gateway-generation-checked,t8-vii-counts-recorded,cli-logged-out
     echo budget_usd=2; echo stop_usd=1.60; echo console_cap_usd=5; echo step_sleep=2; echo steps_max=250; echo wall_max_s=21600; echo h_a_approved=1
-    echo "sa_sandbox=exp009e-$R-agent"; echo sa_role=agent; echo sa_expected_key_form=placeholder; echo sa_expected_exe=/usr/local/bin/claude
-    echo "sb_sandbox=exp009e-$R-counter"; echo sb_role=counter; echo sb_expected_key_form=absent; echo sb_expected_exe=/usr/bin/bash:/usr/local/bin/counter.sh; } >"$f"
+    echo "sa_sandbox=e9-$R-a"; echo sa_role=agent; echo sa_expected_key_form=placeholder; echo sa_expected_exe=/usr/local/bin/claude
+    echo "sb_sandbox=e9-$R-c"; echo sb_role=counter; echo sb_expected_key_form=absent; echo sb_expected_exe=/usr/bin/bash:/usr/local/bin/counter.sh; } >"$f"
   for kv in "$@"; do sed -i "s|^${kv%%=*}=.*|$kv|" "$f"; done
   chmod 600 "$f"; }
 # the live operator environment: CTX, KUBECTL_BIN, OPENSHELL_BIN and D1_WORKSPACE exported, nothing credential-like (env -i)
@@ -103,11 +103,14 @@ else
 fi
 echo "-- record bindings (the live reason code)"
 for kv in stop_usd=1.80 budget_usd=3 wall_max_s=5400 h_a_approved=0 scope=pre..t8,cleanup,report events=D-T4a,D-T5a,D-T4b sa_role=counter \
-  sb_role=agent sa_sandbox=exp009e-$R-counter sa_expected_exe=/usr/bin/bash:/usr/local/bin/counter.sh sb_expected_key_form=placeholder \
+  sb_role=agent sa_sandbox=e9-$R-c sa_expected_exe=/usr/bin/bash:/usr/local/bin/counter.sh sb_expected_key_form=placeholder \
   context=other kube_system_uid=x img_ha=$IB img_hb2=$IA agent_img=$CIMG counter_img=$AIMG revision=$(printf '1%.0s' {1..40}) \
   site_sha256=$(printf '2%.0s' {1..64}) d2_owner_checklist_complete=key-revoked "provider=exp008d-0101-0101-anthropic" workspace=default; do
   rec "$kv"; chk "record mismatch ${kv%%=*} is refused" "approval-precheck: record:mismatch-${kv%%=*}" "$(pc $R)"
 done
+# live E2 RUN 1208-1500: the gateway refused the 25- and 23-character names; the offline pre-check names the length, not a generic mismatch
+rec "sb_sandbox=exp009e-$R-counter"; chk "an over-long (25-character) counter sandbox name is refused with the length reason" "approval-precheck: record:sandbox-name-too-long-sb_sandbox" "$(pc $R)"
+rec "sa_sandbox=exp009e-$R-agent"; chk "an over-long (23-character) agent sandbox name is refused with the length reason" "approval-precheck: record:sandbox-name-too-long-sa_sandbox" "$(pc $R)"
 rec; sed -i '/^h_a_approved=/d' "$H/owner-approval-e1"; chk "a record missing a key is refused" "approval-precheck: record:missing-h_a_approved" "$(pc $R)"
 rec; echo h_a_approved=1 >>"$H/owner-approval-e1"; chk "a duplicated key is refused" "approval-precheck: record:duplicate-h_a_approved" "$(pc $R)"
 rec; echo sc_role=agent >>"$H/owner-approval-e1"; chk "an unknown key (third sandbox slot) is refused" "approval-precheck: record:unknown-key-sc_role" "$(pc $R)"
