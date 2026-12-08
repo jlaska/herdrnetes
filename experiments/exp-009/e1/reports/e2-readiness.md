@@ -19,7 +19,7 @@ credential step.
 | Publishing workflows | **disabled** | `exp009-counter-image` and `exp009-counter-revalidate`: `disabled_manually`. The two EXP-006 image workflows are active. They do not touch the pinned digests, because E2 uses digests, never tags |
 | Site file shape | **pass (names and counts only)** | `$HX/site-d1.env` exists (0600) and sets all 20 D1 site keys. Its `IMG_HA`, `IMG_HB` and `IMG_HB2` lines each exactly equal the D-5 digests above. No value other than those public digests was read or printed |
 | B6: offline regression at `efc8bf9` | **run; 4 match, 2 dispositioned** | D1 1739/1/2 is a host artifact (`/tmp/x`, owner action); counter-image tests 128/1/0 is a real regression from #80, fixed in this PR. Section 6. Repeat at `<COMMIT>` |
-| B5 support | **new, offline** | `e1/owner/owner-approval-precheck-e1.sh` (section 4) and its tests `tests/e1/precheck.sh` (57/0/0) |
+| B5 support | **new, offline** | `e1/owner/owner-approval-precheck-e1.sh` (section 4) and its tests `tests/e1/precheck.sh` (73/0/0) |
 
 Not verified, and not verifiable offline: everything listed in `e2-authorization.md` "Not verified live".
 
@@ -141,7 +141,7 @@ session. Nothing under `$HX` is written. It prints only `ok` or one reason code,
 
 Fix the cause and re-run until it prints `ok`. Re-run it after any change to the environment, the site file, the record or `HEAD`. It cannot
 check what only the live steps measure: the live kube-system UID, cluster reachability, the clean baseline of `exp008d`, the operator CLI
-session, and everything after start-up. Its tests are `experiments/exp-009/tests/e1/precheck.sh`.
+session, earlier-attempt STOPPED/done-* markers, and everything after start-up. It runs the start-up with `stagee1.sh`'s shell options, readonly declarations, exports and positional parameters in `stagee1.sh`'s order; its tests are `experiments/exp-009/tests/e1/precheck.sh`, which compare that state and the resulting refusals with `stagee1.sh --live` itself.
 
 ## 5. Owner: the authorization (part A)
 
@@ -168,4 +168,4 @@ removed afterwards and left no tracked change. The D1, D2 and E1 goldens are byt
 | `experiments/exp-009/counter-image/tests/run.sh` | **128/1/0** | 129/0/0 | **real regression on main, fixed in this PR.** The guard "no file in this directory names a new herdrnetes-exec digest" admitted only the EXP-006 base. #80 then added the verbatim REVALIDATED line (README "Revalidation run 47888419080"), which names the pinned digest in full. The README evidence is unchanged. The guard now also admits exactly the digest pinned in `e1/k8s/sandbox-counter-e1.env` (one added check, so the count is 130/0/0 at this branch). Any other digest still fails, confirmed by a negative control |
 
 Repeat B6 at `<COMMIT>` on run day. Expected there, with this PR merged: E1 863/0/0, D2 685/0/0, D1 1739/0/2 (once `/tmp/x` is gone),
-scan 80/0/0, counter-image self-test 49/0/0, counter-image tests 130/0/0, pre-check `tests/e1/precheck.sh` 57/0/0.
+scan 80/0/0, counter-image self-test 49/0/0, counter-image tests 130/0/0, pre-check `tests/e1/precheck.sh` 73/0/0.
