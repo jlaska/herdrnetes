@@ -21,6 +21,17 @@ credential step.
 | B6: offline regression at `efc8bf9` | **run; 4 match, 2 dispositioned** | D1 1739/1/2 is a host artifact (`/tmp/x`, owner action); counter-image tests 128/1/0 is a real regression from #80, fixed in this PR. Section 6. Repeat at `<COMMIT>` |
 | B5 support | **new, offline** | `e1/owner/owner-approval-precheck-e1.sh` (section 4) and its tests `tests/e1/precheck.sh` (73/0/0) |
 
+Status of 2026-12-08 (run day, RUN 1208-1500; owner facts relayed on [#70](https://github.com/jlaska/herdrnetes/issues/70), [#72](https://github.com/jlaska/herdrnetes/issues/72#issuecomment-7520862157)). Nothing later than B8 is recorded here.
+
+| Checklist item | Status | Evidence |
+|---|---|---|
+| B3: D2 owner checklist | **posted, with the item 4 caveat** | [#72 comment](https://github.com/jlaska/herdrnetes/issues/72#issuecomment-7520862157). Item 4 (`membership-removed`) was incomplete as attested: the Herdr service account's membership was not removed (found at B7). The owner accepted this for E2 under OD-9g (b) ([#70](https://github.com/jlaska/herdrnetes/issues/70#issuecomment-7522089144)) |
+| B4: `allow_driver_config` disabled | **yes** | owner read-only check, 2026-12-08 ([#70](https://github.com/jlaska/herdrnetes/issues/70#issuecomment-7521787958)); see FIND-106 for the related ConfigMap observation |
+| B5: approval record | **written; pre-check ok** | `approval-precheck: ok` from a clean checkout at `901a3b4` |
+| B6: offline regression at `901a3b4` | **all match** | E1 863/0/0, D2 685/0/0, D1 1739/0/2, scan 80/0/0, counter-image self-test 49/0/0, counter-image tests 130/0/0, pre-check 73/0/0 |
+| B7: operator access | **verified** | `sandbox list` rc=0, no sandboxes; `member list` shows exactly one member, the Herdr service account (role `user`); the operator principal lists without a membership ([#70](https://github.com/jlaska/herdrnetes/issues/70#issuecomment-7522089144)) |
+| B8: dry run | **pass (isolated; see FIND-106)** | rc=0, nothing executed, 0 refused, no STOP, 340 transcript lines, identical to the golden except 3 site-parameter values |
+
 Not verified, and not verifiable offline: everything listed in `e2-authorization.md` "Not verified live".
 
 ## 2. Owner: D2 closeout (B3, OD-9g b). All seven items are required for E2
@@ -169,3 +180,24 @@ removed afterwards and left no tracked change. The D1, D2 and E1 goldens are byt
 
 Repeat B6 at `<COMMIT>` on run day. Expected there, with this PR merged: E1 863/0/0, D2 685/0/0, D1 1739/0/2 (once `/tmp/x` is gone),
 scan 80/0/0, counter-image self-test 49/0/0, counter-image tests 130/0/0, pre-check `tests/e1/precheck.sh` 73/0/0.
+
+## 7. FIND-106 (proposed): the B8 dry run shares the live evidence tree (agent-generated; offline analysis; plus an owner observation)
+
+**Defect (runbook, not harness code).** B8 in `e2-authorization.md` runs `$E1 <RUN> all` (dry run) and B9 runs `$E1 --live <RUN> pre` with the same RUN.
+Both use the evidence tree `$HX/run-e1/<RUN>/e` (`d1_init`, `HX=${HX_D1:-$HOME/.cache/hxd}`), and `once()` in `experiments/exp-008/stage-d/d1/lib.sh:64`
+writes `done-<step>` in every mode. A dry run as written therefore marks `pre` done, and the live `pre` fails "pre already ran (single attempt)", which
+ends the RUN under the global STOP rule. Hypothesis from reading the code; the dry run as written was deliberately not executed against the live tree.
+
+**Observed mitigation (agent, 2026-12-08, B8).** The dry run used `HX_D1` set to a throwaway directory seeded with copies of the owner's site file and gateway
+inputs (as `tests/e1/run.sh` does with fixtures), `KUBECONFIG=/dev/null`, and PATH-shadowed `kubectl` and `openshell` touch-files. Result: rc=0, nothing
+executed, 0 refused, no STOP, 340 transcript lines, identical to the golden except 3 site-parameter values (credential Secret name, gateway registration
+name, probe host). Without a site file in the throwaway base, render refuses on metadata name, endpoint, issuer and audience; that is a dry-run-only artifact.
+The live evidence tree was not touched.
+
+**Proposed corrected B8 invocation.** `HX_D1=<throwaway dir seeded with copies of $HX/site-d1.env and the gateway inputs> KUBECONFIG=/dev/null
+PATH=<dir with touch-file kubectl and openshell first>:$PATH $E1 <RUN> all`, then compare `transcript.txt` with `tests/e1/golden`, expecting only the
+digest and site-parameter values to differ. B9 then runs with the real `HX`. No part A text is changed by this proposal.
+
+**Owner observation (read-only, 2026-12-08).** The live gateway ConfigMap shows `allow_driver_config = false` and `workspace_mode = "shared"`. This answers
+part of the EXP-009 E0 unresolved read-only facts (`docs/experiments/09-multi-sandbox.md`: live `workspace_mode` and `allowDriverConfig`; the Kata handler
+remains for the E2 preflight).
