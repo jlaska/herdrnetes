@@ -55,7 +55,7 @@ and every reused piece is either sourced unchanged or changed by an asserted, co
   which must read exactly `key-revoked,spend-confirmed,authentik-app-password-removed,membership-removed,gateway-generation-checked,t8-vii-counts-recorded,cli-logged-out`.
 - **Sandbox names (proposed, supersede the earlier `exp009e-<RUN>-{agent,counter}`; owner re-acceptance needed):** `e9-<RUN>-a` (agent) and
   `e9-<RUN>-c` (counter), 14 characters. The gateway refuses a sandbox name over 19 characters (live E2 RUN 1208-1500, create-b:
-  `name exceeds maximum length (25 > 19)`; proposed FIND-107). The harness refuses any longer name at the approval gate (`record:sandbox-name-too-long-<key>`,
+  `... "name exceeds` / `│ maximum length (25 > 19)"` as the CLI wraps it; proposed FIND-107). The harness refuses any longer name at the approval gate (`record:sandbox-name-too-long-<key>`,
   so the owner's offline pre-check catches it), at the binding check (`fail:sandbox-name-too-long`) and immediately before the create. Roles stay `agent`/`counter`; only the name suffix is shortened.
 - **Owner-accepted (no longer proposals):** the Herdr 0.9.4 -> 0.9.5 upgrade (H_A
   baseline, D-T5b); the role-bound create and delete forms; the late duplicate denial STOP; the 5 s probe separation; the counter executable

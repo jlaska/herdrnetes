@@ -128,9 +128,11 @@ ES=/nonexistent/e1-no-sandbox-selected   # e1_use sets it; any per-sandbox write
 
 # ---------------------------------------------------------------- 7. E1 parameters (E1-01, E1-05); fixed, not overridable
 readonly E1_HDR=E1-approved-by-owner E1_NAME_PREFIX=e9 E1_ROLES='agent counter'
-# The gateway rejects a sandbox name longer than 19 characters. Observed live (EXP-009 E2, RUN 1208-1500, create-b): `openshell sandbox create
-# --name exp009e-1208-1500-counter` -> `Error: code: 'Client specified an invalid argument', message: "name exceeds maximum length (25 > 19)"`
-# (rc=1, nothing created). The E1 names are `e9-<RUN>-a|c` (3 + 9 + 2 = 14 characters). Checked at start-up (e1_init), in the approval record
+# The gateway rejects a sandbox name longer than 19 characters. Observed live (EXP-009 E2, RUN 1208-1500, create-b), stderr of
+# `openshell sandbox create --name exp009e-1208-1500-counter` (rc=1, nothing created), verbatim, as the CLI wraps it onto two lines:
+#   Error:   × code: 'Client specified an invalid argument', message: "name exceeds
+#     │ maximum length (25 > 19)"
+# The E1 names are `e9-<RUN>-a|c` (3 + 9 + 2 = 14 characters). Checked at start-up (e1_init), in the approval record
 # (e1_approval_check, so the owner's offline pre-check catches it) and immediately before the create (_e1_O_create). Fail closed: no create at a longer name.
 readonly E1_SBX_NAME_MAX=19
 readonly E1_SCOPE='pre,apply,net,idp,herdr,scan0,create-b,create-a,attach,r1pre,t4a,t5b,t4b,t8,cleanup,final,report' E1_EVENTS='D-T4a,D-T5b,D-T4b'
@@ -714,8 +716,8 @@ e1_baseline_check() {
     grep -q -x 'namespace/kube-system' "$d/namespaces.txt" || why="$why unverifiable:namespaces-listing-failed(no-kube-system)"
     [ ! -s "$E/obs/cli-timeouts.txt" ] || why="$why unverifiable:cli-timeout-during-pre"
     grep -q '^ERROR ' "$d/providers.txt" "$d/profiles.txt" && why="$why unverifiable:provider-or-profile-listing-failed"
-    grep -q -E 'exp008d-[0-9]{4}-[0-9]{4}|exp009e-|e9-[0-9]{4}-[0-9]{4}-[ac]\b' "$d/sandboxes.txt" && why="$why leftover-sandbox"
-    grep -q -E 'exp008d--|/exp008d-[0-9]{4}-[0-9]{4}|exp009e-|e9-[0-9]{4}-[0-9]{4}-[ac]\b' "$d/sandbox-crs.txt" && why="$why leftover-sandbox-cr"
+    grep -q -E 'exp008d-[0-9]{4}-[0-9]{4}|exp009e-|e9-[0-9]{4}-[0-9]{4}-[ac]([^[:alnum:]-]|$)' "$d/sandboxes.txt" && why="$why leftover-sandbox"
+    grep -q -E 'exp008d--|/exp008d-[0-9]{4}-[0-9]{4}|exp009e-|e9-[0-9]{4}-[0-9]{4}-[ac]([^[:alnum:]-]|$)' "$d/sandbox-crs.txt" && why="$why leftover-sandbox-cr"
     grep -q -E 'herdrnetes-exp008d-' "$d/namespaces.txt" && why="$why leftover-run-namespace"
     grep -q -E 'herdrnetes-exp008d-|workspace-exp008d--' "$d/pvs.txt" && why="$why leftover-pvc"
     grep -q -E '^exp008d-[0-9]{4}-[0-9]{4}-anthropic$' "$d/providers.txt" && why="$why leftover-run-provider"

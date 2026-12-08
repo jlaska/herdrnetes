@@ -656,6 +656,9 @@ blneg() { local lab=$1 want=$2; shift 2; newsim; eval "$*"; local r; r=$(runstep
   r=$(runstep create-b); chk "  ...and create-b cannot run" 4 "$r"; }
 blneg "a leftover exp008d sandbox" leftover-sandbox "echo exp008d-1204-0645 >\"\$SIM/h/sandboxes-extra\""
 blneg "a leftover exp009e sandbox" leftover-sandbox "echo exp009e-1201-0000-agent >\"\$SIM/h/sandboxes-extra\""
+blneg "a leftover e9 agent sandbox of another run" leftover-sandbox "echo e9-1201-0000-a >\"\$SIM/h/sandboxes-extra\""
+blneg "a leftover e9 counter sandbox of another run (row with a status column)" leftover-sandbox "echo 'e9-1201-0000-c  Ready' >\"\$SIM/h/sandboxes-extra\""
+newsim; echo e9-1201-0000-ab >"$SIM/h/sandboxes-extra"; r=$(runstep pre); chk "OD-9g: e9-<RUN>-ab is not the e9 name pattern (-a or -c followed by a boundary): not a leftover at pre" 0 "$r"
 blneg "a leftover Sandbox CR" leftover-sandbox-cr "echo openshell/exp008d--exp008d-1204-0645 >\"\$SIM/h/crs-extra\""
 blneg "a leftover run namespace (Herdr pods)" leftover-run-namespace "echo namespace/herdrnetes-exp008d-1204-0645 >>\"\$SIM/h/ns-list\""
 blneg "a leftover workspace PVC" leftover-pvc "echo 'pv-1 openshell/workspace-exp008d--exp008d-1204-0645' >\"\$SIM/h/pvs\""
@@ -811,13 +814,13 @@ bindstop "old 23-character agent name in the S-A record" "sa_sandbox=$OLDA" "fai
 # (b) the stub models the gateway limit, end to end
 newsim; o=$(env -i SIM="$SIM" SIM_SBX_A="$SA" SIM_SBX_B="$SB" "$T/stubs/openshell" -g gw sandbox create --workspace exp008d --name "$OLDC" 2>&1); rc=$?
 chk "stub: the old 25-character name is refused with rc 1" 1 "$rc"
-has "  ...with the gateway's error text" "Error: × code: 'Client specified an invalid argument', message: \"name exceeds maximum length (25 > 19)\"" "$o"
+chk "  ...with the gateway's wrapped two-line error text (as observed live)" "$(printf "Error:   × code: 'Client specified an invalid argument', message: \"name exceeds\n  │ maximum length (25 > 19)\"")" "$o"
 newsim; env -i SIM="$SIM" SIM_SBX_A="$SA" SIM_SBX_B="$SB" "$T/stubs/openshell" -g gw sandbox create --workspace exp008d --name "$SB" >/dev/null 2>&1; chk "stub: a 14-character name is not refused for its length" 0 "$([ -e "$SIM/gateway-name-refused" ] && echo 1 || echo 0)"
 # the harness STOPs on a gateway refusal that its own check did not predict (the stub limit is lowered below the new names), creates nothing
 newsim; for s in pre apply herdr scan0; do runstep $s >/dev/null; done; owner_ready; echo 10 >"$SIM/h/gateway-name-max"
 r=$(runstep create-b); chk "gateway name-length refusal at create-b: STOP (exit 3)" 3 "$r"
 has "  ...the harness names the failed create" "create" "$(STOPPED)"
-has "  ...the stub recorded the refusal at create" "name exceeds maximum length (14 > 10)" "$(cat "$SIM/gateway-name-refused" 2>/dev/null)"
+has "  ...the stub recorded the refusal at create" "maximum length (14 > 10)" "$(cat "$SIM/gateway-name-refused" 2>/dev/null)"
 cid=$(cat "$Ee/sbx/counter/created-sandbox-id" 2>/dev/null); { [ -z "$cid" ] || [ "$cid" = none ]; } && ok "  ...no sandbox id was recorded (nothing created)" || bad "  a sandbox id was recorded: $cid"
 # (4) cleanup after the failed create: no shell error on the missing pvc-create.txt; the absence is recorded explicitly
 [ ! -e "$Ee/sbx/counter/obs/pvc-create.txt" ] && ok "  ...pvc-create.txt was never written (the precondition of the cleanup defect)" || bad "pvc-create.txt exists"

@@ -34,8 +34,9 @@ esac
 # Test knob $SIM/h/gateway-name-max lowers the limit, to drive the harness's STOP on a gateway refusal that its own check did not predict.
 gmax=$(cat "$SIM/h/gateway-name-max" 2>/dev/null || echo 19)
 if [ "${3:-} ${4:-}" = "sandbox create" ] && [ "${#n}" -gt "$gmax" ]; then
-  echo "name exceeds maximum length (${#n} > $gmax)" >>"$SIM/gateway-name-refused"
-  echo "Error: × code: 'Client specified an invalid argument', message: \"name exceeds maximum length (${#n} > $gmax)\"" >&2; exit 1
+  echo "maximum length (${#n} > $gmax)" >>"$SIM/gateway-name-refused"
+  # the CLI's wrapped rendering, as observed live (two lines, leading spaces, the box-drawing bar)
+  printf "Error:   × code: 'Client specified an invalid argument', message: \"name exceeds\n  │ maximum length (%s > %s)\"\n" "${#n}" "$gmax" >&2; exit 1
 fi
 r=$(role "$n")
 [ -n "$r" ] || { echo "Error: status: NotFound, message: \"sandbox not found\"" >&2; exit 1; }

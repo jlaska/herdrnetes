@@ -151,8 +151,14 @@ Round 7 counts: E1 860/0/0 after round 7c (853 after round 7b, 819 after round 7
 ## Round 10 (2026-12-08: sandbox names within the gateway limit; offline only, not live-verified)
 
 - **Observed live (EXP-009 E2, RUN 1208-1500, 2026-12-08).** `create-b` STOPPED: the gateway refused `openshell sandbox create --workspace exp008d
-  --name exp009e-1208-1500-counter ...` with `Error: x code: 'Client specified an invalid argument', message: "name exceeds maximum length (25 > 19)"`,
-  rc=1, nothing created. The agent name `exp009e-<RUN>-agent` (23 characters) also exceeds 19. D2's `exp008d-<RUN>` (17) worked; the run provider
+  --name exp009e-1208-1500-counter ...` with rc=1, nothing created. The CLI's stderr was, verbatim (its wrapped rendering, two lines):
+
+  ```
+  Error:   × code: 'Client specified an invalid argument', message: "name exceeds
+    │ maximum length (25 > 19)"
+  ```
+
+  The agent name `exp009e-<RUN>-agent` (23 characters) also exceeds 19. D2's `exp008d-<RUN>` (17) worked; the run provider
   name `exp008d-<RUN>-anthropic` (27) was accepted, so the limit applies to sandbox names.
 - **Proposed FIND-107 (sandbox-name length; the offline stubs did not model the gateway limit).** The names were derived and checked only
   against their own pattern, and the E1 openshell stub accepted any name, so 863/0/0 E1 tests passed. Status: observed live (one gateway refusal, one RUN);
