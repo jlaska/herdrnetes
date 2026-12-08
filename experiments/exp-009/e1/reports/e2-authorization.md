@@ -92,11 +92,11 @@ the owner confirmation record (B28) and `report` (B29). No other step is retried
 
 | # | Who | Step | Command or stage | Evidence | STOP point |
 |---|---|---|---|---|---|
-| B1 | owner | #80 (E1 harness, which also carries the counter pin of B2 item 5) merged; the authorized commit is on main (#68, #69, #78, #81 (`d7cfc4d`), #82 (`39061b9`) and #83 (`0b44804`) are already on main) | GitHub; the owner checks `git branch --contains <COMMIT>` lists main | merge commits | missing: do not proceed |
-| B2 | owner, agent | Counter image (PR #81; items 1 to 4 done on 2026-12-07; item 5 prepared in #80, in force when the owner merges #80) | see "Counter image prerequisite" below | workflow job summary, validate.sh output, the E1 pin commit | any failed gate: do not proceed |
+| B1 | owner | #80 (E1 harness, which also carries the counter pin of B2 item 5) merged; the authorized commit is on main (#68, #69, #78, #81 (`d7cfc4d`), #82 (`39061b9`), #83 (`0b44804`) and #80 (`efc8bf9`, 2026-12-07) are on main; done) | GitHub; the owner checks `git branch --contains <COMMIT>` lists main | merge commits | missing: do not proceed |
+| B2 | owner, agent | Counter image (PR #81; items 1 to 4 done on 2026-12-07; item 5 in force on main since #80 merged as `efc8bf9`; done) | see "Counter image prerequisite" below | workflow job summary, validate.sh output, the E1 pin commit | any failed gate: do not proceed |
 | B3 | owner | D2 owner checklist complete (OD-9g b): key revocation, spend confirmation, Authentik app password removal, membership removal, gateway generation check, t8(vii) counts, CLI logout. The checklist marks item 7 (CLI logout) optional, but the approval record's `d2_owner_checklist_complete` requires all seven, so for E2 it is required (B7 then logs in afresh). As of 2026-12-05 the checklist lists every item OPEN and no owner evidence is recorded on #39, #68 or #72 | `experiments/exp-008/stage-d/d2/reports/owner-audit-checklist.md` | the owner's records | the approval record must attest it |
 | B4 | owner | `allow_driver_config` is disabled on the gateway (OD-9a) | owner, read-only, by the owner's own means | owner note | enabled: do not proceed |
-| B5 | owner | Approval record | owner writes `$HX/owner-approval-e1` (header `E1-approved-by-owner`, the 31 keys of `lib-e1.sh` `E1_KEYS`, mode 0600) and `$HX/site-d1.env` | the record (local) | the harness refuses any mismatch (`record:*`) |
+| B5 | owner | Approval record | owner writes `$HX/owner-approval-e1` (header `E1-approved-by-owner`, the 31 keys of `lib-e1.sh` `E1_KEYS`, mode 0600; template in `e2-readiness.md` section 4) and `$HX/site-d1.env`, then, offline and before posting part A, runs `experiments/exp-009/e1/owner/owner-approval-precheck-e1.sh <RUN>` at `<COMMIT>`, in the same shell environment as the live steps (`CTX`, `KUBECTL_BIN`, `OPENSHELL_BIN`, `D1_WORKSPACE=exp008d` exported; no credential-like variable). It runs the harness's live start-up gates and `e1_approval_gate` on copies and runs no step | the record (local); `approval-precheck: ok` | anything but `ok`: fix the record and re-run; the live gate would refuse it and, under the global STOP rule, end the RUN |
 | B6 | agent | Offline regression at the authorized commit | `tests/e1/run.sh`, `exp-008/stage-d/tests/d2/run.sh`, `tests/d1/run.sh`, `tests/d1/scan.sh` (env -i) | suite counts | any FAIL |
 | B7 | owner | E2 operator access, owner only in the owner's own terminal (the agent never sees or handles any of it), after `$HX/site-d1.env` exists (B5) and before `pre`. OD-9g (b) revoked the D2 access, so provision again: (i) a fresh operator CLI login in `$HX/home` (the pinned CLI named in `$HX/site-d1.env`); (ii) the `exp008d` memberships D2 removed, namely the Herdr service account `herdrnetes-exp008d` (`user` role; needed for attach, d1-setup §3 step 6 / §6.2, SECURITY-PREREQS 6.1) and the operator principal, if it is not a platform admin (the repo does not settle whether the operator's `sandbox list` needs a membership; d1-setup 5.2 records an `OpenShell Admins` session). Verify with the same calls `pre` and `final` use: `sandbox list --workspace exp008d` through the isolated operator CLI (`owner-provider-e1.sh <RUN> list` lists provider and profile names only and is not that check), and `workspace member list --workspace exp008d` | owner, own terminal | owner note (yes/no, counts only) | `pre` and every later listing fail without it |
 | B8 | agent | Dry run | `$E1 <RUN> all` (dry-run is the default; nothing executes; `all` omits `final`) | `e/transcript.txt` (compare with `tests/e1/golden`; only the counter digest may differ, being the published one) | any refusal |
@@ -143,7 +143,7 @@ owner-confirmed spend over $1.60 or $5; UNVERIFIED only when every STOP conditio
    merges it. That commit must be on main before `<COMMIT>` is authorized.
 
 **Status (2026-12-07; agent record, grants nothing).** Items 1 to 4 are done, with one recorded failure and an owner-approved recovery.
-Item 5 is prepared in #80:
+Item 5 is on main (#80, `efc8bf9`):
 - Item 3: publication run 47838397641 pushed `exp009-counter-py1` -> `sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c`. Its post-push `validate.sh` gave 36/1/0 (E8, Docker
   init-layer `/etc/mtab`, FIND-105, a validator defect), so its summary stayed **DO NOT PIN**. That verdict stands.
 - The validator was corrected by #82 (`39061b9`), and the revalidation workflow by #83 (`0b44804`; run 47873397314 stopped before any pull).
@@ -152,7 +152,7 @@ Item 5 is prepared in #80:
   `/etc/mtab` gate and gave `validate.sh --engine docker` **37/0/0**. Its summary says **REVALIDATED** for this digest.
 - Item 4: the agent's anonymous podman gate in a clean checkout at `0b44804` gave **37/0/0**. The tag still resolves to the
   digest, and the manifest bytes hash to it.
-- Item 5: the pin commit is on #80's branch, not on main. It is in force only when the owner merges #80. Both workflows are disabled.
+- Item 5: the pin is on main since the owner squash-merged #80 as `efc8bf9` (2026-12-07). Both workflows are disabled.
 
 Details: `experiments/exp-009/counter-image/README.md`, "Revalidation run 47888419080".
 

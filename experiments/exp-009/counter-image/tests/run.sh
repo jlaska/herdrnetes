@@ -223,7 +223,11 @@ echo "-- historical pins unchanged"
 chk "D1 counter pin (sandbox-counter.env)" 1 "$(grep -c -x 'COUNTER_IMG=ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16' "$R/experiments/exp-008/stage-d/k8s/sandbox-counter.env")"
 chk "exp006 stage-3 agent image base (exec-image-agent EXEC_BASE)" 1 "$(grep -c -x 'ARG EXEC_BASE=ghcr.io/jlaska/herdrnetes-exec@sha256:9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16' "$R/experiments/exp-006/exec-image-agent/Containerfile")"
 chk "exp006 stage-2 counter image installs no python (unchanged source)" 0 "$(grep -v '^#' "$R/experiments/exp-006/exec-image/Containerfile" | grep -c -i python)"
-chk "no file in this directory names a new herdrnetes-exec digest" 0 "$(grep -r -h -o -E 'herdrnetes-exec@sha256:[0-9a-f]{64}' "$D" | grep -c -v 9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16)"
+# Besides the EXP-006 base, only the digest pinned for E1 (e1/k8s/sandbox-counter-e1.env, revalidated by run 47888419080 and recorded verbatim
+# in README.md) may be named; any other herdrnetes-exec digest in this directory still fails.
+PINNED_E1=$(sed -n 's/^E1_COUNTER_IMG=ghcr\.io\/jlaska\/herdrnetes-exec@sha256:\([0-9a-f]\{64\}\)$/\1/p' "$R/experiments/exp-009/e1/k8s/sandbox-counter-e1.env")
+chk "the E1 pin is a full digest (read for the next check)" 64 "${#PINNED_E1}"
+chk "no file in this directory names a new herdrnetes-exec digest (other than the base and the E1 pin)" 0 "$(grep -r -h -o -E 'herdrnetes-exec@sha256:[0-9a-f]{64}' "$D" | grep -v -e 9c8fc9d00aada8c910e93325bd1c465a6eea9af28a6de77eba4fa066e91d7a16 -e "${PINNED_E1:-no-pin}" | wc -l | tr -d ' ')"
 
 echo "-- hygiene (publication scan)"
 mapfile -t files < <(find "$D" -type f ! -path '*/__pycache__/*' | sort)

@@ -1,0 +1,171 @@
+# EXP-009 E2: readiness status and owner runbook (agent-generated; grants nothing)
+
+*Agent-generated (Claude Code), 2026-12-07, offline only. Part of #70, after #79. This file authorizes nothing. It does not change
+[`e2-authorization.md`](e2-authorization.md), which remains the authorization text (part A) and the ordered execution checklist (part B, steps B1
+to B30). This file records which part-B prerequisites are met. It gives the owner the remaining owner-only actions in order, and it gives the
+exact approval-record template.*
+
+Live E2 still needs, in this order: the D2 owner checklist (section 2), the owner's pre-authorization checks (section 3), a valid approval
+record (section 4), and then a separate, explicit owner authorization (part A, posted by the owner). No agent performs, or is shown, any
+credential step.
+
+## 1. Agent-verified status (2026-12-07; offline or anonymous read-only)
+
+| Checklist item | Status | Evidence |
+|---|---|---|
+| B1: E1 harness on main | **done** | #80 squash-merged as `efc8bf91a3339d633eecdd4027fefda98193fa83` (2026-12-07T20:15Z) |
+| B2: counter image pinned | **done** | `e1/k8s/sandbox-counter-e1.env` at `efc8bf9`: `ghcr.io/jlaska/herdrnetes-exec@sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c` (revalidation run 47888419080 and agent podman gate 37/0/0; run 47838397641 DO NOT PIN preserved) |
+| Image availability | **pass** | Anonymous `skopeo --no-creds` (no login): the manifest bytes of H_A `10f5f46b…0e51`, H_B `86a908aa…85a6`, H_B2 `6fe2af92…66c3`, the agent image `b70f90a6…4ff18` and the counter `1887e03a…a57c` each hash to their pinned digest. Tag `exp009-counter-py1` still resolves to `1887e03a…a57c` |
+| Publishing workflows | **disabled** | `exp009-counter-image` and `exp009-counter-revalidate`: `disabled_manually`. The two EXP-006 image workflows are active. They do not touch the pinned digests, because E2 uses digests, never tags |
+| Site file shape | **pass (names and counts only)** | `$HX/site-d1.env` exists (0600) and sets all 20 D1 site keys. Its `IMG_HA`, `IMG_HB` and `IMG_HB2` lines each exactly equal the D-5 digests above. No value other than those public digests was read or printed |
+| B6: offline regression at `efc8bf9` | **run; 4 match, 2 dispositioned** | D1 1739/1/2 is a host artifact (`/tmp/x`, owner action); counter-image tests 128/1/0 is a real regression from #80, fixed in this PR. Section 6. Repeat at `<COMMIT>` |
+| B5 support | **new, offline** | `e1/owner/owner-approval-precheck-e1.sh` (section 4) and its tests `tests/e1/precheck.sh` (73/0/0) |
+
+Not verified, and not verifiable offline: everything listed in `e2-authorization.md` "Not verified live".
+
+## 2. Owner: D2 closeout (B3, OD-9g b). All seven items are required for E2
+
+The approval record's `d2_owner_checklist_complete` must list all seven items. The harness refuses a partial list. Item 7 (CLI logout) is
+optional in the D2 checklist, but it is **required** for E2: B7 then logs in again. The source of the items is
+[`owner-audit-checklist.md`](../../../exp-008/stage-d/d2/reports/owner-audit-checklist.md). As of 2026-12-07 no owner evidence for them is
+recorded on #39, #68 or #72.
+
+Do these in your own terminal or consoles. Post **one** comment on #72 with only the sanitized facts in the right-hand column: no key text,
+key id, password, user or principal identifier, UUID, address or hostname. The agent then updates the checklist statuses from that comment in
+a docs PR and does not reinterpret them.
+
+| # | Owner action | Post on #72 (sanitized) |
+|---|---|---|
+| 1 | Console: revoke the dedicated D2 API key (RUN 1204-0645) | `1 key revoked: yes, <date>` |
+| 2 | Console: usage for 2026-12-04 16:00Z to 21:40Z for that key | `2 spend: $<amount>, <n> requests` (harness estimate was $0.0108; over $1.60 or $5 must be stated) |
+| 3 | Authentik: delete the app password behind `exp008d-d1-oidc` (a login with it fails) | `3 app password removed: yes, <date>` |
+| 4 | Remove the `exp008d` memberships granted for D2 (operator and Herdr service account) | `4 memberships removed: yes, <date>` |
+| 5 | Read the gateway StatefulSet `metadata.generation`, `status.observedGeneration` and readiness yourself (read-only `kubectl get statefulset -o jsonpath=...` in the gateway namespace from your site file) | `5 generation <g>/<og>, ready 1/1` (agent tally was 15 before, after and later) |
+| 6 | Compare the D-T8 (vii) tally (55 lines, 53 attributed, 2 excluded `sandbox_jwt`) with the gateway log for the D2 window; map principals privately | `6 counts match: yes` or the differing counts; `mapping confirmed: yes/no` |
+| 7 | Log out the isolated operator CLI in `$HX/home` (or remove its cached session) | `7 cli logged out: yes, <date>` |
+
+Then the attestation value is exactly
+`key-revoked,spend-confirmed,authentik-app-password-removed,membership-removed,gateway-generation-checked,t8-vii-counts-recorded,cli-logged-out`.
+Closing these items does **not** change the preserved D2 verdicts: the STOP at D-T8 (v), `restoration=NOT-CLEAN`, and M6 NOT DEMONSTRATED.
+
+## 3. Owner: pre-authorization checks
+
+1. **`<COMMIT>`.** It is the main commit you will check out to run E2. If you merge this PR first (recommended, because it adds the pre-check),
+   `<COMMIT>` is its squash commit. Otherwise it is `efc8bf9`. The pre-check is not present there, so it cannot be run at `<COMMIT>`, and
+   the B5 requirement to run it (in `e2-authorization.md` at this PR) does not exist at `efc8bf9`. The harness binds `revision` to the
+   checkout's `HEAD`, so run every step from a clean checkout at exactly `<COMMIT>`. Untracked files under `e1/` and tracked changes under
+   `experiments/exp-008` or `experiments/exp-009` are refused.
+2. **B4.** By your own read-only means, confirm that the gateway setting `allow_driver_config` is disabled. Record `B4 allow_driver_config
+   disabled: yes` on the E2 issue. If it is enabled, do not proceed.
+3. **OD-9g (a).** Nothing for you to do. `pre` verifies the clean baseline of workspace `exp008d` (no sandbox, provider or profile from
+   earlier runs) and STOPs otherwise. To avoid spending a RUN on a predictable failure, check with the same calls B7 lists, after B7.
+4. **Site file.** If you edit `$HX/site-d1.env` for any reason (for example `CRED_SECRET`, which must name the Secret you create at B12), do
+   it **before** writing the approval record. The record binds the file's sha256.
+5. **Host canary.** Move or delete `/tmp/x` (your file, dated 2026-12-05). The D1 suite uses that fixed path as an injection canary, and its
+   presence fails B6 (section 6).
+6. **Stale records.** `$HX/owner-approval-d2` and the D1 records are never read by E1. You may leave them; E1 reads only
+   `$HX/owner-approval-e1`.
+
+## 4. Owner: the approval record (B5) and its offline pre-check
+
+Write `$HX/owner-approval-e1` (`HX=$HOME/.cache/hxd`), mode 0600, ASCII, one `key=value` per line, every key exactly once and in any order,
+ending with a newline. The first line is the header. Fill in the `<...>` values (`<RUN>` in four places, plus `<COMMIT>`, the context, the
+kube-system pin and the site file's sha256). Everything else is fixed by `<COMMIT>`, and the harness
+refuses any other value.
+
+```
+E1-approved-by-owner
+run=<RUN>
+revision=<COMMIT>
+context=<CTX, exactly as your site file sets it>
+kube_system_uid=<PIN_KUBE_SYSTEM_UID, exactly as your site file sets it>
+site_sha256=<sha256sum < $HX/site-d1.env | cut -c1-64>
+workspace=exp008d
+scope=pre,apply,net,idp,herdr,scan0,create-b,create-a,attach,r1pre,t4a,t5b,t4b,t8,cleanup,final,report
+events=D-T4a,D-T5b,D-T4b
+img_ha=ghcr.io/jlaska/herdrnetes-herdr@sha256:10f5f46bc1073dcceb9cc589a7156c4ea28442ca7571ff8b400f161c05ef0e51
+img_hb=ghcr.io/jlaska/herdrnetes-herdr@sha256:86a908aac3b7edfceb70b07a3aa39aba2ce932201eca472d176f89d4f69985a6
+img_hb2=ghcr.io/jlaska/herdrnetes-herdr@sha256:6fe2af925e8420c0fcbe25fe5e14e28590c28b6c6b6c92558baf7f2bb9ef66c3
+agent_img=ghcr.io/jlaska/herdrnetes-exec@sha256:b70f90a6fc045d45cdef4642e00fa188c167b95a976cfac2f7fea73de9ff4f18
+counter_img=ghcr.io/jlaska/herdrnetes-exec@sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c
+provider=exp008d-<RUN>-anthropic
+profile=claude-code-exp008c
+d2_owner_checklist_complete=key-revoked,spend-confirmed,authentik-app-password-removed,membership-removed,gateway-generation-checked,t8-vii-counts-recorded,cli-logged-out
+budget_usd=2
+stop_usd=1.60
+console_cap_usd=5
+step_sleep=2
+steps_max=250
+wall_max_s=21600
+h_a_approved=1
+sa_sandbox=exp009e-<RUN>-agent
+sa_role=agent
+sa_expected_key_form=placeholder
+sa_expected_exe=/usr/local/bin/claude
+sb_sandbox=exp009e-<RUN>-counter
+sb_role=counter
+sb_expected_key_form=absent
+sb_expected_exe=/usr/bin/bash:/usr/local/bin/counter.sh
+```
+
+Write `d2_owner_checklist_complete` only when all seven items in section 2 are actually done. It is your attestation, and the harness cannot
+verify it.
+
+**`<RUN>`** is `MMDD-HHMM`, chosen by you, and is the same in the record, the authorization text, every harness call and the owner provider
+script. It names the run namespace, the two sandboxes and the provider. Pick it when you are ready to start. The OD-7 control
+`wall_max_s=21600` limits the run once it has started, not the gap before it.
+
+**Offline pre-check (required before you post part A).** Run it from the checkout at `<COMMIT>`:
+
+```sh
+experiments/exp-009/e1/owner/owner-approval-precheck-e1.sh <RUN>
+# expect exactly: approval-precheck: ok
+```
+
+Run it **in the same shell environment you will use for the live steps**. The live harness reads `CTX`, `KUBECTL_BIN`, `OPENSHELL_BIN` and
+`D1_WORKSPACE=exp008d` from the environment at start-up, before it sources the site file. It refuses to start if a credential-like variable is
+set (`SSH_AUTH_SOCK`, `ANTHROPIC_*`, `OPENAI_*`, `CLAUDE_*`, `GH_*`, `GITHUB_TOKEN`). `pre` also refuses a leftover `IDP_CIDR` or
+`IDP_CIDRS` export, which belongs to the `idp` step only, and the run must use `$HOME/.cache/hxd`, so `HX_D1` must be unset. The pre-check
+reports each of these as an `env:*` code. Run it from your own terminal. Inside an agent session, the `CLAUDE_*` variables trip the
+credential check, and it correctly reports `env:credential-like-variable-set`.
+
+The pre-check copies the site file and the record (`cp -p -P`, after checking that both are regular files owned by you) into a temporary
+0700 directory. In live mode, it then runs the harness's own start-up code: `d1_init`, `e1_init`, the site-parameter region (sourcing the site
+file, as live does), and the OD-7 check. It stops after the live gate function `e1_approval_gate` and never runs a step. Those functions run no
+cluster or gateway command. As extra guards, the pre-check sets `KUBECONFIG=/dev/null`, and the temporary directory holds no operator CLI
+session. Nothing under `$HX` is written. It prints only `ok` or one reason code, never a value. The codes come from three places:
+- the live start-up refusals: `env:*`, `site:*`, for example `site:CRED_SECRET-unset`, `site:placeholder-value`,
+  `site:placeholder-herdr-digests`;
+- the gate itself: `record:*`, `src:*`, for example `record:mismatch-site_sha256`, `src:tracked-changes-exp009`;
+- the pre-check's own file checks: `file:*`.
+
+Fix the cause and re-run until it prints `ok`. Re-run it after any change to the environment, the site file, the record or `HEAD`. It cannot
+check what only the live steps measure: the live kube-system UID, cluster reachability, the clean baseline of `exp008d`, the operator CLI
+session, earlier-attempt STOPPED/done-* markers, and everything after start-up. It runs the start-up with `stagee1.sh`'s shell options, readonly declarations, exports and positional parameters in `stagee1.sh`'s order; its tests are `experiments/exp-009/tests/e1/precheck.sh`, which compare that state and the resulting refusals with `stagee1.sh --live` itself.
+
+## 5. Owner: the authorization (part A)
+
+1. Copy part A of [`e2-authorization.md`](e2-authorization.md) at `<COMMIT>`. Replace `<RUN>`, `<COMMIT>` and `<COUNTER_DIGEST>`
+   (`sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c`, from the pin). Delete the DRAFT line only when no `<...>` is left.
+2. Post it on the E2 issue (or on #70 if none has been opened), together with your B4 note and a link to your #72 checklist comment.
+3. Only then does the run-day sequence begin: B6 at `<COMMIT>`, B7 access provisioning, B8 dry run, B9 `pre`, and so on, exactly as part B
+   orders them, including the global STOP rule and the owner-only steps B11 (approve the measured `/32` set), B12, B15, B25, B27 and B28.
+
+An agent does not start any `--live` step until your posted authorization names the RUN and the commit it is working from.
+
+## 6. B6 offline regression at `efc8bf9` (observed)
+
+Agent run of 2026-12-07: a clean detached worktree at `efc8bf9`, `env -i` with an explicit PATH, the suites one at a time. The worktree was
+removed afterwards and left no tracked change. The D1, D2 and E1 goldens are byte-identical.
+
+| Suite | Observed | Expected | Disposition |
+|---|---|---|---|
+| `experiments/exp-009/tests/e1/run.sh` | 863/0/0 | 863/0/0 | match |
+| `experiments/exp-008/stage-d/tests/d2/run.sh` | 685/0/0 | 685/0/0 | match |
+| `experiments/exp-008/stage-d/tests/d1/run.sh` | **1739/1/2** | 1739/0/2 | **host artifact, not a harness result.** The failing check is `[ ! -e /tmp/x ]` after the IDP_CIDRS injection cases (`tests/d1/run.sh`, "shell syntax in IDP_CIDRS was executed"). On this host `/tmp/x` predates the run: it is a 70,669-byte file of the owner's with mtime 2026-12-05. The probe `$(touch /tmp/x)` would leave a 0-byte file or bump the mtime, and neither happened. The agent did not read or delete the file. Owner: move or delete `/tmp/x`, then re-run D1 at `<COMMIT>`. The fixed canary path is a latent test weakness, recorded here and not changed, because D1 tests are preserved |
+| `experiments/exp-008/stage-d/tests/d1/scan.sh` | 80/0/0 | 80/0/0 | match |
+| `experiments/exp-009/counter-image/validate.sh --self-test` | 49/0/0 | 49/0/0 | match |
+| `experiments/exp-009/counter-image/tests/run.sh` | **128/1/0** | 129/0/0 | **real regression on main, fixed in this PR.** The guard "no file in this directory names a new herdrnetes-exec digest" admitted only the EXP-006 base. #80 then added the verbatim REVALIDATED line (README "Revalidation run 47888419080"), which names the pinned digest in full. The README evidence is unchanged. The guard now also admits exactly the digest pinned in `e1/k8s/sandbox-counter-e1.env` (one added check, so the count is 130/0/0 at this branch). Any other digest still fails, confirmed by a negative control |
+
+Repeat B6 at `<COMMIT>` on run day. Expected there, with this PR merged: E1 863/0/0, D2 685/0/0, D1 1739/0/2 (once `/tmp/x` is gone),
+scan 80/0/0, counter-image self-test 49/0/0, counter-image tests 130/0/0, pre-check `tests/e1/precheck.sh` 73/0/0.
