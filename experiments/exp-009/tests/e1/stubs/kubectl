@@ -95,7 +95,13 @@ case $a in
     p=$(awk '{for (i = 1; i < NF; i++) if ($i == "send-keys") {print $(i + 1); exit}}' <<<"$a")
     [ -e "$SIM/h/pending-$p" ] || exit 0; t=$(cat "$SIM/h/pending-$p"); rm -f "$SIM/h/pending-$p"
     case $t in
-    "hn-attach "*) s=${t#hn-attach }; r=$(role_of_sbx "$s"); [ -e "$SIM/h/attach-fails" ] && exit 0
+    "hn-attach "*) s=${t#hn-attach }
+      # FIND-109: the pinned image's hn-attach refuses any other name (experiments/exp-008/stage-d/image/hn-attach:34-37): the prefix `exp008d-`, then
+      # [a-z0-9-]{1,40}. Written out here independently of the harness (not read from lib-e1.sh), so a harness regression of the names is still caught.
+      # Live (EXP-009 E2 RUN 1208-2000) the pane showed exactly this line and no attach instance started.
+      case $s in exp008d-*) rest=${s#exp008d-}; case $rest in '' | *[!a-z0-9-]*) rest= ;; esac; [ "${#rest}" -le 40 ] || rest= ;; *) rest= ;; esac
+      [ -n "$rest" ] || { printf 'hn-attach: invalid sandbox name\n' >>"$SIM/h/pane-$p"; exit 0; }
+      r=$(role_of_sbx "$s"); [ -e "$SIM/h/attach-fails" ] && exit 0
       [ -z "$r" ] || echo "$p" >"$SIM/h/pane-of-$r"; hstart "$s" "$p" none ;;
     *) s=$(cat "$SIM/h/crosswire-$p" 2>/dev/null || attached "$p"); r=$(role_of_sbx "$s")
       case $r in

@@ -140,7 +140,7 @@ avoids a second round of owner credential work. The cost is a larger harness del
      - The agent-to-counter token-crossing direction is weak via the counter log (it records only `mark` lines), so pane-render and
        `hn-attach` checks carry that direction.
      - R1 probes for the two sandboxes run sequentially with a 5 s separation (2 x 2 s tolerance + 1 s), so windows are disjoint.
-     - Sandbox names `e9-<RUN>-{a,c}` (agent, counter) in workspace `exp008d` (originally `exp009e-<RUN>-{agent,counter}`; the gateway refuses names over 19 characters, so the original names failed live at create-b, proposed FIND-107; the new names are a proposal pending owner re-acceptance). **OD-9g decided (owner, 2026-12-05):** reuse `exp008d`,
+     - Sandbox names `exp008d-<RUN>-{a,c}` (agent, counter; 19 characters) in workspace `exp008d` (originally `exp009e-<RUN>-{agent,counter}`, then `e9-<RUN>-{a,c}`; the pinned Herdr image's `hn-attach` accepts only `exp008d-` + `[a-z0-9-]{1,40}`, so `e9-` names failed live at attach, RUN 1208-2000, proposed FIND-109; the gateway refuses names over 19 characters, so the original names failed live at create-b, proposed FIND-107; the new names are a proposal pending owner re-acceptance). **OD-9g decided (owner, 2026-12-05):** reuse `exp008d`,
        subject to a clean baseline verification and completion of the outstanding D2 credential cleanup. The H_A baseline requires
        `h_a_approved=1`, as in D2.
 7. **Per-sandbox verdict code**: aggregate PASS is computed from per-sandbox results and must not hide an individual failure or
