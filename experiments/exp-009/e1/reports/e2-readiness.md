@@ -69,7 +69,7 @@ Closing these items does **not** change the preserved D2 verdicts: the STOP at D
 2. **B4.** By your own read-only means, confirm that the gateway setting `allow_driver_config` is disabled. Record `B4 allow_driver_config
    disabled: yes` on the E2 issue. If it is enabled, do not proceed.
 3. **OD-9g (a).** Nothing for you to do. `pre` verifies the clean baseline of workspace `exp008d` (no sandbox, provider or profile from
-   earlier runs) and STOPs otherwise. To avoid spending a RUN on a predictable failure, check with the same calls B7 lists, after B7.
+   earlier runs; under `carry_from` exactly the carried provider and the D2 profile may be present, and the provider must be) and STOPs otherwise. To avoid spending a RUN on a predictable failure, check with the same calls B7 lists, after B7.
 4. **Site file.** If you edit `$HX/site-d1.env` for any reason (for example `CRED_SECRET`, which must name the Secret you create at B12), do
    it **before** writing the approval record. The record binds the file's sha256.
 5. **Host canary.** Move or delete `/tmp/x` (your file, dated 2026-12-05). The D1 suite uses that fixed path as an injection canary, and its
@@ -101,6 +101,7 @@ agent_img=ghcr.io/jlaska/herdrnetes-exec@sha256:b70f90a6fc045d45cdef4642e00fa188
 counter_img=ghcr.io/jlaska/herdrnetes-exec@sha256:1887e03a35d4d5189600bb14e9358c0a8adfd2a53fc1f153026f1a3d1b19a57c
 provider=exp008d-<RUN>-anthropic
 profile=claude-code-exp008c
+carry_from=none
 d2_owner_checklist_complete=key-revoked,spend-confirmed,authentik-app-password-removed,membership-removed,gateway-generation-checked,t8-vii-counts-recorded,cli-logged-out
 budget_usd=2
 stop_usd=1.60
@@ -121,6 +122,22 @@ sb_expected_exe=/usr/bin/bash:/usr/local/bin/counter.sh
 
 Write `d2_owner_checklist_complete` only when all seven items in section 2 are actually done. It is your attestation, and the harness cannot
 verify it.
+
+**`carry_from` (round 12; owner decision 2026-12-09; 32 keys in all).** Always present. `none` is the template above (the run's own provider, created at B15). To reuse the provider and profile left by an
+earlier RUN (for example `1208-2000`), set both lines below and change nothing else:
+
+```
+provider=exp008d-<carry_from>-anthropic
+carry_from=<carry_from>
+```
+
+`<carry_from>` is `MMDD-HHMM` of the earlier RUN, never the current RUN. The harness refuses every other combination, at the offline pre-check and live: `record:mismatch-carry_from` (malformed, or equal to the RUN),
+`record:mismatch-provider` (carry with any provider other than `exp008d-<carry_from>-anthropic`; `none` with any provider other than `exp008d-<RUN>-anthropic`), `record:missing-carry_from`, `record:duplicate-carry_from`.
+Under carry the steps differ as follows. B12: recreate the Herdr Secret from your saved file (your own script, outside the repository). B15 is skipped: the provider and profile already exist; run
+`owner-provider-e1.sh <carry_from> list` and check both names are listed (the harness verifies them at `pre` and `scan0` and STOPs with `fail:carried-provider-absent` otherwise). B25: delete them with
+`owner-provider-e1.sh <carry_from> delete` (that script reads no evidence tree for `list` or `delete`, so it works after the earlier RUN was cleaned up), then `list`. B27: revocation as usual, at the end.
+`pre` prints `baseline=clean` and records `carried=provider:exp008d-<carry_from>-anthropic,profile:claude-code-exp008c`; `final` records `carried-deleted` (expected) or `carried-present` (INCOMPLETE, pending your deletion).
+The earlier RUN's global STOP rule is unchanged: it gets only `cleanup`, `final` and `report`.
 
 **`<RUN>`** is `MMDD-HHMM`, chosen by you, and is the same in the record, the authorization text, every harness call and the owner provider
 script. It names the run namespace, the two sandboxes and the provider. Pick it when you are ready to start. The OD-7 control

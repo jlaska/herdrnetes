@@ -77,7 +77,7 @@ e1_run_step() {
   case $1 in t5b) [ -e "$E/done-t4a" ] || fail "run t4a first" ;; t4b) [ -e "$E/done-t5b" ] || fail "run t5b first (D-T4b acts on H_B)" ;; t8) [ -e "$E/done-t4b" ] || fail "run t4b first" ;; esac
   case $1 in
   pre) step_pre; e1_baseline_check ;; apply) step_apply ;; net) step_net ;; idp) step_idp ;; herdr) step_herdr ;;
-  scan0) once scan0; e1_as agent d2_step_scan0 ;;
+  scan0) once scan0; e1_step_scan0 ;;
   create-b) e1_step_create counter ;; create-a) e1_step_create agent ;;
   attach) e1_step_attach ;; r1pre) e1_step_r1pre ;;
   t4a) once t4a; e1_event D-T4a graceful ;;

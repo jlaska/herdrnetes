@@ -59,7 +59,7 @@ rec() { # rec [key=value ...]: the record E2 needs for this fixture, then overri
     echo scope=pre,apply,net,idp,herdr,scan0,create-b,create-a,attach,r1pre,t4a,t5b,t4b,t8,cleanup,final,report; echo events=D-T4a,D-T5b,D-T4b
     echo "img_ha=$(sed -n 's/^IMG_HA=//p' "$H/site-d1.env")"; echo "img_hb=$(sed -n 's/^IMG_HB=//p' "$H/site-d1.env")"; echo "img_hb2=$(sed -n 's/^IMG_HB2=//p' "$H/site-d1.env")"
     echo "agent_img=$AIMG"; echo "counter_img=$CIMG"; echo "provider=exp008d-$R-anthropic"
-    echo profile=claude-code-exp008c
+    echo profile=claude-code-exp008c; echo carry_from=none
     echo d2_owner_checklist_complete=key-revoked,spend-confirmed,authentik-app-password-removed,membership-removed,gateway-generation-checked,t8-vii-counts-recorded,cli-logged-out
     echo budget_usd=2; echo stop_usd=1.60; echo console_cap_usd=5; echo step_sleep=2; echo steps_max=250; echo wall_max_s=21600; echo h_a_approved=1
     echo "sa_sandbox=exp008d-$R-a"; echo sa_role=agent; echo sa_expected_key_form=placeholder; echo sa_expected_exe=/usr/local/bin/claude
@@ -108,6 +108,21 @@ for kv in stop_usd=1.80 budget_usd=3 wall_max_s=5400 h_a_approved=0 scope=pre..t
   site_sha256=$(printf '2%.0s' {1..64}) d2_owner_checklist_complete=key-revoked "provider=exp008d-0101-0101-anthropic" workspace=default; do
   rec "$kv"; chk "record mismatch ${kv%%=*} is refused" "approval-precheck: record:mismatch-${kv%%=*}" "$(pc $R)"
 done
+echo "-- provider carry-over (record key carry_from; owner decision 2026-12-09)"
+CR_=1121-0900
+if [ "$clean" = 1 ]; then
+  rec carry_from=$CR_ "provider=exp008d-$CR_-anthropic"; chk "carry_from=<other RUN> with provider exp008d-<carry_from>-anthropic is ok (live start-up, bound provider)" "approval-precheck: ok" "$(pc $R)"
+fi
+rec carry_from=$R "provider=exp008d-$R-anthropic"; chk "carry_from equal to the RUN is refused" "approval-precheck: record:mismatch-carry_from" "$(pc $R)"
+rec carry_from=$R "provider=exp008d-$CR_-anthropic"; chk "carry_from equal to the RUN with a carried-style provider is refused" "approval-precheck: record:mismatch-carry_from" "$(pc $R)"
+for bad_ in 1121-090 11210900 abc 1121-0900x " 1121-0900" NONE 1121-0900,1122-0900 none1; do
+  rec "carry_from=$bad_"; chk "malformed carry_from '$bad_' is refused" "approval-precheck: record:mismatch-carry_from" "$(pc $R)"; done
+rec carry_from=$CR_; chk "carry_from=<RUN> with the run's own provider is refused" "approval-precheck: record:mismatch-provider" "$(pc $R)"
+rec carry_from=none "provider=exp008d-$CR_-anthropic"; chk "carry_from=none with a carried-style provider is refused" "approval-precheck: record:mismatch-provider" "$(pc $R)"
+rec carry_from=$CR_ "provider=exp008d-0101-0101-anthropic"; chk "carry with a provider of a third RUN is refused" "approval-precheck: record:mismatch-provider" "$(pc $R)"
+rec; sed -i '/^carry_from=/d' "$H/owner-approval-e1"; chk "a record without carry_from is refused (32 keys are required)" "approval-precheck: record:missing-carry_from" "$(pc $R)"
+rec; echo carry_from=none >>"$H/owner-approval-e1"; chk "a duplicated carry_from is refused" "approval-precheck: record:duplicate-carry_from" "$(pc $R)"
+rec
 # live E2 RUN 1208-1500: the gateway refused the 25- and 23-character names; the offline pre-check names the length, not a generic mismatch
 rec "sb_sandbox=exp009e-$R-counter"; chk "an over-long (25-character) counter sandbox name is refused with the length reason" "approval-precheck: record:sandbox-name-too-long-sb_sandbox" "$(pc $R)"
 rec "sa_sandbox=exp009e-$R-agent"; chk "an over-long (23-character) agent sandbox name is refused with the length reason" "approval-precheck: record:sandbox-name-too-long-sa_sandbox" "$(pc $R)"

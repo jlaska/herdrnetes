@@ -236,6 +236,7 @@ e1_init() {
     e1_sbx_name_len_ok "${E1_SBXN[$r]}" || { echo "lib-e1.sh: fail:sandbox-name-too-long (limit $E1_SBX_NAME_MAX)" >&2; return 2; }
     e1_sbx_name_attach_ok "${E1_SBXN[$r]}" || { echo "lib-e1.sh: fail:sandbox-name-not-attachable (hn-attach accepts ${E1_ATTACH_PREFIX}[a-z0-9-]{1,$E1_ATTACH_REST_MAX} only)" >&2; return 2; }; done
   readonly -A E1_SBXN
+  E1_CARRY=$(e1_carry_from); readonly E1_CARRY   # before d2_init: D2_PROVIDER is the bound provider
   for r in $E1_ROLES; do mkdir -p "$E/sbx/$r/obs" && chmod 700 "$E/sbx" "$E/sbx/$r" "$E/sbx/$r/obs" || return 2; printf 'run=%s\nsandbox=%s\nrole=%s\n' "$RUN" "${E1_SBXN[$r]}" "$r" >"$E/sbx/$r/meta"; done
   e1_as agent d2_init || return 2
   e1_counter_img_load || return 2
@@ -338,7 +339,7 @@ _e1_O_create() {
   done
   case $role in
   agent) [ "$np" = 1 ] && [ "${7:-}" = --from ] && [ "${8:-}" = "$AGENT_IMG" ] && [ "${9:-}" = --provider ] && [ "${10:-}" = "$D2_PROVIDER" ] \
-      && [[ ${10} =~ ^exp008d-[0-9]{4}-[0-9]{4}-anthropic$ ]] || { refuse "O sandbox create (agent: exactly one run-bound --provider $D2_PROVIDER right after --from <agent image>)"; return 97; } ;;
+      && [[ ${10} =~ ^exp008d-[0-9]{4}-[0-9]{4}-anthropic$ ]] || { refuse "O sandbox create (agent: exactly one run-bound --provider $D2_PROVIDER right after --from <agent image>$([ "${E1_CARRY:-none}" = none ] || echo "; bound by carry_from=$E1_CARRY"))"; return 97; } ;;
   counter) [ "$np" = 0 ] && [ "${7:-}" = --from ] && [ "${8:-}" = "$COUNTER_IMG" ] || { refuse "O sandbox create (counter: --from <counter image> and no --provider)"; return 97; }
     dry || [ "$(e1_counter_img_verdict "$8")" = ok ] || { refuse "O sandbox create (counter: $(e1_counter_img_verdict "$8"); OD-9f needs the published EXP-009 counter digest)"; return 97; } ;;
   esac
@@ -362,16 +363,40 @@ readonly E1_BIND_KEYS='sa_sandbox sa_role sa_expected_key_form sa_expected_exe s
 # OD-9g (b) (owner, 2026-12-05, #79): reuse of workspace exp008d requires the owner's attestation that the outstanding D2 owner checklist
 # items are complete; the record must carry exactly this value.
 readonly E1_D2_OWNER_CHECKLIST='key-revoked,spend-confirmed,authentik-app-password-removed,membership-removed,gateway-generation-checked,t8-vii-counts-recorded,cli-logged-out'
-readonly E1_KEYS="run revision context kube_system_uid site_sha256 workspace scope events img_ha img_hb img_hb2 agent_img counter_img provider profile budget_usd stop_usd console_cap_usd step_sleep steps_max wall_max_s h_a_approved d2_owner_checklist_complete $E1_BIND_KEYS"
+readonly E1_KEYS="run revision context kube_system_uid site_sha256 workspace scope events img_ha img_hb img_hb2 agent_img counter_img provider profile carry_from budget_usd stop_usd console_cap_usd step_sleep steps_max wall_max_s h_a_approved d2_owner_checklist_complete $E1_BIND_KEYS"
 d1_full_approval_ok() { local f=$HX/owner-approval-e1; [ -s "$f" ] && [ "$(head -n 1 "$f")" = "$E1_HDR" ] && grep -q -x -F "run=$RUN" "$f"; }
 # e1_bind_want <key>: the only value a record may carry for a per-sandbox binding key
 e1_bind_want() {
   local s=${1%%_*} k=${1#*_} r; case $s in sa) r=agent ;; sb) r=counter ;; *) return 1 ;; esac
   case $k in sandbox) e1_sbx_name "$r" ;; role) echo "$r" ;; expected_key_form) e1_role_form "$r" ;; expected_exe) e1_role_exe "$r" ;; *) return 1 ;; esac
 }
+# Provider carry-over (owner decision 2026-12-09, #70/#87). The record key `carry_from` is `none` or the RUN (MMDD-HHMM, never the current RUN)
+# whose provider exp008d-<carry_from>-anthropic and profile claude-code-exp008c are reused. The record's `provider` must be exactly the BOUND
+# provider derived from it. E1_CARRY (set once by e1_init from the same record in live mode) and D2_PROVIDER (the bound provider) follow.
+# e1_carry_bound <carry_from value>: the bound provider for a well-formed value; nothing for a malformed one or the current RUN
+e1_carry_bound() {
+  if [ "$1" = none ]; then echo "exp008d-$RUN-anthropic"
+  elif [[ $1 =~ ^[0-9]{4}-[0-9]{4}$ ]] && [ "$1" != "$RUN" ]; then echo "exp008d-$1-anthropic"; fi
+}
+# e1_carry_from: none, or the carried RUN. live: from the record (exactly one well-formed line). Offline tests only (stub-exec or dry-run with
+# D1_TESTING=1 and KUBECONFIG=/dev/null): from $HX/e1-carry-test. A malformed or missing value yields none here; the approval gate then
+# refuses the record (record:mismatch-carry_from / record:missing-carry_from), so a bad value never reaches a step.
+e1_carry_from() {
+  local f v
+  case ${D1_MODE:-} in
+  live) f=$HX/owner-approval-e1 ;;
+  stub-exec | dry-run) { [ "${D1_TESTING:-}" = 1 ] && [ "${KUBECONFIG:-}" = /dev/null ]; } || { echo none; return 0; }; f=$HX/e1-carry-test ;;
+  *) echo none; return 0 ;;
+  esac
+  { [ ! -L "$f" ] && [ -f "$f" ] && [ "$(grep -c '^carry_from=' "$f")" = 1 ]; } || { echo none; return 0; }
+  v=$(sed -n 's/^carry_from=//p' "$f")
+  if [ "$v" != none ] && [ -n "$(e1_carry_bound "$v")" ]; then echo "$v"; else echo none; fi
+}
+# the D2 overlay derives D2_PROVIDER from this function (d2_init, readonly); E1 binds it to the record's provider. experiments/exp-008 is untouched.
+d2_provider_name() { if [ "${E1_CARRY:-none}" = none ]; then echo "exp008d-$RUN-anthropic"; else echo "exp008d-$E1_CARRY-anthropic"; fi; }
 # e1_approval_check <file> <rev> <site-sha256>: pure. Prints ok or ONE reason code (never record content).
 e1_approval_check() {
-  local f=$1 rev=$2 sh=$3 buf k v line seen=" " n=0 want
+  local f=$1 rev=$2 sh=$3 buf k v line seen=" " n=0 want cf bound
   [ -n "$f" ] && [ ! -L "$f" ] && [ -f "$f" ] || { echo record:missing-or-not-regular; return 1; }
   [ "$(stat -c %u "$f")" = "$(id -u)" ] || { echo record:owner; return 1; }
   [ $((8#$(stat -c %a "$f") & 8#022)) = 0 ] || { echo record:group-or-world-writable; return 1; }
@@ -381,6 +406,9 @@ e1_approval_check() {
   ! LC_ALL=C grep -q '[^ -~]' <<<"${buf%$'\n'}" && [ "${buf: -1}" = $'\n' ] || { echo record:characters; return 1; }
   [ "$(head -n 1 <<<"$buf")" = "$E1_HDR" ] || { echo record:header; return 1; }
   [[ $rev =~ ^[0-9a-f]{40}$ ]] && [[ $sh =~ ^[0-9a-f]{64}$ ]] || { echo record:bad-binding-input; return 1; }
+  # carry_from first: it fixes the bound provider. Absent: the missing-key reason comes at the end; malformed or equal to RUN: refused here
+  cf=$(sed -n 's/^carry_from=//p' <<<"${buf%$'\n'}" | head -n 1); bound=$(e1_carry_bound "${cf:-none}")
+  [ -n "$bound" ] || { echo record:mismatch-carry_from; return 1; }
   while IFS= read -r line; do
     n=$((n + 1)); [ "$n" = 1 ] && continue
     [[ $line =~ ^([a-z_0-9]+)=(.+)$ ]] || { echo record:line-format; return 1; }
@@ -391,7 +419,7 @@ e1_approval_check() {
     run) want=$RUN ;; revision) want=$rev ;; context) want=${CTX:-} ;; kube_system_uid) want=${PIN_KUBE_SYSTEM_UID:-} ;; site_sha256) want=$sh ;;
     workspace) want=$WS ;; scope) want=$E1_SCOPE ;; events) want=$E1_EVENTS ;; img_ha) want=${IMG_HA:-} ;; img_hb) want=${IMG_HB:-} ;; img_hb2) want=${IMG_HB2:-} ;;
     agent_img) want=$AGENT_IMG ;; counter_img) want=$COUNTER_IMG; [ "$(e1_counter_img_verdict "$COUNTER_IMG")" = ok ] || { echo "record:$(e1_counter_img_verdict "$COUNTER_IMG" | sed 's/^fail://')"; return 1; } ;;
-    d2_owner_checklist_complete) want=$E1_D2_OWNER_CHECKLIST ;; provider) want=$D2_PROVIDER ;; profile) want=$D2_PROFILE ;;
+    d2_owner_checklist_complete) want=$E1_D2_OWNER_CHECKLIST ;; provider) want=$bound ;; profile) want=$D2_PROFILE ;; carry_from) want=${cf:-none} ;;
     budget_usd) want=$D2_BUDGET_USD ;; stop_usd) want=$D2_STOP_USD ;; console_cap_usd) want=$D2_CONSOLE_CAP_USD ;; step_sleep) want=$D2_STEP_SLEEP ;;
     steps_max) want=$D2_STEPS_MAX ;; wall_max_s) want=$D2_WALL_MAX ;;
     h_a_approved) want=1 ;;   # E1 always runs D-T5b from the H_A baseline (design 3.2)
@@ -421,6 +449,8 @@ e1_approval_gate() { # live: every binding against this checkout, the site file 
   [ ! -L "$HX/site-d1.env" ] && [ -f "$HX/site-d1.env" ] || { echo site:missing; return 1; }
   sh=$(sha256sum <"$HX/site-d1.env" | cut -c1-64)
   e1_approval_check "$HX/owner-approval-e1" "$rev" "$sh" >/dev/null || { e1_approval_check "$HX/owner-approval-e1" "$rev" "$sh"; return 1; }
+  # the carry value (and so the bound provider) was read at start-up: the record must still say the same
+  [ "$(e1_carry_from)" = "${E1_CARRY:-none}" ] || { echo record:carry_from-changed-after-init; return 1; }
 }
 # e1_bind_load: the per-sandbox bindings. live: from the verified record only. dry-run/stub-exec: the fixed table; under the offline tests
 # only (D1_TESTING=1, KUBECONFIG=/dev/null, stub-exec) $HX/e1-binding-test may override single keys, to drive the binding STOPs end to end.
@@ -714,6 +744,8 @@ e1_sandbox_count_check() { # STOP when the workspace lists a sandbox of this run
 e1_provider_check() { # STOP when the mid listing holds a provider of this run other than the approved one (a second provider)
   dry && return 0
   local x; x=$(grep -E "^exp008d-$RUN-" "$1" 2>/dev/null | grep -v -x -F "$D2_PROVIDER")
+  # under carry the bound provider belongs to another RUN: any other run-shaped provider (this run's own included) is a second provider too
+  [ "$E1_CARRY" = none ] || x="$x$(grep -x -E 'exp008d-[0-9]{4}-[0-9]{4}-anthropic' "$1" 2>/dev/null | grep -v -x -F "$D2_PROVIDER" | grep -v -x -E "exp008d-$RUN-anthropic")"
   [ -z "$x" ] || { echo "fail:unexpected-provider ($(tr '\n' ' ' <<<"$x"))" >"$E/obs/e1-provider"; stop "create-a refused: fail:unexpected-provider: a second provider of this run is listed ($(tr '\n' ' ' <<<"$x"))"; }
 }
 e1_kata_passed() { dry || grep -qx 'verdict=pass' "$E/sbx/$1/obs/kata-gate.txt" 2>/dev/null; }
@@ -726,7 +758,7 @@ e1_kata_passed() { dry || grep -qx 'verdict=pass' "$E/sbx/$1/obs/kata-gate.txt" 
 # StatefulSet with its home PVC) and the owner's provider/profile step;
 # scan0 re-checks only that the run provider does not yet exist. The baseline is therefore a snapshot from before those steps.
 e1_baseline_check() {
-  local d=$E/inv/pre f=$E/obs/baseline-check.txt why='' x
+  local d=$E/inv/pre f=$E/obs/baseline-check.txt why='' x carried='' cprof=''
   if dry; then echo "baseline=dry-run-not-measured" >"$f"; return 0; fi
   for x in sandboxes sandbox-crs namespaces pvs providers profiles; do [ -r "$d/$x.txt" ] || why="$why unverifiable:$x-listing-missing"; done
   if [ -z "$why" ]; then
@@ -743,10 +775,20 @@ e1_baseline_check() {
     grep -q -E 'exp008d--|/exp008d-[0-9]{4}-[0-9]{4}|exp009e-|e9-[0-9]{4}-[0-9]{4}-[ac]([^[:alnum:]-]|$)' "$d/sandbox-crs.txt" && why="$why leftover-sandbox-cr"
     grep -q -E 'herdrnetes-exp008d-' "$d/namespaces.txt" && why="$why leftover-run-namespace"
     grep -q -E 'herdrnetes-exp008d-|workspace-exp008d--' "$d/pvs.txt" && why="$why leftover-pvc"
-    grep -q -E '^exp008d-[0-9]{4}-[0-9]{4}-anthropic$' "$d/providers.txt" && why="$why leftover-run-provider"
-    awk -v n="$D2_PROFILE" '{for (i = 1; i <= NF; i++) if ($i == n) f = 1} END {exit !f}' "$d/profiles.txt" && why="$why leftover-profile"
+    if [ "$E1_CARRY" = none ]; then
+      grep -q -E '^exp008d-[0-9]{4}-[0-9]{4}-anthropic$' "$d/providers.txt" && why="$why leftover-run-provider"
+      awk -v n="$D2_PROFILE" '{for (i = 1; i <= NF; i++) if ($i == n) f = 1} END {exit !f}' "$d/profiles.txt" && why="$why leftover-profile"
+    else
+      # provider carry-over (record carry_from): exactly the carried provider and, if present, the D2 profile may exist; everything else as above
+      grep -q -x -F "$D2_PROVIDER" "$d/providers.txt" && carried="provider:$D2_PROVIDER" || why="$why carried-provider-absent"
+      grep -q -E '^exp008d-[0-9]{4}-[0-9]{4}-anthropic$' <(grep -v -x -F "$D2_PROVIDER" "$d/providers.txt") && why="$why leftover-run-provider"
+      awk -v n="$D2_PROFILE" '{for (i = 1; i <= NF; i++) if ($i == n) f = 1} END {exit !f}' "$d/profiles.txt" && cprof="profile:$D2_PROFILE" || cprof="profile:none"
+    fi
   fi
-  { echo "run=$RUN workspace=$WS basis=inv/pre (D1/D2 inventory; read-only)"; echo "findings=${why:-none}"; echo "baseline=$([ -z "$why" ] && echo clean || echo not-clean)"; } >"$f"
+  { echo "run=$RUN workspace=$WS basis=inv/pre (D1/D2 inventory; read-only)"; echo "findings=${why:-none}"
+    [ "$E1_CARRY" = none ] || { echo "carry_from=$E1_CARRY"; echo "carried=${carried:-provider:absent},${cprof:-profile:unverified}"; }
+    echo "baseline=$([ -z "$why" ] && echo clean || echo not-clean)"; } >"$f"
+  case $why in *carried-provider-absent*) stop "pre: fail:carried-provider-absent: carry_from=$E1_CARRY promised provider $D2_PROVIDER in workspace $WS and it is not listed (other findings:${why/ carried-provider-absent/}); nothing was created" ;; esac
   [ -z "$why" ] || stop "pre: fail:baseline-not-clean:${why# } (OD-9g: workspace $WS is reused only from a clean baseline; owner inspection, nothing was created)"
 }
 # e1_final_probe: round 7. The final accounting is an AUTHENTICATED inventory: the residue inventory and inv/final-<k> list through the operator
@@ -1537,6 +1579,7 @@ e1_restoration_report() {
 }
 e1_step_report() {
   local r f
+  [ "$E1_CARRY" = none ] || echo "e1: provider carry-over: carry_from=$E1_CARRY (bound provider $D2_PROVIDER; profile $D2_PROFILE); carried objects: $(cat "$E/obs/carried-restoration.txt" 2>/dev/null | tr '\n' ';')"
   echo "events:"; [ -r "$E/events.tsv" ] && cat "$E/events.tsv"
   for r in $E1_ROLES; do
     e1_use "$r"
@@ -1567,6 +1610,76 @@ e1_step_report() {
   if dry; then echo "e1: cross-sandbox R1 check (recorded only): dry-run, not measured"
   elif [ -s "$E/obs/r1-foreign-flags.txt" ]; then echo "e1: FLAG (recorded only): probe-shaped records inside the other sandbox's window, or overlapping windows: $(tr '\n' ';' <"$E/obs/r1-foreign-flags.txt")"
   else echo "e1: cross-sandbox R1 check (recorded only): no probe-shaped record inside the other sandbox's windows; per-sandbox logs scoping remains a hypothesis"; fi
+}
+
+# ---------------------------------------------------------------- provider carry-over: scan0, restoration (owner decision 2026-12-09)
+# Only when the record says carry_from=<RUN>. With carry_from=none every function below delegates to the unchanged D1/D2 code.
+# e1_step_scan0: S0 under carry. D2's scan0 stops when D2_PROVIDER already exists (the OC-3b order check); under carry the bound provider
+# MUST exist (it is carried from an earlier RUN) and no other run-shaped provider may, this run's own included.
+e1_step_scan0() {
+  [ "$E1_CARRY" != none ] || { e1_as agent d2_step_scan0; return; }
+  e1_as agent e1_scan0_carry
+}
+e1_scan0_carry() {
+  local x
+  d2_lists "$E/inv/s0"
+  if ! dry; then
+    ! grep -q '^ERROR ' "$E/inv/s0/providers.txt" || stop "scan0: provider list failed (carried provider unverifiable)"
+    grep -q -x -F "$D2_PROVIDER" "$E/inv/s0/providers.txt" || stop "scan0: fail:carried-provider-absent: carry_from=$E1_CARRY promised provider $D2_PROVIDER and it is not listed"
+    x=$(grep -x -E 'exp008d-[0-9]{4}-[0-9]{4}-anthropic' "$E/inv/s0/providers.txt" | grep -v -x -F "$D2_PROVIDER")
+    [ -z "$x" ] || stop "scan0: fail:unexpected-provider: a provider other than the carried one is listed ($(tr '\n' ' ' <<<"$x"))"
+  fi
+  d2_scan S0
+}
+# e1_carried_state <providers|profiles> <name> <basis dir under inv/>: the carried object between inv/pre and a later inventory. Prints
+#   carried-as-pre   present in both (the original cleanup verdict: the owner has not deleted it yet)
+#   carried-deleted  absent at the basis (the expected end state at `final`, after owner-provider-e1.sh <carry_from> delete)
+#   carried-present  still present at a final basis (not a silent pass: the verdict shows INCOMPLETE pending-owner-delete)
+#   UNEXPECTED... / UNVERIFIABLE...  anything else, including any OTHER row of the same listing that differs from pre
+e1_carried_state() {
+  local k=$1 n=$2 b=$3 pre=$E/inv/pre/$1.txt post=$E/inv/$3/$1.txt
+  [ -r "$pre" ] && [ -r "$post" ] || { echo "UNVERIFIABLE reason=list-missing"; return 0; }
+  ! grep -q '^ERROR ' "$pre" "$post" || { echo "UNVERIFIABLE reason=list-failed"; return 0; }
+  e1_listed "$pre" "$n" || { echo "UNVERIFIABLE reason=carried-$k-not-in-pre"; return 0; }
+  cmp -s <(e1_rows_without "$pre" "$n") <(e1_rows_without "$post" "$n") || { echo "UNEXPECTED reason=$k-changed-besides-carried"; return 0; }
+  if e1_listed "$post" "$n"; then if [ "$b" = post ]; then echo carried-as-pre; else echo carried-present; fi
+  elif [ "$b" = post ]; then echo "UNEXPECTED reason=carried-$k-absent-at-cleanup"
+  else echo carried-deleted; fi
+}
+e1_listed() { awk -v n="$2" '{for (i = 1; i <= NF; i++) if ($i == n) f = 1} END {exit !f}' "$1"; }
+e1_rows_without() { awk -v n="$2" 'NF {for (i = 1; i <= NF; i++) if ($i == n) next; $1 = $1; print}' "$1"; }
+# the D2 name check, carried names only (provider; the profile when inv/pre lists it); the verdict script then sees the D2 vocabulary
+e1_carry_names_is() { # <name> <kind>
+  [ "$E1_CARRY" != none ] && ! dry || return 1
+  case $2 in providers) [ "$1" = "$D2_PROVIDER" ] ;; profiles) [ "$1" = "$D2_PROFILE" ] && e1_listed "$E/inv/pre/profiles.txt" "$1" ;; *) return 1 ;; esac
+}
+_e1_keep d2x d2_names || return 2 2>/dev/null || exit 2
+d2_names() { # d2_names <name> <kind> [basis]
+  local s
+  e1_carry_names_is "$1" "$2" 2>/dev/null || { d2x_d2_names "$@"; return; }
+  s=$(e1_carried_state "$2" "$1" "${3:-post}")
+  case $s in carried-as-pre | carried-deleted) echo removed ;; carried-present) echo present-owner-delete-pending ;; *) echo "$s" ;; esac
+}
+# restoration_verdict under carry: the D2 verdict with the carried objects' state shown explicitly. The original verdict file is untouched
+# (obs/carried-restoration.txt records it); the final accounting line gets ` carried=provider:<name>:<state>,profile:<name>:<state>`.
+_e1_keep d2x restoration_verdict || return 2 2>/dev/null || exit 2
+restoration_verdict() {
+  local sealed=0 rc fk fmax=0 f2 b out ps pf ln
+  if [ "$E1_CARRY" = none ] || dry; then d2x_restoration_verdict; return; fi
+  d2_sealed && sealed=1
+  d2x_restoration_verdict; rc=$?
+  if [ "$sealed" = 1 ]; then
+    for f2 in "$E"/obs/restoration-final-*.txt; do fk=${f2##*/restoration-final-}; fk=${fk%.txt}; [[ $fk =~ ^[1-9][0-9]*$ ]] && [ "$fk" -gt "$fmax" ] && fmax=$fk; done
+    [ "$fmax" -gt 0 ] || return "$rc"
+    b=final-$fmax out=$E/obs/restoration-final-$fmax.txt
+  else b=post out=; fi
+  ps=$(e1_carried_state providers "$D2_PROVIDER" "$b")
+  if e1_listed "$E/inv/pre/profiles.txt" "$D2_PROFILE"; then pf=$(e1_carried_state profiles "$D2_PROFILE" "$b"); else pf=not-carried-absent-at-pre; fi
+  ln=$(echo "carried=provider:$D2_PROVIDER:$ps,profile:$D2_PROFILE:$pf" | tr ' ' '_')
+  echo "carry_from=$E1_CARRY basis=inv/$b $ln" >>"$E/obs/carried-restoration.txt"
+  [ -z "$out" ] || sed -i "s|^final_accounting=.*|& $ln|" "$out"
+  echo "e1: carried objects at inv/$b: $ln"
+  return "$rc"
 }
 
 # ---------------------------------------------------------------- loader robustness (review S6): drop every loaded definition E1 never reaches
