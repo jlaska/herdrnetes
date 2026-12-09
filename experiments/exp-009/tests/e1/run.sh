@@ -143,7 +143,7 @@ rec() { # rec <file> [key=value | -key | +line ...]: a correct record, then over
   local f=$1; shift
   { echo E1-approved-by-owner; echo run=$RUNID; echo revision=$(printf 'e%.0s' {1..40}); echo context=ctx; echo kube_system_uid=uid-ks; echo site_sha256=$(printf 'f%.0s' {1..64}); echo workspace=exp008d
     echo scope=pre,apply,net,idp,herdr,scan0,create-b,create-a,attach,r1pre,t4a,t5b,t4b,t8,cleanup,final,report; echo events=D-T4a,D-T5b,D-T4b
-    echo img_ha=$IA; echo img_hb=$IB; echo img_hb2=$IB2; echo agent_img=$AIMG; echo counter_img=$TIMG; echo provider=$PROV; echo profile=claude-code-exp008c
+    echo img_ha=$IA; echo img_hb=$IB; echo img_hb2=$IB2; echo agent_img=$AIMG; echo counter_img=$TIMG; echo provider=$PROV; echo profile=claude-code-exp008c; echo carry_from=none
     echo d2_owner_checklist_complete=key-revoked,spend-confirmed,authentik-app-password-removed,membership-removed,gateway-generation-checked,t8-vii-counts-recorded,cli-logged-out
     echo budget_usd=2; echo stop_usd=1.60; echo console_cap_usd=5; echo step_sleep=2; echo steps_max=250; echo wall_max_s=21600; echo h_a_approved=1
     echo sa_sandbox=$SA; echo sa_role=agent; echo sa_expected_key_form=placeholder; echo sa_expected_exe=/usr/local/bin/claude
@@ -152,7 +152,7 @@ rec() { # rec <file> [key=value | -key | +line ...]: a correct record, then over
   chmod 600 "$f"; }
 ac() { L1 dry-run "CTX=ctx; e1_approval_check '$1' $(printf 'e%.0s' {1..40}) $(printf 'f%.0s' {1..64})" 2>&1 | tail -n 1; }
 rec "$SC/a.ok"; chk "a complete, matching E1 record is ok" ok "$(ac "$SC/a.ok")"
-chk "the record binds 31 keys" 31 "$(($(grep -c . "$SC/a.ok") - 1))"
+chk "the record binds 32 keys (31 + carry_from)" 32 "$(($(grep -c . "$SC/a.ok") - 1))"
 rec "$SC/a.x" -d2_owner_checklist_complete; chk "OD-9g (b): a record without the D2 owner checklist attestation is refused" record:missing-d2_owner_checklist_complete "$(ac "$SC/a.x")"
 rec "$SC/a.x" d2_owner_checklist_complete=key-revoked,spend-confirmed; chk "OD-9g (b): a partial attestation is refused" record:mismatch-d2_owner_checklist_complete "$(ac "$SC/a.x")"
 rec "$SC/a.x" counter_img=$PHIMG; chk "OD-9f: a record binding the placeholder digest is refused (it does not match the bound image)" record:mismatch-counter_img "$(ac "$SC/a.x")"
@@ -780,6 +780,7 @@ for m in stderr-rc0 oidc-stdout indented-error; do printf '%s' "$m" >"$SIM/h/fai
 rm -f "$SIM/h/fail-sandbox-list"; r=$(runstep final); CO=$(cat "$SC/step.out")
 chk "final with a working operator listing completes (rc 0)" 0 "$r"; chk "  ...restoration-final-1 written" 1 "$(finr)"; chk "  ...inv/final-1 claimed" 1 "$(fin)"
 has "  ...PASS-class final accounting: matches-pre" "final_accounting=restoration=matches-pre" "$(cat "$Ee/obs/restoration-final-1.txt")"
+hasnt "  ...no carried= suffix on the non-carry path (carry_from=none)" "carried=" "$(cat "$Ee/obs/restoration-final-1.txt")"
 chk "  ...the sealed original verdict is still untouched" "$O0" "$(cat "$Ee/obs/restoration.txt")"
 F1=$(cat "$Ee/obs/restoration-final-1.txt"); I1=$(cat "$Ee/inv/final-1/sandboxes.txt"); rm -rf "$SC/snap-final1"; cp -a "$Ee/inv/final-1" "$SC/snap-final1"; RES1=$(cksum <"$Ee/obs/residue.txt")
 touch "$SIM/h/fail-sandbox-list"; r=$(runstep final); RF=$(cat "$SC/step.out")
@@ -859,6 +860,109 @@ for rr in 0101-0000 1231-2359; do out=$("${DRYENV[@]}" "$E1D/stagee1.sh" $rr all
   mx=$(grep -o -E -- '--name [^ ]+' "$DRYHX/run-e1/$rr/e/transcript.txt" | awk '{ if (length($2) > m) m = length($2) } END { print m + 0 }')
   [ "$mx" -gt 0 ] && [ "$mx" -le 19 ] && ok "  ...every sandbox name in its transcript is within 19 characters (longest $mx)" || bad "  transcript name length $mx"
   chk "  ...nothing refused" 0 "$(grep -c . "$DRYHX/run-e1/$rr/e/refused.log")"; done
+
+echo "== 13. provider carry-over across RUNs (record key carry_from; owner decision 2026-12-09, #70, #87)"
+CRUN=1121-0900 CPROV=exp008d-1121-0900-anthropic CPROF=claude-code-exp008c
+carry() { printf 'carry_from=%s\n' "${1:-$CRUN}" >"$HXD/e1-carry-test"; }   # offline hook: honoured only with D1_TESTING=1, KUBECONFIG=/dev/null and stub-exec|dry-run
+carry_ready() { echo "$CPROV" >"$SIM/a/providers"; printf 'ID TYPE\n%s agent\n' "$CPROF" >"$SIM/a/profiles"; }
+# (a) the record layer (function level; the live gate and the owner pre-check run the same e1_approval_check)
+rec "$SC/c.ok" carry_from=$CRUN provider=$CPROV; chk "carry record (carry_from=<other RUN>, provider exp008d-<carry_from>-anthropic) is ok" ok "$(ac "$SC/c.ok")"
+chk "...it binds 32 keys" 32 "$(($(grep -c . "$SC/c.ok") - 1))"
+rec "$SC/c.x" carry_from=$RUNID provider=$PROV; chk "carry_from equal to the current RUN is refused (even with the run's own provider)" record:mismatch-carry_from "$(ac "$SC/c.x")"
+rec "$SC/c.x" carry_from=$RUNID provider=$CPROV; chk "carry_from equal to the current RUN with a carried-style provider is refused" record:mismatch-carry_from "$(ac "$SC/c.x")"
+for b_ in 1121-090 11210900 abc 1121-0900x 1121-09000 none1 NONE 1121-0900,1122-0900 'a b'; do
+  rec "$SC/c.x" "carry_from=$b_" provider=$CPROV; chk "malformed carry_from '$b_' is refused" record:mismatch-carry_from "$(ac "$SC/c.x")"; done
+rec "$SC/c.x" carry_from=$CRUN; chk "carry with the run's own provider (not the carried one) is refused" record:mismatch-provider "$(ac "$SC/c.x")"
+rec "$SC/c.x" carry_from=$CRUN provider=exp008d-0101-0101-anthropic; chk "carry with the provider of a third RUN is refused" record:mismatch-provider "$(ac "$SC/c.x")"
+rec "$SC/c.x" carry_from=none provider=$CPROV; chk "none with a carried-style provider is refused" record:mismatch-provider "$(ac "$SC/c.x")"
+rec "$SC/c.x" -carry_from; chk "a record without carry_from is refused" record:missing-carry_from "$(ac "$SC/c.x")"
+rec "$SC/c.x" +carry_from=none; chk "a duplicated carry_from is refused" record:duplicate-carry_from "$(ac "$SC/c.x")"
+rec "$SC/c.x" carry_from=; chk "an empty carry_from is refused" "record:line-format" "$(ac "$SC/c.x")"
+# (b) the bound provider is derived once from the record and used everywhere
+newsim; carry; o=$(L1 stub-exec "echo \"\$E1_CARRY \$D2_PROVIDER \$D2_PROFILE\"" 2>&1 | tail -n 1)
+chk "start-up under carry: E1_CARRY and D2_PROVIDER (the bound provider), profile unchanged" "$CRUN $CPROV $CPROF" "$o"
+newsim; o=$(L1 stub-exec "echo \"\$E1_CARRY \$D2_PROVIDER\"" 2>&1 | tail -n 1); chk "start-up without carry: the run's own provider (unchanged)" "none $PROV" "$o"
+newsim; carry "$RUNID"; o=$(L1 stub-exec "echo \"\$E1_CARRY \$D2_PROVIDER\"" 2>&1 | tail -n 1); chk "a hook value equal to the RUN is ignored (none; the record gate would refuse it)" "none $PROV" "$o"
+newsim; carry 1122-0000; printf 'E1-approved-by-owner\nrun=%s\ncarry_from=%s\n' "$RUNID" "$CRUN" >"$HXD/owner-approval-e1"
+o=$(L1 stub-exec 'D1_MODE=live; e1_carry_from' 2>&1 | tail -n 1); chk "live reads only the record's carry_from (the offline hook file is ignored in live)" "$CRUN" "$o"
+printf 'E1-approved-by-owner\nrun=%s\ncarry_from=%s\n' "$RUNID" "$RUNID" >"$HXD/owner-approval-e1"
+o=$(L1 stub-exec 'D1_MODE=live; e1_carry_from' 2>&1 | tail -n 1); chk "live: a record carry_from equal to the RUN yields none here (the gate refuses the record)" none "$o"
+printf 'E1-approved-by-owner\nrun=%s\ncarry_from=%s\ncarry_from=%s\n' "$RUNID" "$CRUN" "$CRUN" >"$HXD/owner-approval-e1"
+o=$(L1 stub-exec 'D1_MODE=live; e1_carry_from' 2>&1 | tail -n 1); chk "live: a duplicated carry_from yields none here (the gate refuses the record)" none "$o"
+newsim; carry; o=$(L1 stub-exec 'D1_TESTING=0; e1_carry_from' 2>&1 | tail -n 1); chk "the offline hook needs D1_TESTING=1 (not honoured without it)" none "$o"
+newsim; carry; o=$(L1 dry-run 'e1_carry_from' 2>&1 | tail -n 1); chk "...and is honoured under dry-run with D1_TESTING=1" "$CRUN" "$o"
+# (c) the agent create wrapper: the bound provider
+newsim; carry; o=$(L1 dry-run "$BA; $CR; echo RC=\$?; wc -l <\"\$E/refused.log\"; echo \"\${CREATE_OPTS[*]}\"" 2>&1 | tail -n 3 | tr '\n' ' ')
+has "agent create under carry: accepted (dry-run), carrying the carried provider right after --from" "RC=0 0 --from $AIMG --provider $CPROV --detach" "$o"
+newsim; carry; o=$(L1 dry-run "$BA; CREATE_OPTS[3]=$PROV; $CR; echo RC=\$?; echo \"LAST=\$(tail -n 1 \"\$E/refused.log\")\"" 2>&1 | tr '\n' ' ')
+has "agent create under carry with the run's own provider is refused (rc 97)" "RC=97" "$o"; has "  ...reason names the bound provider and carry_from" "exactly one run-bound --provider $CPROV right after --from <agent image>; bound by carry_from=$CRUN" "$o"
+newsim; carry; o=$(L1 dry-run "$BA; CREATE_OPTS[3]=exp008d-0101-0101-anthropic; $CR; echo RC=\$?" 2>&1 | tail -n 1); chk "agent create under carry with a third RUN's provider is refused" RC=97 "$o"
+newsim; carry; o=$(L1 dry-run "$BA; CREATE_OPTS+=(--provider $PROV); $CR; echo RC=\$?" 2>&1 | tail -n 1); chk "agent create under carry with a second --provider is refused" RC=97 "$o"
+newsim; carry; o=$(L1 dry-run "$BB; CREATE_OPTS=(\"\${CREATE_OPTS[@]:0:2}\" --provider $CPROV \"\${CREATE_OPTS[@]:2}\"); $CR; echo RC=\$?" 2>&1 | tail -n 1); chk "the counter create under carry still takes no provider" RC=97 "$o"
+newsim; o=$(L1 dry-run "$BA; CREATE_OPTS[3]=$CPROV; $CR; echo RC=\$?" 2>&1 | tail -n 1); chk "without carry the carried-style provider is refused (run-bound only)" RC=97 "$o"
+# (d) dry-run all under carry: the transcript carries the bound provider and never the run's own
+newsim; carry; S dry-run $RUNID all >"$SC/step.out" 2>&1; r=$?; chk "dry-run 'all' under carry exits 0" 0 "$r"
+ca=$(grep "^O sandbox create .*--name $SA " "$Ee/transcript.txt"); has "  ...S-A create carries the carried provider right after --from" "--from $AIMG --provider $CPROV --detach" "$ca"; hasnt "  ...never the run's own provider" "$PROV" "$(cat "$Ee/transcript.txt")"
+chk "  ...nothing refused" 0 "$(grep -c . "$Ee/refused.log")"
+# (e) pre: the OD-9g (a) baseline
+newsim; carry; carry_ready; r=$(runstep pre); chk "pre under carry: the carried provider and the D2 profile present: clean baseline (exit 0)" 0 "$r"
+B=$(cat "$Ee/obs/baseline-check.txt"); has "  ...baseline=clean is printed" "baseline=clean" "$B"; has "  ...the carried objects are recorded" "carried=provider:$CPROV,profile:$CPROF" "$B"; has "  ...carry_from recorded" "carry_from=$CRUN" "$B"; has "  ...no findings" "findings=none" "$B"
+newsim; carry; echo "$CPROV" >"$SIM/a/providers"; r=$(runstep pre); chk "pre under carry: the provider present, the profile absent: clean (the profile is not required at pre)" 0 "$r"; has "  ...recorded as absent" "carried=provider:$CPROV,profile:none" "$(cat "$Ee/obs/baseline-check.txt")"
+newsim; carry; r=$(runstep pre); chk "pre under carry: the carried provider ABSENT: STOP" 3 "$r"; has "  ...reason fail:carried-provider-absent" "pre: fail:carried-provider-absent" "$(STOPPED)"; has "  ...recorded not-clean" "baseline=not-clean" "$(cat "$Ee/obs/baseline-check.txt")"
+r=$(runstep create-b); chk "  ...and create-b cannot run" 4 "$r"
+newsim; carry; carry_ready; echo exp008d-1204-0645-anthropic >>"$SIM/a/providers"; r=$(runstep pre); chk "pre under carry: an extra provider alongside the carried one: STOP" 3 "$r"; has "  ...reason" "fail:baseline-not-clean:leftover-run-provider (OD-9g" "$(STOPPED)"; hasnt "  ...recorded as not clean, nothing carried" "baseline=clean" "$(cat "$Ee/obs/baseline-check.txt")"
+newsim; carry; carry_ready; echo "$PROV" >>"$SIM/a/providers"; r=$(runstep pre); chk "pre under carry: the run's own provider alongside the carried one: STOP" 3 "$r"; has "  ...reason" "leftover-run-provider" "$(STOPPED)"
+newsim; carry; carry_ready; echo exp008d-1121-0901-anthropic >>"$SIM/a/providers"; r=$(runstep pre); chk "pre under carry: a second carried-style provider: STOP" 3 "$r"
+newsim; carry; carry_ready; echo exp008d-1204-0645 >"$SIM/h/sandboxes-extra"; r=$(runstep pre); chk "pre under carry: a leftover sandbox alongside the carried provider: STOP" 3 "$r"; has "  ...reason" "fail:baseline-not-clean:leftover-sandbox (OD-9g" "$(STOPPED)"
+newsim; carry; carry_ready; echo openshell/exp008d--exp008d-1204-0645 >"$SIM/h/crs-extra"; r=$(runstep pre); chk "pre under carry: a leftover Sandbox CR: STOP" 3 "$r"
+newsim; carry; carry_ready; echo namespace/herdrnetes-exp008d-1204-0645 >>"$SIM/h/ns-list"; r=$(runstep pre); chk "pre under carry: a leftover run namespace: STOP" 3 "$r"
+newsim; carry; carry_ready; touch "$SIM/a/fail-provider-list"; r=$(runstep pre); chk "pre under carry: a failed provider listing is unverifiable: STOP" 3 "$r"
+newsim; carry; carry_ready; echo exp008d-1204-0645-anthropic >>"$SIM/a/providers"; echo exp008d-1204-0645 >"$SIM/h/sandboxes-extra"; r=$(runstep pre); chk "pre under carry: two findings together (extra provider, leftover sandbox): STOP" 3 "$r"; has "  ...both named" "leftover-sandbox leftover-run-provider" "$(STOPPED)"
+newsim; echo "$CPROV" >"$SIM/a/providers"; r=$(runstep pre); chk "pre WITHOUT carry: a run-shaped provider is still a leftover (unchanged)" 3 "$r"; has "  ...reason (exact, as before)" "fail:baseline-not-clean:leftover-run-provider (OD-9g" "$(STOPPED)"
+newsim; printf 'ID TYPE\n%s agent\n' "$CPROF" >"$SIM/a/profiles"; r=$(runstep pre); chk "pre WITHOUT carry: the profile is still a leftover (unchanged)" 3 "$r"; has "  ...reason (exact, as before)" "fail:baseline-not-clean:leftover-profile (OD-9g" "$(STOPPED)"
+newsim; r=$(runstep pre); chk "pre WITHOUT carry: clean baseline unchanged" 0 "$r"; B=$(cat "$Ee/obs/baseline-check.txt"); chk "  ...the baseline file is the three lines of before (no carry lines)" 3 "$(grep -c . <<<"$B")"; hasnt "  ...no carried= line" "carried=" "$B"
+# (f) scan0 under carry: the bound provider must exist, nothing else of this shape
+newsim; carry; carry_ready; for st in pre apply herdr scan0; do r=$(runstep $st); chk "carry: step $st" 0 "$r"; done
+newsim; carry; carry_ready; for st in pre apply herdr; do runstep $st >/dev/null; done; : >"$SIM/a/providers"; r=$(runstep scan0); chk "scan0 under carry with the carried provider gone: STOP" 3 "$r"; has "  ...reason" "scan0: fail:carried-provider-absent" "$(STOPPED)"
+newsim; carry; carry_ready; for st in pre apply herdr; do runstep $st >/dev/null; done; echo "$PROV" >>"$SIM/a/providers"; r=$(runstep scan0); chk "scan0 under carry with this run's own provider listed too: STOP" 3 "$r"; has "  ...reason" "scan0: fail:unexpected-provider" "$(STOPPED)"
+newsim; for st in pre apply herdr; do runstep $st >/dev/null; done; echo "$PROV" >"$SIM/a/providers"; r=$(runstep scan0); chk "scan0 WITHOUT carry: the run's own provider before S0 still STOPs (OC-3b order, unchanged D2 text)" 3 "$r"; has "  ...reason" "already exists before the S0 baseline" "$(STOPPED)"
+# (g) a full carried run to cleanup and the final accounting
+newsim; carry; carry_ready; for st in pre apply herdr scan0 create-b create-a; do r=$(runstep $st); chk "carry: step $st" 0 "$r"; done
+chk "  ...create-a sent the carried provider" 1 "$(grep -c -- "--provider $CPROV" "$SIM/openshell-calls-all")"; chk "  ...and never the run's own provider" 0 "$(grep -c -- "$PROV" "$SIM/openshell-calls-all")"
+snap carry-created
+r=$(runstep cleanup); chk "cleanup under carry (carried provider and profile still present, as at pre)" 0 "$r"
+has "  ...original verdict matches pre (the carried objects equal pre)" "restoration=matches-pre" "$(cat "$Ee/obs/restoration.txt")"
+has "  ...carried objects recorded as carried-as-pre" "carried=provider:$CPROV:carried-as-pre,profile:$CPROF:carried-as-pre" "$(cat "$Ee/obs/carried-restoration.txt")"
+chk "  ...the sealed original file is the single verdict line" 1 "$(grep -c . "$Ee/obs/restoration.txt")"
+O0=$(cat "$Ee/obs/restoration.txt")
+# final: the owner has NOT deleted yet: carried-present, INCOMPLETE (not a silent pass)
+r=$(runstep final); chk "final under carry, carried provider and profile still present: completes (exit 0)" 0 "$r"
+F=$(cat "$Ee/obs/restoration-final-1.txt"); has "  ...carried-present for the provider" "provider:$CPROV:carried-present" "$F"; has "  ...carried-present for the profile" "profile:$CPROF:carried-present" "$F"
+has "  ...the final verdict is INCOMPLETE pending the owner deletion, never matches-pre" "final_accounting=restoration=INCOMPLETE pending-owner-delete=providers,profiles" "$F"
+has "  ...it is shown on the final's printed line" "carried=provider:$CPROV:carried-present" "$(cat "$SC/step.out")"
+r=$(runstep report); has "  ...report: the verdict is PENDING-OWNER" "e1_verdict_restoration=PENDING-OWNER" "$(cat "$SC/step.out")"; has "  ...report names carry_from" "provider carry-over: carry_from=$CRUN (bound provider $CPROV" "$(cat "$SC/step.out")"
+# final: the owner deleted both: carried-deleted, matches-pre
+: >"$SIM/a/providers"; printf 'ID TYPE\n' >"$SIM/a/profiles"; r=$(runstep final); chk "final under carry after the owner deleted both (second final)" 0 "$r"
+F=$(cat "$Ee/obs/restoration-final-2.txt"); has "  ...carried-deleted for the provider" "provider:$CPROV:carried-deleted" "$F"; has "  ...carried-deleted for the profile" "profile:$CPROF:carried-deleted" "$F"
+has "  ...matches-pre with the carried suffix on the verdict line" "final_accounting=restoration=matches-pre" "$F"; has "  ...final prints it" "carried=provider:$CPROV:carried-deleted,profile:$CPROF:carried-deleted" "$(cat "$SC/step.out")"
+chk "  ...the sealed original verdict is untouched" "$O0" "$(cat "$Ee/obs/restoration.txt")"
+r=$(runstep report); has "  ...report: restoration PASS" "e1_verdict_restoration=PASS" "$(cat "$SC/step.out")"
+# provider deleted, profile still present: partial
+printf 'ID TYPE\n%s agent\n' "$CPROF" >"$SIM/a/profiles"; : >"$SIM/a/providers"; r=$(runstep final); chk "final with the provider deleted and the profile still present" 0 "$r"
+F=$(cat "$Ee/obs/restoration-final-3.txt"); has "  ...provider carried-deleted, profile carried-present" "provider:$CPROV:carried-deleted,profile:$CPROF:carried-present" "$F"; has "  ...INCOMPLETE pending-owner-delete=profiles" "restoration=INCOMPLETE pending-owner-delete=profiles" "$F"
+# anything else still compares to pre: an unrelated provider appearing, a carried provider that is replaced by another
+echo exp008d-1204-0645-anthropic >"$SIM/a/providers"; printf 'ID TYPE\n' >"$SIM/a/profiles"; r=$(runstep final); chk "final under carry with an unrelated extra provider (carried one deleted)" 0 "$r"
+F=$(cat "$Ee/obs/restoration-final-4.txt"); has "  ...NOT-CLEAN (providers changed besides the carried one)" "restoration=NOT-CLEAN providers:UNEXPECTED_reason=providers-changed-besides-carried" "$F"
+r=$(runstep report); has "  ...report: restoration FAIL" "e1_verdict_restoration=FAIL" "$(cat "$SC/step.out")"
+# the cleanup-time check: the carried provider already gone at the ORIGINAL verdict is not accepted as carried-deleted
+from carry-created; : >"$SIM/a/providers"; r=$(runstep cleanup); chk "cleanup under carry with the carried provider already deleted (before the original verdict)" 0 "$r"
+has "  ...the original verdict is NOT-CLEAN (deletion belongs after cleanup)" "restoration=NOT-CLEAN" "$(cat "$Ee/obs/restoration.txt")"; has "  ...naming carried-providers-absent-at-cleanup" "carried-providers-absent-at-cleanup" "$(cat "$Ee/obs/restoration.txt")"
+# a second provider at create-a under carry (the run's own provider appeared between scan0 and create-a)
+newsim; carry; carry_ready; for st in pre apply herdr scan0 create-b; do runstep $st >/dev/null; done; echo "$PROV" >>"$SIM/a/providers"; r=$(runstep create-a); chk "create-a under carry with this run's own provider listed: STOP (second provider)" 3 "$r"; has "  ...reason" "fail:unexpected-provider" "$(STOPPED)"
+chk "  ...no agent create was sent" 0 "$(grep -c "name $SA" "$SIM/openshell-calls-all" 2>/dev/null || true)"
+# the owner script: unchanged for key handling; gates are for create only, so list and delete work for a carried RUN whose evidence tree is gone
+if ! sed -n '/^delete)/,/^  ;;/p' "$OW" | grep -q 'HX/run-e1'; then ok "owner script: delete reads no evidence tree (works for a carried RUN after that RUN was cleaned up)"; else bad "owner script delete gate"; fi
+if ! sed -n '/^list)/p' "$OW" | grep -q 'run-e1'; then ok "owner script: list reads no evidence tree either"; else bad "owner script list gate"; fi
 
 echo; echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"
 [ "$FAIL" = 0 ]
