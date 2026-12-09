@@ -829,9 +829,9 @@ bindstop "e9- agent name in the S-A record" "sa_sandbox=$OLD9A" "fail:sandbox-na
 # the offline hn-attach stub models the helper's rule: the live failure reproduces offline with the old names, and the new names attach
 newsim; for s in pre apply herdr scan0; do runstep $s >/dev/null; done; owner_ready
 hnstub() { env -i SIM="$SIM" SIM_SBX_A="$1" SIM_SBX_B="$2" "$T/stubs/kubectl" -n herdrnetes-exp008d-$RUNID exec herdr-0 -c herdr -- herdr "${@:3}"; }
-hn_try() { local nm=$1; hnstub "$nm" "$nm" pane send-text pwa "hn-attach $nm" >/dev/null; hnstub "$nm" "$nm" pane send-keys pwa Enter >/dev/null; hnstub "$nm" "$nm" pane read pwa --source recent 2>&1 | tail -n 1; grep -c "event=start sandbox=$nm " "$SIM/h/hnlog" 2>/dev/null || true; }
-for nm in $OLD9A $OLDA exp009e-$RUNID-a; do o=$(hn_try "$nm" | tr '\n' ' '); chk "hn-attach stub: '$nm' is refused (invalid sandbox name), no attach instance starts" "hn-attach: invalid sandbox name 0 " "$o"; done
-o=$(hn_try "$SA" | tr '\n' ' '); chk "hn-attach stub: '$SA' is accepted (an attach instance starts)" 1 "${o##* }"
+hn_try() { local nm=$1; newsim; hnstub "$nm" "$nm" pane send-text pwa "hn-attach $nm" >/dev/null; hnstub "$nm" "$nm" pane send-keys pwa Enter >/dev/null; local c; c=$(grep -c "event=start sandbox=$nm " "$SIM/h/hnlog" 2>/dev/null); echo "${c:-0}"; hnstub "$nm" "$nm" pane read pwa --source recent 2>&1 | grep -c "hn-attach: invalid sandbox name"; }
+for nm in $OLD9A $OLDA exp009e-$RUNID-a; do o=$(hn_try "$nm" | tr '\n' ' '); chk "hn-attach stub: '$nm' is refused (invalid sandbox name), no attach instance starts" "0 1 " "$o"; done
+o=$(hn_try "$SA" | tr '\n' ' '); chk "hn-attach stub: '$SA' is accepted (an attach instance starts, no refusal in the pane)" "1 0 " "$o"
 # the harness itself, end to end, with the stub enforcing the rule: the live STOP (attach_to_ready timeout) reproduces for an e9- binding and not for the new names
 # (b) the stub models the gateway limit, end to end
 newsim; o=$(env -i SIM="$SIM" SIM_SBX_A="$SA" SIM_SBX_B="$SB" "$T/stubs/openshell" -g gw sandbox create --workspace exp008d --name "$OLDC" 2>&1); rc=$?
@@ -842,7 +842,7 @@ newsim; env -i SIM="$SIM" SIM_SBX_A="$SA" SIM_SBX_B="$SB" "$T/stubs/openshell" -
 newsim; for s in pre apply herdr scan0; do runstep $s >/dev/null; done; owner_ready; echo 10 >"$SIM/h/gateway-name-max"
 r=$(runstep create-b); chk "gateway name-length refusal at create-b: STOP (exit 3)" 3 "$r"
 has "  ...the harness names the failed create" "create" "$(STOPPED)"
-has "  ...the stub recorded the refusal at create" "maximum length (14 > 10)" "$(cat "$SIM/gateway-name-refused" 2>/dev/null)"
+has "  ...the stub recorded the refusal at create" "maximum length (19 > 10)" "$(cat "$SIM/gateway-name-refused" 2>/dev/null)"
 cid=$(cat "$Ee/sbx/counter/created-sandbox-id" 2>/dev/null); { [ -z "$cid" ] || [ "$cid" = none ]; } && ok "  ...no sandbox id was recorded (nothing created)" || bad "  a sandbox id was recorded: $cid"
 # (4) cleanup after the failed create: no shell error on the missing pvc-create.txt; the absence is recorded explicitly
 [ ! -e "$Ee/sbx/counter/obs/pvc-create.txt" ] && ok "  ...pvc-create.txt was never written (the precondition of the cleanup defect)" || bad "pvc-create.txt exists"
