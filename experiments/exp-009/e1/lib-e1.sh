@@ -127,14 +127,22 @@ _e1_lint_paths || return 2 2>/dev/null || exit 2
 ES=/nonexistent/e1-no-sandbox-selected   # e1_use sets it; any per-sandbox write before a role is selected fails loudly
 
 # ---------------------------------------------------------------- 7. E1 parameters (E1-01, E1-05); fixed, not overridable
-readonly E1_HDR=E1-approved-by-owner E1_NAME_PREFIX=e9 E1_ROLES='agent counter'
+readonly E1_HDR=E1-approved-by-owner E1_NAME_PREFIX=exp008d E1_ROLES='agent counter'
 # The gateway rejects a sandbox name longer than 19 characters. Observed live (EXP-009 E2, RUN 1208-1500, create-b), stderr of
 # `openshell sandbox create --name exp009e-1208-1500-counter` (rc=1, nothing created), verbatim, as the CLI wraps it onto two lines:
 #   Error:   × code: 'Client specified an invalid argument', message: "name exceeds
 #     │ maximum length (25 > 19)"
-# The E1 names are `e9-<RUN>-a|c` (3 + 9 + 2 = 14 characters). Checked at start-up (e1_init), in the approval record
-# (e1_approval_check, so the owner's offline pre-check catches it) and immediately before the create (_e1_O_create). Fail closed: no create at a longer name.
+# The E1 names are `exp008d-<RUN>-a|c` (8 + 9 + 2 = 19 characters, exactly E1_SBX_NAME_MAX; FIND-109 replaced FIND-107's `e9-<RUN>-a|c`). Checked at
+# start-up (e1_init), in the approval record (e1_approval_check, so the owner's offline pre-check catches it), by the per-slot binding check
+# (e1_bind_check) and immediately before the create (_e1_O_create). Fail closed: no create at a longer name.
 readonly E1_SBX_NAME_MAX=19
+# FIND-109: the pinned Herdr image's attach helper refuses any other sandbox name. Observed live (EXP-009 E2, RUN 1208-2000, step attach), every pane
+# capture: `hn-attach: invalid sandbox name` for `hn-attach e9-1208-2000-a`. The rule is experiments/exp-008/stage-d/image/hn-attach:34-37: the
+# name starts with `exp008d-` and the rest is [a-z0-9-]{1,40}. The image is pinned and unchanged; the harness conforms. Checked at the same four
+# layers as the length limit, after it (e1_sbx_name_attach_ok). The prefix is shared with the D1/D2 sandboxes `exp008d-<RUN>`, the run provider
+# `exp008d-<RUN>-anthropic` and the namespace `herdrnetes-exp008d-<RUN>`; the per-sandbox suffix `-a|-c` and the anchored matchers keep them apart
+# (reports/impl-e1.md, FIND-109 collision review).
+readonly E1_ATTACH_PREFIX=exp008d- E1_ATTACH_REST_MAX=40
 readonly E1_SCOPE='pre,apply,net,idp,herdr,scan0,create-b,create-a,attach,r1pre,t4a,t5b,t4b,t8,cleanup,final,report' E1_EVENTS='D-T4a,D-T5b,D-T4b'
 readonly E1_EXE_AGENT=/usr/local/bin/claude E1_EXE_COUNTER=/usr/bin/bash:/usr/local/bin/counter.sh
 # S-B progress (E-5): gating only when the Herdr-absent window can hold >= 2 counter ticks. counter.sh (exp-006/exec-image) logs one COUNT
@@ -168,6 +176,14 @@ e1_other() { case ${1:-} in agent) echo counter ;; counter) echo agent ;; *) ret
 e1_sbx_name() { local sfx; case ${1:-} in agent) sfx=a ;; counter) sfx=c ;; *) return 1 ;; esac; echo "$E1_NAME_PREFIX-$RUN-$sfx"; }
 # e1_sbx_name_len_ok <name>: true when the name is non-empty and within the gateway's length limit (E1_SBX_NAME_MAX)
 e1_sbx_name_len_ok() { [ -n "${1:-}" ] && [ "${#1}" -le "$E1_SBX_NAME_MAX" ]; }
+# e1_sbx_name_attach_ok <name>: true when the pinned image's hn-attach accepts the name (hn-attach:34-37: prefix `exp008d-`, rest [a-z0-9-]{1,40})
+e1_sbx_name_attach_ok() {
+  local n=${1:-} rest
+  case $n in "$E1_ATTACH_PREFIX"*) ;; *) return 1 ;; esac
+  rest=${n#"$E1_ATTACH_PREFIX"}
+  case $rest in '' | *[!a-z0-9-]*) return 1 ;; esac
+  [ "${#rest}" -le "$E1_ATTACH_REST_MAX" ]
+}
 e1_role_form() { case $1 in agent) echo placeholder ;; counter) echo absent ;; esac; }
 e1_role_exe() { case $1 in agent) echo "$E1_EXE_AGENT" ;; counter) echo "$E1_EXE_COUNTER" ;; esac; }
 e1_exe_class() { case ${1:-} in "$E1_EXE_AGENT") echo claude ;; "$E1_EXE_COUNTER") echo counter ;; *) return 1 ;; esac; }
@@ -216,8 +232,9 @@ e1_counter_img_verdict() {
 }
 e1_init() {
   local r
-  for r in $E1_ROLES; do E1_SBXN[$r]=$(e1_sbx_name "$r"); [[ ${E1_SBXN[$r]} =~ ^e9-[0-9]{4}-[0-9]{4}-(a|c)$ ]] || { echo "lib-e1.sh: bad sandbox name" >&2; return 2; }
-    e1_sbx_name_len_ok "${E1_SBXN[$r]}" || { echo "lib-e1.sh: fail:sandbox-name-too-long (limit $E1_SBX_NAME_MAX)" >&2; return 2; }; done
+  for r in $E1_ROLES; do E1_SBXN[$r]=$(e1_sbx_name "$r"); [[ ${E1_SBXN[$r]} =~ ^exp008d-[0-9]{4}-[0-9]{4}-(a|c)$ ]] || { echo "lib-e1.sh: bad sandbox name" >&2; return 2; }
+    e1_sbx_name_len_ok "${E1_SBXN[$r]}" || { echo "lib-e1.sh: fail:sandbox-name-too-long (limit $E1_SBX_NAME_MAX)" >&2; return 2; }
+    e1_sbx_name_attach_ok "${E1_SBXN[$r]}" || { echo "lib-e1.sh: fail:sandbox-name-not-attachable (hn-attach accepts ${E1_ATTACH_PREFIX}[a-z0-9-]{1,$E1_ATTACH_REST_MAX} only)" >&2; return 2; }; done
   readonly -A E1_SBXN
   for r in $E1_ROLES; do mkdir -p "$E/sbx/$r/obs" && chmod 700 "$E/sbx" "$E/sbx/$r" "$E/sbx/$r/obs" || return 2; printf 'run=%s\nsandbox=%s\nrole=%s\n' "$RUN" "${E1_SBXN[$r]}" "$r" >"$E/sbx/$r/meta"; done
   e1_as agent d2_init || return 2
@@ -309,6 +326,7 @@ _e1_O_create() {
   [ "$n" -lt 2 ] || { refuse "O sandbox create (a third sandbox create: both recorded sandboxes were already created by this run)"; return 97; }
   [ "${5:-}" = --name ] && role=$(e1_role_of_name "${6:-}") || { refuse "O sandbox create (name '${6:-}' is neither recorded E1 sandbox)"; return 97; }
   e1_sbx_name_len_ok "${6:-}" || { refuse "O sandbox create (fail:sandbox-name-too-long: ${#6} > $E1_SBX_NAME_MAX; the gateway refuses longer names)"; return 97; }
+  e1_sbx_name_attach_ok "${6:-}" || { refuse "O sandbox create (fail:sandbox-name-not-attachable: '${6:-}'; the pinned image's hn-attach accepts ${E1_ATTACH_PREFIX}[a-z0-9-]{1,$E1_ATTACH_REST_MAX} only)"; return 97; }
   [ "$role" = "${E1_ROLE:-}" ] && [ "${E1_CREATE_ROLE:-}" = "$role" ] || { refuse "O sandbox create (name of role $role while sandbox '${E1_ROLE:-none}' is selected and the recorded argv is for '${E1_CREATE_ROLE:-none}')"; return 97; }
   opts_end=$#; i=7; while [ "$i" -le "$#" ]; do [ "${!i}" = -- ] && { opts_end=$((i - 1)); break; }; i=$((i + 1)); done
   for ((i = 7; i <= opts_end; i++)); do
@@ -379,7 +397,8 @@ e1_approval_check() {
     h_a_approved) want=1 ;;   # E1 always runs D-T5b from the H_A baseline (design 3.2)
     *) want=$(e1_bind_want "$k") ;;
     esac
-    case $k in sa_sandbox | sb_sandbox) e1_sbx_name_len_ok "$v" || { echo "record:sandbox-name-too-long-$k"; return 1; } ;; esac
+    case $k in sa_sandbox | sb_sandbox) e1_sbx_name_len_ok "$v" || { echo "record:sandbox-name-too-long-$k"; return 1; }
+      e1_sbx_name_attach_ok "$v" || { echo "record:sandbox-name-not-attachable-$k"; return 1; } ;; esac
     [ -n "$want" ] && [ "$v" = "$want" ] || { echo "record:mismatch-$k"; return 1; }
   done <<<"${buf%$'\n'}"
   for k in $E1_KEYS; do case $seen in *" $k "*) ;; *) echo "record:missing-$k"; return 1 ;; esac; done
@@ -421,6 +440,7 @@ e1_bind_load() {
 # e1_bind_check: each record slot against the fixed role table. Prints ok or the named STOP reason (E1-06):
 #   fail:role-mismatch                slot sa is not role agent / sb is not role counter
 #   fail:sandbox-name-too-long        the slot's sandbox name is empty or longer than E1_SBX_NAME_MAX (the gateway would refuse the create)
+#   fail:sandbox-name-not-attachable  the slot's sandbox name is not accepted by the pinned image's hn-attach (FIND-109)
 #   fail:sandbox-name-not-bound       the slot's sandbox is not the name derived from RUN and that role (e.g. names swapped between records)
 #   fail:expected-key-form-not-bound  agent must expect `placeholder`, counter `absent` (absent is accepted ONLY for the provider-less counter)
 #   fail:expected-exe-not-bound       agent must expect the agent binary, counter the counter's interpreter and script
@@ -434,6 +454,7 @@ e1_bind_check() {
     [ "$why" = ok ] || continue
     if [ "${E1_BIND[${s}_role]:-}" != "$r" ]; then why=fail:role-mismatch
     elif ! e1_sbx_name_len_ok "${E1_BIND[${s}_sandbox]:-}"; then why=fail:sandbox-name-too-long
+    elif ! e1_sbx_name_attach_ok "${E1_BIND[${s}_sandbox]:-}"; then why=fail:sandbox-name-not-attachable
     elif [ "${E1_BIND[${s}_sandbox]:-}" != "$(e1_sbx_name "$r")" ]; then why=fail:sandbox-name-not-bound
     elif [ "${E1_BIND[${s}_expected_key_form]:-}" != "$(e1_role_form "$r")" ]; then why=fail:expected-key-form-not-bound
     elif [ "${E1_BIND[${s}_expected_exe]:-}" != "$(e1_role_exe "$r")" ]; then why=fail:expected-exe-not-bound; fi
@@ -685,7 +706,9 @@ e1_sandbox_count_check() { # STOP when the workspace lists a sandbox of this run
   O sandbox list --workspace "$WS" >"$f" 2>&1 || { dry && return 0; echo "$1: sandbox list failed (third-sandbox check unmeasured)" >"$E/obs/e1-sandbox-count"; stop "$1: sandbox list failed: the third-sandbox check is unmeasured"; }
   dry && return 0
   for r in $E1_ROLES; do ok="$ok${E1_SBXN[$r]} "; done
-  extra=$(grep -o -E "$E1_NAME_PREFIX-$RUN-[a-z0-9-]+" "$f" | sort -u | while read -r n; do case $ok in *" $n "*) ;; *) echo "$n" ;; esac; done)
+  # FIND-109: the prefix is shared with the D1/D2 sandbox `exp008d-<RUN>` and the run provider `exp008d-<RUN>-anthropic`; all of them are
+  # sandboxes of this run that are not the recorded two (a provider name in a SANDBOX listing is unexpected too: fail closed, owner inspection)
+  extra=$(grep -o -E "(^|[^a-z0-9-])$E1_NAME_PREFIX-$RUN(-[a-z0-9-]+)?" "$f" | sed -E 's/^[^a-z0-9-]//' | sort -u | while read -r n; do case $ok in *" $n "*) ;; *) echo "$n" ;; esac; done)
   [ -z "$extra" ] || { echo "$1: fail:third-sandbox ($(tr '\n' ' ' <<<"$extra"))" >"$E/obs/e1-sandbox-count"; stop "$1: fail:third-sandbox: the workspace lists a sandbox of this run that is not recorded ($(tr '\n' ' ' <<<"$extra"))"; }
 }
 e1_provider_check() { # STOP when the mid listing holds a provider of this run other than the approved one (a second provider)

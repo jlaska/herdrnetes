@@ -53,10 +53,11 @@ and every reused piece is either sourced unchanged or changed by an asserted, co
   provider/profile step. `scan0` re-checks only that the run provider does not yet exist, so the
   baseline is a snapshot from before those steps. (b) is the approval-record key `d2_owner_checklist_complete`,
   which must read exactly `key-revoked,spend-confirmed,authentik-app-password-removed,membership-removed,gateway-generation-checked,t8-vii-counts-recorded,cli-logged-out`.
-- **Sandbox names (proposed, supersede the earlier `exp009e-<RUN>-{agent,counter}`; owner re-acceptance needed):** `e9-<RUN>-a` (agent) and
-  `e9-<RUN>-c` (counter), 14 characters. The gateway refuses a sandbox name over 19 characters (live E2 RUN 1208-1500, create-b:
+- **Sandbox names (proposed, supersede the earlier `exp009e-<RUN>-{agent,counter}` and FIND-107's `e9-<RUN>-{a,c}`; owner re-acceptance needed):** `exp008d-<RUN>-a` (agent) and
+  `exp008d-<RUN>-c` (counter), exactly 19 characters. FIND-109 (proposed; live E2 RUN 1208-2000, step `attach`): the pinned Herdr image's `hn-attach`
+  (`experiments/exp-008/stage-d/image/hn-attach:34-37`) accepts only `exp008d-` followed by `[a-z0-9-]{1,40}` and printed `hn-attach: invalid sandbox name` for `e9-1208-2000-a`; the image is pinned and unchanged, so the names conform. The gateway refuses a sandbox name over 19 characters (live E2 RUN 1208-1500, create-b:
   `... "name exceeds` / `│ maximum length (25 > 19)"` as the CLI wraps it; proposed FIND-107). The harness refuses any longer name at the approval gate (`record:sandbox-name-too-long-<key>`,
-  so the owner's offline pre-check catches it), at the binding check (`fail:sandbox-name-too-long`) and immediately before the create. Roles stay `agent`/`counter`; only the name suffix is shortened.
+  so the owner's offline pre-check catches it), at the binding check (`fail:sandbox-name-too-long`) and immediately before the create. The attach rule is checked at the same four layers (`record:sandbox-name-not-attachable-<key>`, `fail:sandbox-name-not-attachable`). Roles stay `agent`/`counter`; only the name suffix is shortened.
 - **Owner-accepted (no longer proposals):** the Herdr 0.9.4 -> 0.9.5 upgrade (H_A
   baseline, D-T5b); the role-bound create and delete forms; the late duplicate denial STOP; the 5 s probe separation; the counter executable
   binding (bash running `/usr/local/bin/counter.sh`).

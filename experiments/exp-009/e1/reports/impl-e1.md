@@ -175,6 +175,38 @@ Round 7 counts: E1 860/0/0 after round 7c (853 after round 7b, 819 after round 7
 - **Results (offline, `env -i`).** E1 902/0/0 (was 863), E1 approval pre-check 75/0/0 (was 73), D2 685/0/0, D1 1739/0/2, scanner 80/0/0, counter-image `validate.sh --self-test` 49/0/0 and `tests/run.sh` 130/0/0. The E1 golden changed only in the sandbox names (reverse-mapping `e9-<RUN>-a|c` to the old names reproduces the previous golden byte for byte); the D1 and D2 goldens are untouched.
 - **Not verified.** Live behaviour of the new names at the gateway, and whether any other gateway limit applies (for example to labels, the default PVC name `workspace-exp008d--<sandbox>`, or other resource names), is unmeasured. The owner must re-accept the new names and reissue the approval record.
 
+## Round 11 (2026-12-09: sandbox names accepted by the pinned image's hn-attach; offline only, not live-verified)
+
+- **Observed live (EXP-009 E2, RUN 1208-2000).** With FIND-107's `e9-<RUN>-a|c` names the creates succeeded, then step `attach` STOPPED. Every pane capture showed:
+
+  ```
+  [herdr@herdr ~]$ hn-attach e9-1208-2000-a
+  hn-attach: invalid sandbox name
+  ```
+
+  and the harness timed out (`attach_to_ready_ms=timeout after=300s last=uncertain basis=not-connected polls=90`). The cause is `experiments/exp-008/stage-d/image/hn-attach:34-37`:
+  the name must start with `exp008d-` and the rest must match `[a-z0-9-]{1,40}`. The pre-FIND-107 names (`exp009e-...`) would have failed the same rule.
+- **Proposed FIND-109 (sandbox names not accepted by hn-attach; the offline hn-attach stub did not model the rule).** The stub attached any recorded name, so the suites passed.
+  Status: observed live (one RUN, all panes); fixed offline, not live-verified. The Herdr image is pinned and unchanged; the harness conforms.
+- **Change.** Names are `exp008d-<RUN>-a` (agent) and `exp008d-<RUN>-c` (counter): 8 + 9 + 2 = 19 characters, exactly `E1_SBX_NAME_MAX`. `e1_sbx_name_attach_ok` (prefix `exp008d-`, rest `[a-z0-9-]{1,40}`, referencing hn-attach:34-37)
+  is checked at the same four layers as the length limit, after it: `e1_init` (`fail:sandbox-name-not-attachable`), `e1_approval_check` (`record:sandbox-name-not-attachable-sa_sandbox|sb_sandbox`, found by the owner's offline pre-check, which calls it),
+  `e1_bind_check` (`fail:sandbox-name-not-attachable`) and `_e1_O_create` immediately before the create (refused, rc 97). The hn-attach rule does not replace the length check; the length reason is reported first.
+- **Collision review (the prefix `exp008d-` is shared).** Names in play for RUN `MMDD-HHMM`: E1 sandboxes `exp008d-<RUN>-a|c`; D1/D2 sandbox `exp008d-<RUN>`; run provider `exp008d-<RUN>-anthropic`; run namespace `herdrnetes-exp008d-<RUN>`; workspace `exp008d`;
+  default PVC / Sandbox CR `exp008d--exp008d-<RUN>-a|c` (shared-workspace form) or `exp008d-<RUN>-a|c`. Every matcher over these names was audited:
+  - Provider name: `^exp008d-[0-9]{4}-[0-9]{4}-anthropic$` (lib-e1.sh create wrapper, D2 `lib-d2.sh` init and create wrapper, baseline `leftover-run-provider`) is end-anchored; `-a` and `-c` can never match it, and it cannot match a sandbox name. The create wrapper checks `${10}` (the provider) only for the agent; the `--name` is checked separately, by exact recorded name.
+    `e1_provider_check` (`^exp008d-<RUN>-` over the PROVIDER listing, minus the exact `$D2_PROVIDER`) would flag a provider named like a sandbox; sandbox names never appear in the provider listing.
+  - Run namespace: `leftover-run-namespace` and `leftover-pvc` match `herdrnetes-exp008d-` / `workspace-exp008d--`, which the sandbox names do not contain as such; the namespace is selected by the `herdrnetes.io/run-id` label, not by name. A sandbox name (no `herdrnetes-` prefix) cannot be read as the namespace.
+  - Leftover/baseline (`e1_baseline_check`): the sandbox and Sandbox CR greps keep `exp008d-[0-9]{4}-[0-9]{4}` (which already covers the D1/D2 `exp008d-<RUN>` form and, as a prefix, the new `exp008d-<RUN>-a|c`), `exp008d--` (CR form), `exp009e-` and the old `e9-<RUN>-a|c`. Leftover E1 sandboxes of the old and new forms and D1/D2 sandboxes are therefore all flagged; new tests cover `exp008d-<RUN>-a`, `exp008d-<RUN>-c` with a status column and the Sandbox CR form.
+    A leftover `exp008d-<RUN>-anthropic` appears only in the PROVIDER listing, which has its own anchored check; the sandbox greps are not applied to it.
+  - Third-sandbox check (`e1_sandbox_count_check`): was `e9-<RUN>-[a-z0-9-]+` (a name extending the recorded two was caught). With the shared prefix it is `(^|[^a-z0-9-])exp008d-<RUN>(-[a-z0-9-]+)?`, so it also catches the bare D1/D2 sandbox `exp008d-<RUN>` of the same RUN; the recorded two are compared by exact name. A provider name in a SANDBOX listing would also be flagged (fail closed, owner inspection); the real sandbox list does not show providers.
+  - Cleanup identity guard: `sbx_identity_guard`/`sbx_discover` (D1, unchanged) compare the exact name (`.name == $SBX`), the recorded sandbox id, the `exp008.run` label and the workspace; delete is sent with the exact recorded name, and the create/get/delete/exec wrapper refuses any name that is not one of the two recorded (`e1_role_of_name`). Only the exact run sandboxes can be deleted. `sbx_discover`'s Sandbox CR count (`grep -c -F $SBX`) and `e1_residue_inventory` (`grep -F $SBX`) are substring matches; `exp008d-<RUN>-a` is a substring of a longer name such as `exp008d-<RUN>-anthropic` or `-ab` only if such a name appears in the Sandbox CR or sandbox listing. That can only add a false "ambiguous" or residue line (owner inspection), never a deletion: the delete decision is the exact-identity guard. `-a` and `-c` are not substrings of each other.
+  - Run windows, R1 and cross-wiring: R1 windows, observation scans and `e1_crosswire` bind by the whole recorded name or role (jq `.[1] == $s`, `hn_log_facts`, `e1_role_of_name`), not by prefix. The E1 evidence records start with `run=<RUN> sandbox=<name> role=<role>` and the tests assert them.
+  - Goldens and fixtures: the E1 dry-run transcript golden changed only in the sandbox names; D1 and D2 goldens and suites are unchanged.
+- **Tests.** The offline hn-attach stub (`tests/e1/stubs/kubectl`) enforces the real rule, written out independently of the harness; it prints `hn-attach: invalid sandbox name` into the pane and starts no attach instance for any other name (the live symptom). The openshell stub keeps its literal 19-character gateway limit.
+  Section 12 of `tests/e1/run.sh` adds: `e9-` and `exp009e-` names refused by the check, the stub, the create guard, the approval record and the binding STOP; the new names accepted (exactly 19 characters); a 20-character name refused by length; rest boundaries (40 accepted, 41, uppercase, underscore, empty refused). The baseline tests add leftover E1 sandboxes in the new form. `tests/e1/precheck.sh` adds the attach reasons for the owner's pre-check.
+- **Results (offline, `env -i`, shellcheck on PATH).** E1 934/0/0 (was 909), E1 approval pre-check 81/0/0 (was 75), D2 685/0/0, D1 1739/0/2, scanner 80/0/0, counter-image `validate.sh --self-test` 49/0/0 and `tests/run.sh` 130/0/0. The E1 golden changed only in the sandbox names; D1 and D2 goldens, code and the pinned image and `hn-attach` are untouched.
+- **Not verified.** Live attach with the new names. Whether other `hn-attach` or Herdr restrictions exist on the name beyond lines 34-37 (read from the pinned source only). The owner must re-accept the new names and reissue the approval record.
+
 ## Results
 
 | Suite | Result | Note |
