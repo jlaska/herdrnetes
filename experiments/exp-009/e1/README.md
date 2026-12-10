@@ -101,7 +101,11 @@ first: FAIL, UNVERIFIED, INCOMPLETE, NOT-DEMONSTRATED, PENDING-OWNER, PASS.
   owner-owned, not group/world-writable, at most 1024 bytes, printable ASCII, no blank line, exactly these lines, each once):
   `E1-owner-confirmation`, `run=<RUN>`, `provider_profile_deleted=yes`,
   `credentials_cleaned=key-revoked,authentik-app-password-removed,membership-removed,cli-logged-out`, `t8_vii_counts_recorded=yes` (the D-T8 (vii)
-  gateway audit counts), `spend_confirmed_usd=<decimal > 0>`. An invalid record confirms nothing.
+  gateway audit counts) or `not-reached`, `spend_confirmed_usd=<decimal, at most 3 integer and 4 fraction digits>`. An invalid record confirms nothing.
+  `not-reached` is accepted only when the harness's own evidence shows `t8` never ran (no `done-t8` marker, no t8 evidence under `obs/` or either
+  sandbox's `obs/`, no D-T8 gate line, evidence tree present); otherwise the audit counts stay outstanding. It confirms nothing about the measurement:
+  security stays INCOMPLETE and the overall verdict is never PASS. A spend of `0` to `0.0000` is a confirmed zero Console reading, reported as the
+  note `spend-confirmed-zero` (report line `e1: owner confirmation notes ...`) next to the harness estimate, not as an outstanding item. Over-threshold logic is unchanged.
 - **Restoration accounting and failed listings:** the residue inventory records a failed listing as `list-failed:<kind>`; the restoration verdict
   is then INCOMPLETE, never `matches-pre`.
 - **Registrations:** a registration that does not identify its sandbox (null or absent argv, or no argv[1]) is UNVERIFIED (ambiguous

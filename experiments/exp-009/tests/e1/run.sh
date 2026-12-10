@@ -438,7 +438,7 @@ oc; echo extra=1 >>"$HXD/owner-confirmation-e1"; chk "owner record: an extra lin
 oc; sed -i '3s/^/\n/' "$HXD/owner-confirmation-e1"; chk "owner record: a blank line confirms nothing" "$OCALL" "$(ocv)"
 oc; sed -i 's/$/\r/' "$HXD/owner-confirmation-e1"; chk "owner record: CRLF line ends confirm nothing" "$OCALL" "$(ocv)"
 oc; sed -i 's/^run=.*/run=0101-0101/' "$HXD/owner-confirmation-e1"; chk "owner record: another run's record confirms nothing" "$OCALL" "$(ocv)"
-for v in abc -1 0 0.0 1e2 1.123456 ''; do oc "$v"; chk "owner record: spend '$v' is not a confirmation" spend-confirmation "$(ocv)"; done
+for v in abc -1 1e2 1.123456 ''; do oc "$v"; chk "owner record: spend '$v' is not a confirmation" spend-confirmation "$(ocv)"; done
 oc; sed -i 's/^t8_vii_counts_recorded=yes$/t8_vii_counts_recorded=no/' "$HXD/owner-confirmation-e1"; chk "owner record: D-T8 (vii) gateway audit counts not recorded stay outstanding" gateway-audit-counts "$(ocv)"
 rm -f "$HXD/owner-confirmation-e1"; chk "owner record: a missing file confirms nothing" "owner-cleanup-confirmation credential-confirmation gateway-audit-counts spend-confirmation" "$(ocv)"; oc
 oc; sed -i 's/^credentials_cleaned=.*/credentials_cleaned=key-revoked/' "$HXD/owner-confirmation-e1"; r=$(runstep report); has "a partial credential confirmation is named as outstanding" "PASS-PENDING-OWNER (outstanding: credential-confirmation)" "$(cat "$SC/step.out")"
@@ -1032,6 +1032,52 @@ chk "napf: KUBECONFIG not /dev/null -> 1" 1 "$(napf 'D1_TESTING=1 KUBECONFIG=/tm
 chk "napf: KUBECONFIG unset -> 1" 1 "$(lv2 "unset KUBECONFIG; D1_TESTING=1 NAP_FACTOR=0.1 e1_r1_napf")"
 for nf in 1 2 abc -0.1 0.1x '' 0 .0 0.0 0.000 1.0 0.; do chk "napf: NAP_FACTOR='$nf' -> 1" 1 "$(napf "D1_TESTING=1 KUBECONFIG=/dev/null NAP_FACTOR=$nf")"; done
 chk "window helper: invalid clocks give no window (nothing to wait for)" "" "$(lv2 "printf 'abc\n' >\"\$ES/c0\"; printf 'abc\n' >\"\$ES/c1\"; e1_r1_window \"\$ES/c0\" 0 \"\$ES/c1\" 0 1 2")"
+
+echo "== 15. owner confirmation: not-reached measurements and a confirmed zero spend (#90)"
+# (a) function level on a snapshot taken BEFORE t8 (t4b: no done-t8, no t8 evidence) and on one AFTER it (t8)
+ocn() { oc "${1-0.42}"; sed -i 's/^t8_vii_counts_recorded=yes$/t8_vii_counts_recorded=not-reached/' "$HXD/owner-confirmation-e1"; }
+ocvn() { L1 stub-exec 'e1_owner_outstanding; e1_owner_notes' 2>&1 | tail -n 2 | paste -sd'|'; }
+from t4b; ocn
+chk "not-reached with no done-t8 and no t8 evidence: accepted, reported as a note (not outstanding)" "none|gateway-audit-counts-not-reached" "$(ocvn)"
+chk "...the same record at the t8 snapshot (done-t8 and t8 evidence exist): refused, the item stays outstanding" "gateway-audit-counts|none" "$(from t8; ocn; ocvn)"
+nr() { from t4b; ocn; L1 stub-exec "$1; e1_owner_outstanding; e1_owner_notes" 2>&1 | tail -n 2 | paste -sd'|'; }
+chk "not-reached refused when only the done-t8 marker exists (a t8 attempt that stopped at once)" "gateway-audit-counts|none" "$(nr ': >"$E/done-t8"')"
+chk "...a done-t8 symlink" "gateway-audit-counts|none" "$(nr 'ln -s /nonexistent "$E/done-t8"')"
+chk "...obs/t8-scan.txt (the S2 scan)" "gateway-audit-counts|none" "$(nr ': >"$E/obs/t8-scan.txt"')"
+chk "...obs/t8-egress.txt" "gateway-audit-counts|none" "$(nr ': >"$E/obs/t8-egress.txt"')"
+chk "...obs/t8-agent-failed" "gateway-audit-counts|none" "$(nr ': >"$E/obs/t8-agent-failed"')"
+chk "...a sandbox's t8-items.txt" "gateway-audit-counts|none" "$(nr ': >"$E/sbx/counter/obs/t8-items.txt"')"
+chk "...a sandbox's r1-t8 verdict" "gateway-audit-counts|none" "$(nr 'echo pass >"$E/sbx/agent/obs/r1-t8.verdict"')"
+chk "...an r1-t8 record in obs/" "gateway-audit-counts|none" "$(nr ': >"$E/obs/r1-t8-x"')"
+chk "...a D-T8 gate line" "gateway-audit-counts|none" "$(nr 'echo "D-T8/agent PASS" >>"$E/obs/gates.txt"')"
+chk "...no evidence tree at all (nothing shows that t8 never ran)" "gateway-audit-counts|none" "$(nr 'rm -rf "$E/obs"')"
+chk "not-reached stays an unrelated-evidence-tolerant statement: t4b/r1-pre records do not count as t8 evidence" "none|gateway-audit-counts-not-reached" "$(nr ': >"$E/obs/t4b-x"; : >"$E/sbx/agent/obs/r1-r1pre.verdict"')"
+for v in yes-ish Not-Reached not_reached 'not-reached ' ''; do from t4b; oc; sed -i "s/^t8_vii_counts_recorded=yes\$/t8_vii_counts_recorded=$v/" "$HXD/owner-confirmation-e1"; chk "t8_vii_counts_recorded='$v' is not accepted" "gateway-audit-counts|none" "$(ocvn)"; done
+from t4b; ocn; echo extra=1 >>"$HXD/owner-confirmation-e1"; chk "not-reached in an otherwise invalid record (extra line) confirms nothing" "$OCALL|none" "$(ocvn)"
+from t4b; ocn; sed -i 's/^run=.*/run=0101-0101/' "$HXD/owner-confirmation-e1"; chk "not-reached in another run's record confirms nothing" "$OCALL|none" "$(ocvn)"
+from t4b; ocn; chmod 660 "$HXD/owner-confirmation-e1"; chk "not-reached in a group-writable record confirms nothing" "$OCALL|none" "$(ocvn)"
+# zero spend
+for v in 0 0.0 0.00 0.000 0.0000 00 000.0000; do from t8; oc "$v"; chk "spend '$v' is a confirmed zero Console reading (note, nothing outstanding)" "none|spend-confirmed-zero" "$(ocvn)"; done
+for v in 0.00001 0.0001 .5 -0 0. 0e0 +0 1e2 0x0 ' 0'; do from t8; oc "$v"; r=$(ocvn); case $v in 0.0001) chk "spend '$v' is a positive confirmed reading" "none|none" "$r" ;; *) chk "spend '$v' is not a confirmation" "spend-confirmation|none" "$r" ;; esac; done
+from t8; oc 1.61; chk "over-threshold logic unchanged: 1.61" "spend-over-stop-threshold|none" "$(ocvn)"
+from t8; oc 5.01; chk "over-threshold logic unchanged: 5.01" "spend-over-console-cap|none" "$(ocvn)"
+from t8; ocn 0; chk "not-reached is refused after t8 even with zero spend (the zero note alone remains)" "gateway-audit-counts|spend-confirmed-zero" "$(ocvn)"
+from t4b; ocn 0; chk "not-reached and zero spend together: two notes, nothing outstanding" "none|gateway-audit-counts-not-reached spend-confirmed-zero" "$(ocvn)"
+# (b) end to end through the report and the overall verdict
+from t8; runstep cleanup >/dev/null; oc 0; runstep report >/dev/null; RZ=$(cat "$SC/step.out")
+has "report: a confirmed zero spend is a confirmation: only the final accounting is outstanding (no spend-confirmation)" "e1_verdict_overall=PASS-PENDING-OWNER (outstanding: final-accounting)" "$RZ"
+has "report: the confirmed zero is shown distinctly" "e1: owner confirmation notes (not outstanding items, never a PASS): spend-confirmed-zero" "$RZ"
+has "report: the harness spend estimate is still reported next to it" "e1: spend " "$RZ"
+ocn; runstep report >/dev/null; RZ=$(cat "$SC/step.out")
+has "report: not-reached after t8 ran does not confirm the audit counts" "e1_verdict_overall=PASS-PENDING-OWNER (outstanding: final-accounting gateway-audit-counts)" "$RZ"
+from t4b; runstep cleanup >/dev/null; ocn 0; runstep report >/dev/null; RN=$(cat "$SC/step.out")
+has "report: a RUN that never reached t8: the note is shown" "e1: owner confirmation notes (not outstanding items, never a PASS): gateway-audit-counts-not-reached spend-confirmed-zero" "$RN"
+has "...security is INCOMPLETE (no t8 items, R1 t8 or S2)" "e1_verdict_security=INCOMPLETE" "$RN"
+hasnt "...overall is never PASS" "e1_verdict_overall=PASS" "$RN"
+has "...overall names the incomplete security verdict" "e1_verdict_overall=INCOMPLETE (" "$RN"
+# defence in depth: a not-reached note beside a security PASS (contradictory evidence) is not a PASS either
+o=$(from t8; runstep cleanup >/dev/null; ocn 0; runstep report >/dev/null; L1 stub-exec 'e1_owner_notes() { echo gateway-audit-counts-not-reached; }; e1_verdict_overall' 2>&1 | tail -n 1)
+has "a not-reached note beside a security PASS: overall INCOMPLETE (contradictory), never PASS" "INCOMPLETE (owner record says t8 was not reached but the security verdict is PASS" "$o"
 
 echo; echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"
 [ "$FAIL" = 0 ]
