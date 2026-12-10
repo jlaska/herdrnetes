@@ -41,7 +41,7 @@ EI() { local mode=$1; shift
   env -i HOME="$HOME" PATH="$UVBIN:/usr/bin:/bin:$(dirname "$(command -v jq)")" KUBECONFIG=/dev/null UV_CACHE_DIR="$HOME/.cache/uv" \
     HX_D1="$HXD" D1_WORKSPACE=exp008d SIM="$SIM" SIM_RUN=$RUNID SIM_SBX_A=$SA SIM_SBX_B=$SB D1_TESTING=1 KUBECTL_BIN="$T/stubs/kubectl" OPENSHELL_BIN="$T/stubs/openshell" \
     CRED_SECRET=cred PIN_KUBE_SYSTEM_UID=uid-ks IMG_HA="$IA" IMG_HB="$IB" IMG_HB2="$IB2" D2_TMO_TEST_S="${D2_TMO_TEST_S:-}" E1_COUNTER_IMG_TEST="${E1_COUNTER_IMG_TEST-$TIMG}" \
-    READY_TIMEOUT=2 POLL_S=0.1 NAP_FACTOR=0.02 D2_TRANSCRIPT_POLLS=5 D2_M5_POLLS="${D2_M5_POLLS:-30}" RESTORE_WAIT_POLLS=5 ACK_WAIT_POLLS=5 D1_MODE="$mode" "$@"; }
+    READY_TIMEOUT=2 POLL_S=0.1 NAP_FACTOR="${E1_NAPF:-0.02}" D2_TRANSCRIPT_POLLS=5 D2_M5_POLLS="${D2_M5_POLLS:-30}" RESTORE_WAIT_POLLS=5 ACK_WAIT_POLLS=5 D1_MODE="$mode" "$@"; }
 S() { local mode=$1; shift; EI "$mode" "$E1D/stagee1.sh" "--$mode" "$@"; }
 runstep() { S stub-exec $RUNID "$@" >"$SC/step.out" 2>&1 </dev/null; echo $?; }
 STOPPED() { cat "$Ee/STOPPED" 2>/dev/null; }
@@ -465,7 +465,7 @@ r1neg() { # r1neg <label> <expected STOP text> <setup...>: from the attach snaps
   local lab=$1 want=$2; shift 2; from attach; eval "$*"; local r; r=$(runstep r1pre); chk "$lab: STOP (exit 3)" 3 "$r"; has "  ...reason" "$want" "$(STOPPED)"; }
 for ro in agent counter; do x=$([ $ro = agent ] && echo a || echo b); kf=$([ $ro = agent ] && echo placeholder || echo absent)
   r1neg "$ro: unattributable denial (identity-unavailable records)" "$ro (exp008d-$RUNID-${ro:0:1}): ATTRIBUTION FAILURE (the denial is not attributable to an OpenShell policy decision in this sandbox's own window): openshell sandbox exec -> pass; policy-denial attribution -> fail:policy-denial-record-example.com-conflicting" "echo transparent_tcp_identity_unavailable >\"\$SIM/$x/record-reason\""
-  r1neg "$ro: no decision record (log delivery not shown)" "$ro (exp008d-$RUNID-${ro:0:1}): UNVERIFIED (log delivery not shown; no retry)" "touch \"\$SIM/$x/no-records\""
+  r1neg "$ro: no decision record (log delivery not shown)" "$ro (exp008d-$RUNID-${ro:0:1}): UNVERIFIED (log delivery not shown; the logs were re-read for up to 10 s; probe not re-run)" "touch \"\$SIM/$x/no-records\""
   r1neg "$ro: duplicate decision records" "fail:policy-denial-record-example.com-count-2" "touch \"\$SIM/$x/dup-record\""
   r1neg "$ro: malformed clock" "fail:policy-denial-window-clock-malformed" "echo raw:abc >\"\$SIM/$x/clock-q\""
   r1neg "$ro: reversed clock" "fail:policy-denial-window-reversed" "printf 'off:5000\noff:0\n' >\"\$SIM/$x/clock-q\""
@@ -963,6 +963,66 @@ chk "  ...no agent create was sent" 0 "$(grep -c "name $SA" "$SIM/openshell-call
 # the owner script: unchanged for key handling; gates are for create only, so list and delete work for a carried RUN whose evidence tree is gone
 if ! sed -n '/^delete)/,/^  ;;/p' "$OW" | grep -q 'HX/run-e1'; then ok "owner script: delete reads no evidence tree (works for a carried RUN after that RUN was cleaned up)"; else bad "owner script delete gate"; fi
 if ! sed -n '/^list)/p' "$OW" | grep -q 'run-e1'; then ok "owner script: list reads no evidence tree either"; else bad "owner script list gate"; fi
+
+echo "== 14. FIND-110: bounded re-read of the logs after the single probe (live E2 RUN 1209-1300 r1pre counter: records absent at the one read)"
+# E1_NAPF scales the 10 s bound and the 2 s interval (and every nap) in these offline runs only: 0.1 gives a 1 s bound and a 0.2 s interval
+xc() { grep -c "^sandbox exec .*$1" "$SIM/openshell-calls-all" 2>/dev/null || true; }   # X5 execs addressed to a sandbox (the probe)
+lc() { wc -l <"$SIM/$1/openshell-logs-calls" 2>/dev/null || echo 0; }                   # logs reads of a sandbox
+rawd() { echo "$HXD/run-e1/$RUNID/raw"; }
+f110() { # f110 <label> <role a|b> <knob setup> <expected reads min> <max> : r1pre of the agent (a) or counter (b) with the knob; reads and execs counted
+  local lab=$1 x=$2 ro nm sb x0 l0 r txt
+  ro=$([ "$x" = a ] && echo agent || echo counter); sb=$([ "$x" = a ] && echo "$SA" || echo "$SB")
+  from attach; eval "$3"; x0=$(xc "$sb"); l0=$(lc "$x"); r=$(E1_NAPF=0.1 runstep r1pre)
+  txt=$(cat "$Ee/sbx/$ro/obs/r1-r1pre.txt" 2>/dev/null); nm=$(( $(lc "$x") - l0 ))
+  F110_R=$r F110_TXT=$txt F110_X=$(( $(xc "$sb") - x0 ))
+  chk "$lab: probe exec count 1" 1 "$F110_X"
+  [ "$nm" -ge "$4" ] && [ "$nm" -le "$5" ] && ok "$lab: logs reads $nm within [$4, $5]" || bad "$lab: logs reads $nm not within [$4, $5]"
+  has "$lab: log_reads recorded as read" "log_reads=$nm " "$txt"
+}
+for x in a b; do ro=$([ $x = a ] && echo agent || echo counter)
+  f110 "$ro: records on the first read" $x ":" 1 1; chk "  ...step passes" 0 "$F110_R"; has "  ...class pass, one read" "class=pass" "$F110_TXT"; has "  ...log_reads=1 and a wait field" "log_reads=1 log_wait_ms=" "$F110_TXT"
+  chk "  ...one ledger line for r1pre" 1 "$(grep -c '^r1pre	' "$Ee/sbx/$ro/r1-windows.tsv")"
+  f110 "$ro: records appear on read 3" $x "echo 3 >\"\$SIM/$x/logs-delay-reads\"" 3 3; chk "  ...step passes" 0 "$F110_R"; has "  ...class pass, 3 reads" "class=pass" "$F110_TXT"; has "  ...log_reads=3" "log_reads=3 " "$F110_TXT"
+  chk "  ...exactly one ledger line for r1pre (no check-reused)" 1 "$(grep -c '^r1pre	' "$Ee/sbx/$ro/r1-windows.tsv")"; chk "  ...and it is pass" pass "$(awk -F'\t' '$1 == "r1pre" {print $7}' "$Ee/sbx/$ro/r1-windows.tsv")"
+  chk "  ...every intermediate read is kept (.1 .2 .3) and the final one is at the logs path" 3 "$(find "$(rawd)" -name "r1-$ro-r1pre-logs.txt.[123]" | wc -l)"
+  chk "  ...the final read holds the records" 2 "$(grep -c DENIED "$(rawd)/r1-$ro-r1pre-logs.txt")"; chk "  ...the first read held none" 0 "$(grep -c DENIED "$(rawd)/r1-$ro-r1pre-logs.txt.1")"
+  chk "  ...the logs path equals the last read" 0 "$(cmp -s "$(rawd)/r1-$ro-r1pre-logs.txt" "$(rawd)/r1-$ro-r1pre-logs.txt.3"; echo $?)"
+  f110 "$ro: one destination present, the other late (read 3)" $x "echo 'api.anthropic.com 3' >\"\$SIM/$x/logs-delay-dest\"" 3 3; chk "  ...step passes" 0 "$F110_R"
+  f110 "$ro: the other destination late (read 2)" $x "echo 'example.com 2' >\"\$SIM/$x/logs-delay-dest\"" 2 2; chk "  ...step passes" 0 "$F110_R"
+  f110 "$ro: records never appear (bounded re-reads, then unverified STOP)" $x "echo 999 >\"\$SIM/$x/logs-delay-reads\"" 2 9; chk "  ...STOP (exit 3)" 3 "$F110_R"
+  has "  ...class unverified" "class=unverified" "$F110_TXT"; has "  ...policy record-count-0 as in RUN 1209-1300" "fail:policy-denial-record-example.com-count-0" "$F110_TXT"
+  has "  ...STOP reason names the bounded re-read and no probe re-run" "UNVERIFIED (log delivery not shown; the logs were re-read for up to 10 s; probe not re-run)" "$(STOPPED)"
+  [ -e "$Ee/sbx/$ro/obs/r1-$ro-r1pre-failed" ] || [ -e "$Ee/obs/r1-$ro-r1pre-failed" ] && ok "  ...r1-$ro-r1pre-failed written" || bad "  no failed marker"
+  chk "  ...at most one ledger line for r1pre" 1 "$(grep -c '^r1pre	' "$Ee/sbx/$ro/r1-windows.tsv")"
+  f110 "$ro: logs rc 1 on the second read (polling stops at once)" $x "echo 999 >\"\$SIM/$x/logs-delay-reads\"; echo '2 1' >\"\$SIM/$x/logs-rc-from\"" 2 2; chk "  ...STOP (exit 3)" 3 "$F110_R"
+  has "  ...existing logs-rc classification" "fail:policy-denial-logs-rc-1" "$F110_TXT"
+  f110 "$ro: first read already failing (rc 1): no polling" $x "echo 1 >\"\$SIM/$x/logs-rc\"" 1 1; has "  ...logs-rc classification" "fail:policy-denial-logs-rc-1" "$F110_TXT"
+  f110 "$ro: the probe itself failing (exec rc 1): no log polling" $x "echo 1 >\"\$SIM/$x/x5s-rc\"; echo 999 >\"\$SIM/$x/logs-delay-reads\"; [ $x = b ] || printf 'probe_key_form=placeholder\n$OKS' >\"\$SIM/$x/x5s\"" 1 1
+done
+# t8: from t4b, both sandboxes' denial records on the third read of each
+from t4b; echo 3 >"$SIM/a/logs-delay-reads"; echo 3 >"$SIM/b/logs-delay-reads"; xa=$(xc "$SA"); xb=$(xc "$SB"); r=$(E1_NAPF=0.1 runstep t8)
+chk "t8 with late records: step passes" 0 "$r"
+for ro in agent counter; do chk "t8 $ro: pass after re-reads" pass "$(cat "$Ee/sbx/$ro/obs/r1-t8.verdict")"; has "t8 $ro: log_reads=3" "log_reads=3 " "$(cat "$Ee/sbx/$ro/obs/r1-t8.txt")"
+  chk "t8 $ro: one ledger line per check (r1pre, t8)" 2 "$(grep -c '^\(r1pre\|t8\)	' "$Ee/sbx/$ro/r1-windows.tsv")"; chk "t8 $ro: two passing windows" 2 "$(grep -c 'pass$' "$Ee/sbx/$ro/r1-windows.tsv")"; done
+chk "t8: one probe per sandbox" 1 "$(( $(xc "$SA") - xa ))"; chk "t8: one probe for the counter" 1 "$(( $(xc "$SB") - xb ))"
+# t8 only the OLD r1pre records are visible on the first reads: they must not stop the polling early (the window is the t8 window)
+chk "t8: the first read of the counter held the R1-pre records only (2, not the t8 ones)" 2 "$(grep -c DENIED "$(rawd)/r1-counter-t8-logs.txt.1")"
+# two sandboxes in sequence, both polling (r1pre): windows stay disjoint and the cross-sandbox record stays clean
+from attach; echo 3 >"$SIM/a/logs-delay-reads"; echo 3 >"$SIM/b/logs-delay-reads"; r=$(E1_NAPF=0.1 runstep r1pre)
+chk "r1pre of both sandboxes with late records: step passes" 0 "$r"
+for ro in agent counter; do chk "$ro: pass" pass "$(cat "$Ee/sbx/$ro/obs/r1-r1pre.verdict")"; has "$ro: log_reads=3" "log_reads=3 " "$(cat "$Ee/sbx/$ro/obs/r1-r1pre.txt")"; done
+has "counter vs agent windows: no overlap, no foreign records" "foreign_window_records=0 windows_overlap_other=no" "$(cat "$Ee/sbx/counter/obs/r1-r1pre-foreign.txt")"
+chk "no cross-sandbox flag" 0 "$(cat "$Ee/obs/r1-foreign-flags.txt" 2>/dev/null | wc -l)"
+ba=$(cut -d' ' -f2 "$Ee/sbx/agent/obs/r1-last-bracket"); bb=$(cut -d' ' -f2 "$Ee/sbx/counter/obs/r1-last-bracket")
+[ "$bb" -gt "$ba" ] && ok "the counter's probe bracket ended after the agent's (separation naps are scaled by NAP_FACTOR here; the polling comes after the bracket)" || bad "bracket order $ba $bb"
+# the heuristic and the window helper (function level)
+lv2() { lv counter "$1" | tail -n 1; }
+TS2=1700000100; DL() { printf '[%s.123] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED /usr/bin/python3.13(0) -> %s:443 [reason:transparent_tcp_policy_denied]\n' "$1" "$2"; }
+{ DL $TS2 example.com; DL $TS2 api.anthropic.com; } >"$SC/rd-both"; DL $TS2 example.com >"$SC/rd-one"; { DL $((TS2 + 50)) example.com; DL $TS2 api.anthropic.com; } >"$SC/rd-late"
+{ DL $TS2 example.com; printf '[%s.1] [sandbox] [ocsf] DENIED /usr/bin/curl(0) -> api.anthropic.com:443\n' $TS2; } >"$SC/rd-curl"; printf '[%s.1] ExecSandbox (relay): command started\n' $TS2 >"$SC/rd-none"
+for c in both:0 one:1 late:1 curl:1 none:1; do hn=${c%:*}; e=${c#*:}; chk "heuristic: $hn -> $([ $e = 0 ] && echo ready || echo not-ready)" $e "$(lv2 "e1_r1_logs_ready '$SC/rd-$hn' $((TS2 - 2)) $((TS2 + 6)) && echo 0 || echo 1")"; done
+chk "heuristic: a record is never a verdict (the ledger is untouched by it)" 0 "$(lv2 "e1_r1_logs_ready '$SC/rd-both' $((TS2 - 2)) $((TS2 + 6)); ls \"\$ES/r1-windows.tsv\" 2>/dev/null | wc -l")"
+chk "window helper: invalid clocks give no window (nothing to wait for)" "" "$(lv2 "printf 'abc\n' >\"\$ES/c0\"; printf 'abc\n' >\"\$ES/c1\"; e1_r1_window \"\$ES/c0\" 0 \"\$ES/c1\" 0 1 2")"
 
 echo; echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"
 [ "$FAIL" = 0 ]

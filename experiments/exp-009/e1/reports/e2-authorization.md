@@ -56,7 +56,7 @@ confirmed beforehand that the gateway setting allow_driver_config is disabled (O
 Spend: $2 budget, harness STOP at $1.60 (estimate), $5 Console cap (authoritative). OD-7 run-level control wall_max_s=21600.
 Every operator CLI call keeps its client timeout, and any timeout STOPs the run (no retry, no other deadline).
 R1 is gating per sandbox at r1pre and t8: an attributable policy denial in the sandbox's own validated window, the bound key form and
-the probe-window ledger. Unverified or ambiguous attribution STOPs. The two sandboxes' probes are separated by 5 s (E1_R1_SEP_S=5,
+the probe-window ledger. Unverified or ambiguous attribution STOPs. Each R1 probe runs exactly once; if the single logs read lacks a record for some destination in the window, only the logs are re-read every 2 s for up to 10 s (FIND-110, owner-approved 2026-12-09), the verdict is computed once on the final read, and a record still absent at the bound STOPs as unverified (no further retry). The two sandboxes' probes are separated by 5 s (E1_R1_SEP_S=5,
 owner-accepted). A late or duplicate denial record placed in an earlier passed window STOPs (owner-accepted). Residual risk: the
 supervisor's denial record carries pid (0), so a record is bound by binary, destination, reason and window only; I accept this for this
 controlled experiment only, not as a general security guarantee.

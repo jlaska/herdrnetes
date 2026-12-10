@@ -90,7 +90,7 @@ avoids a second round of owner credential work. The cost is a larger harness del
      - **Residual attribution risk (owner accepted 2026-12-05, #74 decision 2, option (a)).** The record's pid is `(0)`, so binding is by
        binary, host, reason and window only: a foreign python3 connect to the same destination inside the bracket, combined with a
        dropped probe record, would still pass. Accepted **for the controlled EXP-009 experiment only, not as a general security
-       guarantee**. Log lag can cause a false `record-missing` STOP (no retry; reported as *unverified*, 3.5).
+       guarantee**. Log lag can cause a false `record-missing` STOP (no retry; reported as *unverified*, 3.5). See the FIND-110 amendment in 3.5: bounded log re-read.
        No recorded evidence yet that `openshell logs` delivers these records live: verified inside the run, not by a separate experiment (3.5).
      - **Live agent key form.** New fixed script `WXS[agentkey]` (allowlist **C-06a**, pod identity guard) and
        `d2_agentkey_verdict <file> <rc> <expected> <baseline>`: pid comes from the launcher's identity record, `/proc/<pid>/exe`
@@ -244,6 +244,7 @@ verified **inside** the authorized run:
   records is **HYP/INF**, not evidenced. Mitigation: a **recorded-only** check at R1-pre and D-T8 that each sandbox's read contains no
   probe-shaped record inside the **other** sandbox's window(s), and running the two sandboxes' R1 probes **sequentially with disjoint windows**.
 - **No retry on log lag** (owner kept the timeout STOP and added no deadlines): lag yields an *unverified* STOP, reported as such.
+  **Amended (FIND-110, owner-approved 2026-12-09):** live RUN 1209-1300 STOPped at `r1pre` (counter: `fail:policy-denial-record-example.com-count-0`, probe blocked, no DENIED record in the one logs read; hypothesis: supervisor log delivery lags the probe, not confirmed). The probe still runs once and the clocks are read once; only the LOGS are re-read every 2 s for up to 10 s (`E1_R1_LOG_WAIT_S`) until every destination has a probe-shaped record in the window, then the verdict is computed once, unchanged, on the final read. A record still missing at the bound is an *unverified* STOP as before; the history above is not revised.
 
 - **Full M6:** S0, S1a, S1b, S2 for **both** sandboxes; D-T8 (i)-(vii) with the gateway audit from RUN start (`gw-before`) and
   per-sandbox policy hash; original restoration verdict recorded as-is (expected `INCOMPLETE pending-owner-delete`); `matches-pre` is judged in the final accounting after owner-only cleanup (section 6); provider and profile removed; residue inventory empty; and the owner's

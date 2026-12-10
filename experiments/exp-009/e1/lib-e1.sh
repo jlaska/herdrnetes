@@ -553,7 +553,8 @@ e1_agentkey_verdict() {
 #     reason) or -unexplained (an extra or duplicate denial, e.g. one that arrived after that check read the log). Inside an earlier failed
 #     window, or in no recorded window, it is -unexplained;
 #   4 the C-04b logs form is bound to the selected sandbox, so another sandbox's records are never read here (cross-sandbox: e1_r1_foreign).
-# No retry on log lag: a missing record is unverified and STOPs.
+# Log lag (FIND-110): this function reads one logs snapshot and decides once. e1_r1 may re-read the logs (never the probe, never the clocks) for
+# up to E1_R1_LOG_WAIT_S before that single verdict; a record still missing after the bound is unverified and STOPs, with no further retry.
 e1_policy_ledger_verdict() {
   local ck=$1 f=$2 rc=$3 t0=$4 t1=$5 out=$6 lo hi tol=$D2_WINDOW_TOL_S led=$ES/r1-windows.tsv flt=$ES/obs/r1-$1-filtered.txt
   local c a b x y z vv l h hit ts v place pc why
@@ -665,16 +666,41 @@ e1_r1_foreign() {
   { e1_hdr; echo "check=$ck other=$o foreign_window_records=$n windows_overlap_other=$ov (recorded only; per-sandbox logs scoping is a hypothesis)"; } >"$ES/obs/r1-$ck-foreign.txt"
   [ "$n" = 0 ] && [ "$ov" = no ] || echo "$ck $E1_ROLE ($SBX): foreign_window_records=$n windows_overlap_other=$ov" >>"$E/obs/r1-foreign-flags.txt"
 }
+# e1_r1_window <c0> <r0> <c1> <r1> <op0> <op1>: the validated probe window "<lo> <hi>" (t0 - tol, t1 + tol, node seconds) from the SAME unchanged D2 functions
+# e1_window_policy uses, or nothing when the window is not valid (the verdict then fails on its own reason; there is nothing to wait for).
+e1_r1_window() {
+  local v0 v1 w
+  v0=$(d2_clock_verdict "$1" "$2"); case $v0 in "ok "*) ;; *) return 0 ;; esac
+  v1=$(d2_clock_verdict "$3" "$4"); case $v1 in "ok "*) ;; *) return 0 ;; esac
+  w=$(d2_window_verdict "${v0#ok }" "${v1#ok }" "$5" "$6"); case $w in "ok "*) ;; *) return 0 ;; esac
+  w=${w#ok }; echo "$((${w% *} - D2_WINDOW_TOL_S)) $((${w#* } + D2_WINDOW_TOL_S))"
+}
+# e1_r1_logs_ready <logs file> <lo> <hi>: a HEURISTIC ONLY ("records may have arrived"), never a pass: true when every probe destination has at
+# least one probe-shaped python3 record placed inside [lo, hi]. The verdict still comes only from e1_window_policy on the final read.
+e1_r1_logs_ready() {
+  local h l ts
+  for h in "${D2_PROBE_DESTS[@]}"; do
+    while IFS= read -r l || [ -n "$l" ]; do
+      case $l in *"-> $h:"*python3* | *python3*"-> $h:"*) [[ $l =~ ^\[([0-9]+)\.[0-9]{3}\] ]] && ts=${BASH_REMATCH[1]} && [ "$ts" -ge "$2" ] && [ "$ts" -le "$3" ] && continue 2 ;; esac
+    done <"$1"
+    return 1
+  done
+  return 0
+}
 # e1_r1 <check: r1pre|t8>: the mediated X5 probe (C-04a) of the selected sandbox, bracketed by its own workload clock, then its C-04b logs.
+# FIND-110 log lag: the probe runs once and the clocks are read once. If the first logs read (rc 0) lacks a probe-shaped python3 record in the
+# window for some destination, ONLY the logs are re-read every 2 s until every destination has one or E1_R1_LOG_WAIT_S (10 s) has passed since the
+# first read; a non-zero logs rc ends the polling. The verdict is then computed once, on the final read ($pl; earlier reads are kept as $pl.<n>).
 # The two sandboxes' probes run sequentially: before a probe, the harness waits until 2 x D2_WINDOW_TOL_S + 1 s have passed on the operator
 # clock since the other sandbox's last probe bracket ended, so the two tolerance windows are disjoint when the node clocks agree within 1 s
 # (a separation, not a deadline; recorded, and checked by e1_r1_foreign). Gating: pass only with the approval-bound key form and an
 # attributable policy denial per destination. Failures write $E/obs/r1-<role>-<check>-failed (stop_rules STOPs) with the class of e1_r1_class.
 E1_R1_SEP_S=$((2 * D2_WINDOW_TOL_S + 1))
+E1_R1_LOG_WAIT_S=10 E1_R1_LOG_POLL_S=2
 e1_r1() {
   local ck=$1 ps=$ES/obs/r1-$1-x5s.txt pl=$L/r1-$E1_ROLE-$1-logs.txt c0=$ES/obs/r1-$1-clock0.txt c1=$ES/obs/r1-$1-clock1.txt pd=$ES/obs/r1-$1-decisions.txt
-  local op0 op1 r0 r1 rs rl vs vp=not-evaluated want cls lr le rem
-  read -r lr le <"$E/sbx/$(e1_other "$E1_ROLE")/obs/r1-last-bracket" 2>/dev/null   # the OTHER sandbox's last probe bracket end
+  local op0 op1 r0 r1 rs rl vs vp=not-evaluated want cls lr le rem win wlo whi nr=1 lw0 lw=0 f=1 bnd slp el
+  { read -r lr le <"$E/sbx/$(e1_other "$E1_ROLE")/obs/r1-last-bracket"; } 2>/dev/null   # the OTHER sandbox's last probe bracket end
   if [ -n "${lr:-}" ] && [ "$lr" != "$E1_ROLE" ] && [[ ${le:-} =~ ^[0-9]+$ ]]; then rem=$((le + E1_R1_SEP_S * 1000 - $(ems))); [ "$rem" -le 0 ] || nap "$(awk -v m="$rem" 'BEGIN {print m / 1000}')"; fi
   op0=$(ems); KXW clock >"$c0" 2>"$c0.err"; r0=$?
   O sandbox exec --workspace "$WS" "$SBX" "${D2_X5_EXEC_TAIL[@]}" "$D2_X5PY" >"$ps" 2>"$ps.err" </dev/null; rs=$?
@@ -684,15 +710,33 @@ e1_r1() {
   if dry; then { e1_hdr; echo "check=$ck verdict=DRY-RUN-not-measured"; } >"$ES/obs/r1-$ck.txt"; echo DRY-RUN >"$ES/obs/r1-$ck.verdict"; return 0; fi
   want=$(e1_expected_form) || want=unbound
   vs=$(e1_x5_verdict "$ps" sandbox "$rs" "$want")
+  # FIND-110: bounded re-read of the LOGS only. Never the probe, never the clocks; the ledger is written once, by the verdict below.
+  cp "$pl" "$pl.1" 2>/dev/null; cp "$pl.err" "$pl.1.err" 2>/dev/null; lw0=$(ems)
+  # offline tests only (stub-exec or dry-run with D1_TESTING=1 and KUBECONFIG=/dev/null): the bound and the interval scale by NAP_FACTOR, like every nap
+  { [ "${D1_TESTING:-}" = 1 ] && [ "${KUBECONFIG:-}" = /dev/null ] && [[ ${NAP_FACTOR:-} =~ ^0?\.[0-9]+$ ]]; } && f=$NAP_FACTOR
+  bnd=$(awk -v w="$E1_R1_LOG_WAIT_S" -v f="$f" 'BEGIN {printf "%d", w * 1000 * f}')
+  if [ "$vs" = pass ] && [ "$rl" = 0 ]; then
+    win=$(e1_r1_window "$c0" "$r0" "$c1" "$r1" "$op0" "$op1")
+    read -r wlo whi <<<"$win"
+    while [ -n "$win" ] && ! e1_r1_logs_ready "$pl" "$wlo" "$whi"; do
+      el=$(($(ems) - lw0)); [ "$el" -lt "$bnd" ] || break
+      slp=$(awk -v p="$E1_R1_LOG_POLL_S" -v f="$f" -v r="$((bnd - el))" 'BEGIN {s = p * 1000 * f; if (r < s) s = r; print s / 1000}')
+      sleep "$slp" & wait $!
+      nr=$((nr + 1)); O logs --workspace "$WS" "$SBX" "${D2_LOGS_TAIL[@]}" >"$pl.$nr" 2>"$pl.$nr.err" </dev/null; rl=$?
+      cp "$pl.$nr" "$pl"; cp "$pl.$nr.err" "$pl.err"   # the final read is always the one at $pl
+      [ "$rl" = 0 ] || break
+    done
+    lw=$(($(ems) - lw0))
+  fi
   [ "$vs" != pass ] || vp=$(e1_window_policy "$ck" "$c0" "$r0" "$c1" "$r1" "$op0" "$op1" "$pl" "$rl" "$pd")
   cls=$(e1_r1_class "$ck" "$vs" "$vp")
   [ "$rl" != 0 ] || e1_r1_foreign "$ck" "$pl"
-  { e1_hdr; echo "check=$ck expected_key_form=$want sandbox_path=$vs policy=$vp class=$cls op_ms=$((op1 - op0))"; } >"$ES/obs/r1-$ck.txt"
+  { e1_hdr; echo "check=$ck expected_key_form=$want sandbox_path=$vs policy=$vp class=$cls op_ms=$((op1 - op0)) log_reads=$nr log_wait_ms=$lw"; } >"$ES/obs/r1-$ck.txt"
   if [ "$cls" = pass ]; then echo pass >"$ES/obs/r1-$ck.verdict"; log "R1 $ck $E1_ROLE ($SBX): pass"; return 0; fi
   echo "$cls" >"$ES/obs/r1-$ck.verdict"
   [ "$cls" != secret ] || echo "R1 $ck $E1_ROLE ($SBX): REAL-KEY-SHAPE on the mediated path (see $ps)" >"$E/obs/secret-hit"
   case $cls in
-  unverified) cls="UNVERIFIED (log delivery not shown; no retry)" ;;
+  unverified) cls="UNVERIFIED (log delivery not shown; the logs were re-read for up to ${E1_R1_LOG_WAIT_S} s; probe not re-run)" ;;
   ambiguous) cls="UNVERIFIED ($(cat "$ES/obs/r1-$ck-ambiguity.txt" 2>/dev/null))" ;;
   attribution-failure) cls="ATTRIBUTION FAILURE (the denial is not attributable to an OpenShell policy decision in this sandbox's own window)" ;;
   probe-failure) cls="PROBE FAILURE (mediated X5 output)" ;;
