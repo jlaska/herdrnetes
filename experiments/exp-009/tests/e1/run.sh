@@ -992,7 +992,7 @@ for x in a b; do ro=$([ $x = a ] && echo agent || echo counter)
   f110 "$ro: records never appear (bounded re-reads, then unverified STOP)" $x "echo 999 >\"\$SIM/$x/logs-delay-reads\"" 2 9; chk "  ...STOP (exit 3)" 3 "$F110_R"
   has "  ...class unverified" "class=unverified" "$F110_TXT"; has "  ...policy record-count-0 as in RUN 1209-1300" "fail:policy-denial-record-example.com-count-0" "$F110_TXT"
   has "  ...STOP reason names the bounded re-read and no probe re-run" "UNVERIFIED (log delivery not shown; the logs were re-read for up to 10 s; probe not re-run)" "$(STOPPED)"
-  [ -e "$Ee/sbx/$ro/obs/r1-$ro-r1pre-failed" ] || [ -e "$Ee/obs/r1-$ro-r1pre-failed" ] && ok "  ...r1-$ro-r1pre-failed written" || bad "  no failed marker"
+  if [ -e "$Ee/sbx/$ro/obs/r1-$ro-r1pre-failed" ] || [ -e "$Ee/obs/r1-$ro-r1pre-failed" ]; then ok "  ...r1-$ro-r1pre-failed written"; else bad "  no failed marker"; fi
   chk "  ...at most one ledger line for r1pre" 1 "$(grep -c '^r1pre	' "$Ee/sbx/$ro/r1-windows.tsv")"
   f110 "$ro: logs rc 1 on the second read (polling stops at once)" $x "echo 999 >\"\$SIM/$x/logs-delay-reads\"; echo '2 1' >\"\$SIM/$x/logs-rc-from\"" 2 2; chk "  ...STOP (exit 3)" 3 "$F110_R"
   has "  ...existing logs-rc classification" "fail:policy-denial-logs-rc-1" "$F110_TXT"
@@ -1021,7 +1021,16 @@ TS2=1700000100; DL() { printf '[%s.123] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] 
 { DL $TS2 example.com; DL $TS2 api.anthropic.com; } >"$SC/rd-both"; DL $TS2 example.com >"$SC/rd-one"; { DL $((TS2 + 50)) example.com; DL $TS2 api.anthropic.com; } >"$SC/rd-late"
 { DL $TS2 example.com; printf '[%s.1] [sandbox] [ocsf] DENIED /usr/bin/curl(0) -> api.anthropic.com:443\n' $TS2; } >"$SC/rd-curl"; printf '[%s.1] ExecSandbox (relay): command started\n' $TS2 >"$SC/rd-none"
 for c in both:0 one:1 late:1 curl:1 none:1; do hn=${c%:*}; e=${c#*:}; chk "heuristic: $hn -> $([ $e = 0 ] && echo ready || echo not-ready)" $e "$(lv2 "e1_r1_logs_ready '$SC/rd-$hn' $((TS2 - 2)) $((TS2 + 6)) && echo 0 || echo 1")"; done
-chk "heuristic: a record is never a verdict (the ledger is untouched by it)" 0 "$(lv2 "e1_r1_logs_ready '$SC/rd-both' $((TS2 - 2)) $((TS2 + 6)); ls \"\$ES/r1-windows.tsv\" 2>/dev/null | wc -l")"
+chk "heuristic: a record is never a verdict (an existing ledger is unchanged by it)" "3 same" "$(lv2 "printf 'r1pre x\\ny\\nz\\n' >\"\$ES/r1-windows.tsv\"; cp \"\$ES/r1-windows.tsv\" \"\$ES/r1-windows.keep\"; e1_r1_logs_ready '$SC/rd-both' $((TS2 - 2)) $((TS2 + 6)); echo \"\$(wc -l <\"\$ES/r1-windows.tsv\" | tr -d ' ') \$(cmp -s \"\$ES/r1-windows.tsv\" \"\$ES/r1-windows.keep\" && echo same || echo changed)\"")"
+# the NAP_FACTOR test-hook gate (e1_r1_napf): full factor 1 unless every condition holds, and then only for 0 < factor < 1
+napf() { lv2 "$1 e1_r1_napf"; }
+chk "napf: all conditions hold, 0.1 scales" 0.1 "$(napf 'D1_TESTING=1 KUBECONFIG=/dev/null NAP_FACTOR=0.1')"
+chk "napf: all conditions hold, .25 scales" .25 "$(napf 'D1_TESTING=1 KUBECONFIG=/dev/null NAP_FACTOR=.25')"
+chk "napf: D1_TESTING unset -> 1" 1 "$(lv2 "unset D1_TESTING; KUBECONFIG=/dev/null NAP_FACTOR=0.1 e1_r1_napf")"
+chk "napf: D1_TESTING=0 -> 1" 1 "$(napf 'D1_TESTING=0 KUBECONFIG=/dev/null NAP_FACTOR=0.1')"
+chk "napf: KUBECONFIG not /dev/null -> 1" 1 "$(napf 'D1_TESTING=1 KUBECONFIG=/tmp/x NAP_FACTOR=0.1')"
+chk "napf: KUBECONFIG unset -> 1" 1 "$(lv2 "unset KUBECONFIG; D1_TESTING=1 NAP_FACTOR=0.1 e1_r1_napf")"
+for nf in 1 2 abc -0.1 0.1x '' 0 .0 0.0 0.000 1.0 0.; do chk "napf: NAP_FACTOR='$nf' -> 1" 1 "$(napf "D1_TESTING=1 KUBECONFIG=/dev/null NAP_FACTOR=$nf")"; done
 chk "window helper: invalid clocks give no window (nothing to wait for)" "" "$(lv2 "printf 'abc\n' >\"\$ES/c0\"; printf 'abc\n' >\"\$ES/c1\"; e1_r1_window \"\$ES/c0\" 0 \"\$ES/c1\" 0 1 2")"
 
 echo; echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"

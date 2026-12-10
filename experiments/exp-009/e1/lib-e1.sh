@@ -690,13 +690,18 @@ e1_r1_logs_ready() {
 # e1_r1 <check: r1pre|t8>: the mediated X5 probe (C-04a) of the selected sandbox, bracketed by its own workload clock, then its C-04b logs.
 # FIND-110 log lag: the probe runs once and the clocks are read once. If the first logs read (rc 0) lacks a probe-shaped python3 record in the
 # window for some destination, ONLY the logs are re-read every 2 s until every destination has one or E1_R1_LOG_WAIT_S (10 s) has passed since the
-# first read; a non-zero logs rc ends the polling. The verdict is then computed once, on the final read ($pl; earlier reads are kept as $pl.<n>).
+# first read; a non-zero logs rc ends the polling. The bound is checked only before each re-read and each re-read keeps its client timeout (d2x_O, C-22), so the worst case is the bound plus one client timeout; a timeout STOPs through the cli-timeouts rule. The verdict is then computed once, on the final read ($pl; earlier reads are kept as $pl.<n>).
 # The two sandboxes' probes run sequentially: before a probe, the harness waits until 2 x D2_WINDOW_TOL_S + 1 s have passed on the operator
 # clock since the other sandbox's last probe bracket ended, so the two tolerance windows are disjoint when the node clocks agree within 1 s
 # (a separation, not a deadline; recorded, and checked by e1_r1_foreign). Gating: pass only with the approval-bound key form and an
 # attributable policy denial per destination. Failures write $E/obs/r1-<role>-<check>-failed (stop_rules STOPs) with the class of e1_r1_class.
 E1_R1_SEP_S=$((2 * D2_WINDOW_TOL_S + 1))
 E1_R1_LOG_WAIT_S=10 E1_R1_LOG_POLL_S=2
+# e1_r1_napf: the scale of the log re-read bound and interval. 1 (the full 10 s / 2 s) unless D1_TESTING=1, KUBECONFIG=/dev/null and NAP_FACTOR is a
+# decimal strictly between 0 and 1 (offline tests only); a zero factor (.0, 0.0, 0.000) is refused.
+e1_r1_napf() {
+  if [ "${D1_TESTING:-}" = 1 ] && [ "${KUBECONFIG:-}" = /dev/null ] && [[ ${NAP_FACTOR:-} =~ ^0?\.[0-9]+$ ]] && [[ ${NAP_FACTOR#0} =~ [1-9] ]]; then echo "$NAP_FACTOR"; else echo 1; fi
+}
 e1_r1() {
   local ck=$1 ps=$ES/obs/r1-$1-x5s.txt pl=$L/r1-$E1_ROLE-$1-logs.txt c0=$ES/obs/r1-$1-clock0.txt c1=$ES/obs/r1-$1-clock1.txt pd=$ES/obs/r1-$1-decisions.txt
   local op0 op1 r0 r1 rs rl vs vp=not-evaluated want cls lr le rem win wlo whi nr=1 lw0 lw=0 f=1 bnd slp el
@@ -713,7 +718,7 @@ e1_r1() {
   # FIND-110: bounded re-read of the LOGS only. Never the probe, never the clocks; the ledger is written once, by the verdict below.
   cp "$pl" "$pl.1" 2>/dev/null; cp "$pl.err" "$pl.1.err" 2>/dev/null; lw0=$(ems)
   # offline tests only (stub-exec or dry-run with D1_TESTING=1 and KUBECONFIG=/dev/null): the bound and the interval scale by NAP_FACTOR, like every nap
-  { [ "${D1_TESTING:-}" = 1 ] && [ "${KUBECONFIG:-}" = /dev/null ] && [[ ${NAP_FACTOR:-} =~ ^0?\.[0-9]+$ ]]; } && f=$NAP_FACTOR
+  f=$(e1_r1_napf)
   bnd=$(awk -v w="$E1_R1_LOG_WAIT_S" -v f="$f" 'BEGIN {printf "%d", w * 1000 * f}')
   if [ "$vs" = pass ] && [ "$rl" = 0 ]; then
     win=$(e1_r1_window "$c0" "$r0" "$c1" "$r1" "$op0" "$op1")
