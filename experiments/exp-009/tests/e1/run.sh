@@ -1033,7 +1033,7 @@ chk "napf: KUBECONFIG unset -> 1" 1 "$(lv2 "unset KUBECONFIG; D1_TESTING=1 NAP_F
 for nf in 1 2 abc -0.1 0.1x '' 0 .0 0.0 0.000 1.0 0.; do chk "napf: NAP_FACTOR='$nf' -> 1" 1 "$(napf "D1_TESTING=1 KUBECONFIG=/dev/null NAP_FACTOR=$nf")"; done
 chk "window helper: invalid clocks give no window (nothing to wait for)" "" "$(lv2 "printf 'abc\n' >\"\$ES/c0\"; printf 'abc\n' >\"\$ES/c1\"; e1_r1_window \"\$ES/c0\" 0 \"\$ES/c1\" 0 1 2")"
 
-echo "== 15. owner confirmation: not-reached measurements and a confirmed zero spend (#90)"
+echo "== 15. owner confirmation: not-reached measurements and a confirmed zero spend (#90); live start-up CLI binaries (#91)"
 # (a) function level on a snapshot taken BEFORE t8 (t4b: no done-t8, no t8 evidence) and on one AFTER it (t8)
 ocn() { oc "${1-0.42}"; sed -i 's/^t8_vii_counts_recorded=yes$/t8_vii_counts_recorded=not-reached/' "$HXD/owner-confirmation-e1"; }
 ocvn() { L1 stub-exec 'e1_owner_outstanding; e1_owner_notes' 2>&1 | tail -n 2 | paste -sd'|'; }
@@ -1078,6 +1078,24 @@ has "...overall names the incomplete security verdict" "e1_verdict_overall=INCOM
 # defence in depth: a not-reached note beside a security PASS (contradictory evidence) is not a PASS either
 o=$(from t8; runstep cleanup >/dev/null; ocn 0; runstep report >/dev/null; L1 stub-exec 'e1_owner_notes() { echo gateway-audit-counts-not-reached; }; e1_verdict_overall' 2>&1 | tail -n 1)
 has "a not-reached note beside a security PASS: overall INCOMPLETE (contradictory), never PASS" "INCOMPLETE (owner record says t8 was not reached but the security verdict is PASS" "$o"
+# (c) #91: the CLI binaries at live start-up (e1_cli_bins_ok in e1_init and again after the site file; live only)
+newsim; mkdir -p "$SC/cb/dir"; printf '#!/bin/sh\nexit 0\n' >"$SC/cb/ok"; chmod 755 "$SC/cb/ok"; : >"$SC/cb/noexec"; chmod 644 "$SC/cb/noexec"; ln -s "$SC/cb/ok" "$SC/cb/lnk"; ln -s "$SC/cb/dir" "$SC/cb/dlnk"; ln -s "$SC/cb/gone" "$SC/cb/dang"
+cb() { EI stub-exec env KUBECTL_BIN="$1" OPENSHELL_BIN="$2" D_STAGE=e1 D1_RUNDIR=run-e1 bash -c "set -u; D1_MODE=stub-exec; . '$E1D/lib-e1.sh' || exit 2; d1_init $RUNID || exit 2; D1_MODE=$3; $4; echo rc=\$?" 2>&1 | tail -n 2 | paste -sd'|'; }
+OKM="fail:cli-bin-not-absolute-executable"
+chk "live: two absolute executables are accepted" "rc=0" "$(cb "$SC/cb/ok" "$SC/cb/ok" live e1_cli_bins_ok)"
+chk "live: symlinks to executables are accepted (resolved)" "rc=0" "$(cb "$SC/cb/lnk" "$SC/cb/lnk" live e1_cli_bins_ok)"
+for n in K O; do for c in "relative:cb/ok" "bare-name:kubectl" "dot-relative:./ok" "missing:$SC/cb/gone" "non-executable:$SC/cb/noexec" "directory:$SC/cb/dir" "symlink-to-directory:$SC/cb/dlnk" "dangling-symlink:$SC/cb/dang" "empty:"; do
+  v=${c#*:}; if [ $n = K ]; then k=$v o=$SC/cb/ok nn=KUBECTL_BIN; else k=$SC/cb/ok o=$v nn=OPENSHELL_BIN; fi
+  r=$(cb "$k" "$o" live e1_cli_bins_ok); has "live: $nn ${c%%:*} is refused with the named reason and rc=2" "rc=2" "$r"
+  r=$(EI stub-exec env KUBECTL_BIN="$k" OPENSHELL_BIN="$o" D_STAGE=e1 D1_RUNDIR=run-e1 bash -c "D1_MODE=stub-exec; . '$E1D/lib-e1.sh'; d1_init $RUNID; D1_MODE=live; e1_cli_bins_ok" 2>&1 >/dev/null)
+  has "...message names $nn and the reason code, never the value" "$OKM ($nn " "$r"; [ -z "$v" ] || hasnt "...no value in the message" "$v" "$r"
+  chk "e1_init (live) refuses it before any state is written (rc 2)" 2 "$(EI stub-exec env KUBECTL_BIN="$k" OPENSHELL_BIN="$o" D_STAGE=e1 D1_RUNDIR=run-e1 bash -c "D1_MODE=stub-exec; . '$E1D/lib-e1.sh'; d1_init $RUNID; D1_MODE=live; e1_init" >/dev/null 2>&1; echo $?)"
+  chk "e1_init in stub-exec mode (tests: stubs under the tests directory) does not apply the check" 0 "$(EI stub-exec env KUBECTL_BIN="$k" OPENSHELL_BIN="$o" D_STAGE=e1 D1_RUNDIR=run-e1 bash -c "D1_MODE=stub-exec; . '$E1D/lib-e1.sh'; d1_init $RUNID; e1_init" >/dev/null 2>&1; echo $?)"
+done; done
+chk "e1_init in dry-run mode does not apply the check (nothing runs; no binary needed)" 0 "$(EI dry-run env KUBECTL_BIN=kubectl OPENSHELL_BIN= D_STAGE=e1 D1_RUNDIR=run-e1 bash -c "D1_MODE=dry-run; . '$E1D/lib-e1.sh'; d1_init $RUNID; e1_init" >/dev/null 2>&1; echo $?)"
+grep -q -x '\[ "\$D1_MODE" != live \] || e1_cli_bins_ok || exit 2' "$E1D/stagee1.sh" && ok "stagee1.sh checks the values again after the site file (live only)" || bad "stagee1.sh post-site check"
+chk "the stub-exec test stubs are absolute executable regular files (the check would accept them)" "rc=0" "$(cb "$T/stubs/kubectl" "$T/stubs/openshell" live e1_cli_bins_ok)"
+chk "experiments/exp-008 is untouched by this change" 0 "$(git -C "$X9/../.." diff --name-only HEAD -- experiments/exp-008 | grep -c .)"
 
 echo; echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"
 [ "$FAIL" = 0 ]

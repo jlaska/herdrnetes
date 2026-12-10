@@ -106,6 +106,10 @@ first: FAIL, UNVERIFIED, INCOMPLETE, NOT-DEMONSTRATED, PENDING-OWNER, PASS.
   sandbox's `obs/`, no D-T8 gate line, evidence tree present); otherwise the audit counts stay outstanding. It confirms nothing about the measurement:
   security stays INCOMPLETE and the overall verdict is never PASS. A spend of `0` to `0.0000` is a confirmed zero Console reading, reported as the
   note `spend-confirmed-zero` (report line `e1: owner confirmation notes ...`) next to the harness estimate, not as an outstanding item. Over-threshold logic is unchanged.
+- **CLI binaries at live start-up (#91).** `e1_cli_bins_ok` (called by `e1_init` and again in `stagee1.sh` after the site file, which may set them) refuses live
+  unless `KUBECTL_BIN` and `OPENSHELL_BIN` are absolute paths that resolve (symlinks followed) to regular executable files: `fail:cli-bin-not-absolute-executable`
+  naming the variable, never the value. The owner pre-check reports it as `env:kubectl_bin-openshell_bin-must-be-absolute-executable-files`. Live only:
+  dry-run executes nothing, and stub-exec is a test mode (its stubs are absolute paths anyway); `experiments/exp-008` is unchanged.
 - **Restoration accounting and failed listings:** the residue inventory records a failed listing as `list-failed:<kind>`; the restoration verdict
   is then INCOMPLETE, never `matches-pre`.
 - **Registrations:** a registration that does not identify its sandbox (null or absent argv, or no argv[1]) is UNVERIFIED (ambiguous

@@ -230,8 +230,22 @@ e1_counter_img_verdict() {
   [ "$1" != "$AGENT_IMG" ] || { echo fail:counter-image-is-the-agent-image; return 0; }
   echo ok
 }
+# e1_cli_bins_ok: live only (dry-run executes nothing and stub-exec/test mode takes the stubs from the test harness; d1_init's own non-empty
+# check is live-only too). KUBECTL_BIN and OPENSHELL_BIN must each be an absolute path (not a PATH name or a relative path) that resolves
+# (symlinks followed) to a regular file with the execute bit: a directory, a missing file or a non-executable file is refused at start-up
+# instead of failing late or resolving through PATH (#91). Names the variable, never the value. This E1 layer only: exp-008 is unchanged.
+e1_cli_bins_ok() {
+  local n v rp
+  for n in KUBECTL_BIN OPENSHELL_BIN; do
+    v=${!n:-}
+    case $v in /*) ;; *) echo "lib-e1.sh: fail:cli-bin-not-absolute-executable ($n is not an absolute path)" >&2; return 2 ;; esac
+    rp=$(realpath -e -- "$v" 2>/dev/null) && [ -n "$rp" ] || { echo "lib-e1.sh: fail:cli-bin-not-absolute-executable ($n does not resolve to an existing file)" >&2; return 2; }
+    [ -f "$rp" ] && [ -x "$rp" ] || { echo "lib-e1.sh: fail:cli-bin-not-absolute-executable ($n is not a regular executable file)" >&2; return 2; }
+  done
+}
 e1_init() {
   local r
+  [ "$D1_MODE" != live ] || e1_cli_bins_ok || return 2
   for r in $E1_ROLES; do E1_SBXN[$r]=$(e1_sbx_name "$r"); [[ ${E1_SBXN[$r]} =~ ^exp008d-[0-9]{4}-[0-9]{4}-(a|c)$ ]] || { echo "lib-e1.sh: bad sandbox name" >&2; return 2; }
     e1_sbx_name_len_ok "${E1_SBXN[$r]}" || { echo "lib-e1.sh: fail:sandbox-name-too-long (limit $E1_SBX_NAME_MAX)" >&2; return 2; }
     e1_sbx_name_attach_ok "${E1_SBXN[$r]}" || { echo "lib-e1.sh: fail:sandbox-name-not-attachable (hn-attach accepts ${E1_ATTACH_PREFIX}[a-z0-9-]{1,$E1_ATTACH_REST_MAX} only)" >&2; return 2; }; done
