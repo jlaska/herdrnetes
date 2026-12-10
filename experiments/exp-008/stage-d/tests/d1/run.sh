@@ -9,6 +9,9 @@ SC=$(mktemp -d); if [ "${KEEP_SC:-0}" = 1 ]; then echo "KEEP_SC: $SC"; else trap
 # Directory holding a working `uv` (mise's uv shim fails under `env -i`; this workstation uses Homebrew's). Override with UV_BIN_DIR on other machines.
 UVBIN=${UV_BIN_DIR:-/home/linuxbrew/.linuxbrew/bin}
 PASS=0 FAIL=0 SKIP=0
+# Per-run injection canary (#92): the IDP_CIDRS `$(touch ...)` payload targets a path inside $SC, never a fixed /tmp path, so an unrelated host file cannot fail the suite.
+canary_absent() { [ ! -e "$1" ]; }
+CAN=$SC/canary/x; mkdir -p "$SC/canary"; canary_absent "$CAN" || { echo "FAIL canary not absent before injection cases"; exit 1; }
 ok() { PASS=$((PASS + 1)); echo "ok   $*"; }
 bad() { FAIL=$((FAIL + 1)); echo "FAIL $*"; }
 skip() { SKIP=$((SKIP + 1)); echo "SKIP $*"; }
@@ -1149,7 +1152,7 @@ for c in "$NA/32|missing: $NB/32" "$NA/32,$NB/32,$NC/32|extra: $NC/32" "$NA/32,$
          "$NA/31,$NB/32|not a /32" "$NA,$NB/32|not a /32" "192.0.2.256/32,$NB/32|not a canonical" "192.0.2.010/32,$NB/32|not a canonical" "192.0.2/32,$NB/32|not a canonical" \
          "2001:db8::1/128|only digits" "$P10.1.2.3/32|RFC1918" "172.16.5.4/32|RFC1918" "$P192.1.1/32|RFC1918" "100.64.0.20/32|CGNAT" "127.0.0.1/32|loopback" \
          "169.254.169.254/32|link-local" "224.0.0.1/32|multicast" "255.255.255.255/32|reserved" "198.18.0.1/32|benchmarking" "192.0.0.170/32|IETF" \
-         "$NA/32, $NB/32|only digits" "$NA/32,$NB/32 |only digits" "$NA/32;id|only digits" "\$(touch /tmp/x)|only digits" "'$NA/32'|only digits" \
+         "$NA/32, $NB/32|only digits" "$NA/32,$NB/32 |only digits" "$NA/32;id|only digits" "\$(touch $CAN)|only digits" "'$NA/32'|only digits" \
          "{cidr: 0.0.0.0/0}|only digits" "$NA/32,$NB/32\n        - ipBlock:|only digits" \
          "203.0.113.1/32,203.0.113.2/32,203.0.113.3/32,203.0.113.4/32,203.0.113.5/32,203.0.113.6/32,203.0.113.7/32,203.0.113.8/32,203.0.113.9/32|more than 8"; do
   v=$(printf '%b' "${c%%|*}"); mdns "$NA" "$NB"; : >"$SIM/kubectl-calls"; r=$(IDP_CIDRS=$v runstep idp)
@@ -1157,7 +1160,9 @@ for c in "$NA/32|missing: $NB/32" "$NA/32,$NB/32,$NC/32|extra: $NC/32" "$NA/32,$
   [ ! -e "$(idpf done-idp)" ] && [ ! -e "$(idpf rendered-idp/networkpolicy-idp.yaml)" ] && [ ! -e "$(idpf idp-applied)" ] && ! grep -q networkpolicy-idp "$SIM/kubectl-calls" \
     && ok "...nothing rendered, applied or recorded as applied" || bad "...IdP policy rendered/applied for ${c%%|*}"
 done
-[ ! -e /tmp/x ] || bad "shell syntax in IDP_CIDRS was executed"
+canary_absent "$CAN" || bad "shell syntax in IDP_CIDRS was executed"
+# Mutation control: the same assertion function must FAIL against a canary created deliberately (as if the payload had run); separate path, not $CAN.
+CANM=$SC/canary-mut/x; mkdir -p "$SC/canary-mut"; touch "$CANM"; canary_absent "$CANM" && bad "canary mutation control: an existing canary was not detected" || ok "canary mutation control: the absence check detects an executed payload"
 r=$(runstep net:verify); chk "after a refused idp the RUN is stopped: net verify refused" 4 "$r"
 : >"$SIM/kubectl-calls"; r=$(runstep cleanup); [ "$r" != 2 ] && [ "$r" != 4 ] && ok "...cleanup still runs after the STOP (rc $r; full scope keeps the namespace on ambiguous sandbox discovery, as before)" || bad "...cleanup refused after the STOP (rc $r)"; has "...cleanup inventoried the run" "get namespace" "$(cat "$SIM/kubectl-calls")"
 mdns 100.64.0.20; r=$(IDP_CIDR_PRIVATE_OK=1 IDP_CIDRS=100.64.0.20/32 runstep idp); chk "IDP_CIDR_PRIVATE_OK does not open a private exception on the IDP_CIDRS path" 3 "$r"; has "...reason" "CGNAT" "$(cat "$SC/step.out")"
