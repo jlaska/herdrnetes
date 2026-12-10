@@ -230,7 +230,9 @@ e1_counter_img_verdict() {
   [ "$1" != "$AGENT_IMG" ] || { echo fail:counter-image-is-the-agent-image; return 0; }
   echo ok
 }
-# e1_cli_bins_ok: live only (dry-run executes nothing and stub-exec/test mode takes the stubs from the test harness; d1_init's own non-empty
+# e1_cli_bins_ok: `-x` is the execute bit for this user, and the window between this check and the later exec is accepted: the same UID could
+# replace the file in between, and a same-UID attacker already owns everything the harness protects (same-UID trust, as for the other start-up checks).
+# live only (dry-run executes nothing and stub-exec/test mode takes the stubs from the test harness; d1_init's own non-empty
 # check is live-only too). KUBECTL_BIN and OPENSHELL_BIN must each be an absolute path (not a PATH name or a relative path) that resolves
 # (symlinks followed) to a regular file with the execute bit: a directory, a missing file or a non-executable file is refused at start-up
 # instead of failing late or resolving through PATH (#91). Names the variable, never the value. This E1 layer only: exp-008 is unchanged.
@@ -1569,7 +1571,16 @@ _e1_t8_never_ran() {
   ! grep -q '^D-T8' "$E/obs/gates.txt" 2>/dev/null
 }
 e1_owner_outstanding() { _e1_owner_eval | sed -n 1p; }
-e1_owner_notes() { local n; n=$(_e1_owner_eval | sed -n 2p); echo "${n:-none}"; }
+# the harness estimate (the last numeric est_usd= of $E/obs/spend.txt, the `e1: spend` line of the report) against a confirmed zero Console reading:
+# above USD 0.01 adds the note `spend-zero-vs-estimate` (the two disagree; a note only, never a gate or an outstanding item)
+e1_owner_notes() {
+  local n est; n=$(_e1_owner_eval | sed -n 2p)
+  case " $n " in *" spend-confirmed-zero "*)
+    est=$(sed -n 's/.* est_usd=\([0-9][0-9]*\(\.[0-9]*\)\{0,1\}\)\( .*\)\{0,1\}$/\1/p' "$E/obs/spend.txt" 2>/dev/null | tail -n 1)
+    [ -z "$est" ] || ! awk -v a="$est" 'BEGIN {exit !(a + 0 > 0.01)}' || n="$n spend-zero-vs-estimate" ;;
+  esac
+  echo "${n:-none}"
+}
 _e1_owner_eval() {
   local notes='' f=$HX/owner-confirmation-e1 all=" owner-cleanup-confirmation credential-confirmation gateway-audit-counts spend-confirmation" out='' v buf k l
   [ -e "$f" ] || { echo "${all# }"; return 0; }

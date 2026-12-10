@@ -1068,7 +1068,13 @@ from t8; runstep cleanup >/dev/null; oc 0; runstep report >/dev/null; RZ=$(cat "
 has "report: a confirmed zero spend is a confirmation: only the final accounting is outstanding (no spend-confirmation)" "e1_verdict_overall=PASS-PENDING-OWNER (outstanding: final-accounting)" "$RZ"
 has "report: the confirmed zero is shown distinctly" "e1: owner confirmation notes (not outstanding items, never a PASS): spend-confirmed-zero" "$RZ"
 has "report: the harness spend estimate is still reported next to it" "e1: spend " "$RZ"
-ocn; runstep report >/dev/null; RZ=$(cat "$SC/step.out")
+spn() { oc "$1"; L1 stub-exec "printf '%s\n' '$2' >>\"\$E/obs/spend.txt\"; e1_owner_notes; e1_owner_outstanding" 2>&1 | tail -n 2 | paste -sd'|'; }
+from t8; chk "zero spend, harness estimate 0.0008 (RUN 1209-1300): only spend-confirmed-zero" "spend-confirmed-zero|none" "$(spn 0 'x step=r1pre est_usd=0.0008 reliable=true messages=3 stop_usd=1.60')"
+from t8; chk "zero spend, estimate exactly 0.01: no disagreement note" "spend-confirmed-zero|none" "$(spn 0 'x step=t8 est_usd=0.01 reliable=true messages=3 stop_usd=1.60')"
+from t8; chk "zero spend, estimate 0.02: spend-zero-vs-estimate added (a note, nothing outstanding)" "spend-confirmed-zero spend-zero-vs-estimate|none" "$(spn 0 'x step=t8 est_usd=0.02 reliable=true messages=3 stop_usd=1.60')"
+from t8; chk "zero spend, estimate 0.5, last line without an estimate: the last numeric estimate counts" "spend-confirmed-zero spend-zero-vs-estimate|none" "$(oc 0; L1 stub-exec "printf '%s\n' 'x step=a est_usd=0.5 reliable=true' 'x step=b usage=not-yet-locatable' >>\"\$E/obs/spend.txt\"; e1_owner_notes; e1_owner_outstanding" 2>&1 | tail -n 2 | paste -sd'|')"
+from t8; chk "a positive confirmed spend never gets the zero notes (estimate 0.5)" "none|none" "$(spn 0.42 'x step=t8 est_usd=0.5 reliable=true')"
+from t8; runstep cleanup >/dev/null; ocn; runstep report >/dev/null; RZ=$(cat "$SC/step.out")
 has "report: not-reached after t8 ran does not confirm the audit counts" "e1_verdict_overall=PASS-PENDING-OWNER (outstanding: final-accounting gateway-audit-counts)" "$RZ"
 from t4b; runstep cleanup >/dev/null; ocn 0; runstep report >/dev/null; RN=$(cat "$SC/step.out")
 has "report: a RUN that never reached t8: the note is shown" "e1: owner confirmation notes (not outstanding items, never a PASS): gateway-audit-counts-not-reached spend-confirmed-zero" "$RN"
@@ -1089,11 +1095,15 @@ for n in K O; do for c in "relative:cb/ok" "bare-name:kubectl" "dot-relative:./o
   r=$(cb "$k" "$o" live e1_cli_bins_ok); has "live: $nn ${c%%:*} is refused with the named reason and rc=2" "rc=2" "$r"
   r=$(EI stub-exec env KUBECTL_BIN="$k" OPENSHELL_BIN="$o" D_STAGE=e1 D1_RUNDIR=run-e1 bash -c "D1_MODE=stub-exec; . '$E1D/lib-e1.sh'; d1_init $RUNID; D1_MODE=live; e1_cli_bins_ok" 2>&1 >/dev/null)
   has "...message names $nn and the reason code, never the value" "$OKM ($nn " "$r"; [ -z "$v" ] || hasnt "...no value in the message" "$v" "$r"
-  chk "e1_init (live) refuses it before any state is written (rc 2)" 2 "$(EI stub-exec env KUBECTL_BIN="$k" OPENSHELL_BIN="$o" D_STAGE=e1 D1_RUNDIR=run-e1 bash -c "D1_MODE=stub-exec; . '$E1D/lib-e1.sh'; d1_init $RUNID; D1_MODE=live; e1_init" >/dev/null 2>&1; echo $?)"
+  rm -rf "$Ee/sbx"
+  chk "e1_init (live) refuses it (rc 2) and writes no per-sandbox state" "2 absent" "$(EI stub-exec env KUBECTL_BIN="$k" OPENSHELL_BIN="$o" D_STAGE=e1 D1_RUNDIR=run-e1 bash -c "D1_MODE=stub-exec; . '$E1D/lib-e1.sh'; d1_init $RUNID; D1_MODE=live; e1_init" >/dev/null 2>&1; echo -n "$? "; [ -e "$Ee/sbx" ] && echo present || echo absent)"
   chk "e1_init in stub-exec mode (tests: stubs under the tests directory) does not apply the check" 0 "$(EI stub-exec env KUBECTL_BIN="$k" OPENSHELL_BIN="$o" D_STAGE=e1 D1_RUNDIR=run-e1 bash -c "D1_MODE=stub-exec; . '$E1D/lib-e1.sh'; d1_init $RUNID; e1_init" >/dev/null 2>&1; echo $?)"
 done; done
 chk "e1_init in dry-run mode does not apply the check (nothing runs; no binary needed)" 0 "$(EI dry-run env KUBECTL_BIN=kubectl OPENSHELL_BIN= D_STAGE=e1 D1_RUNDIR=run-e1 bash -c "D1_MODE=dry-run; . '$E1D/lib-e1.sh'; d1_init $RUNID; e1_init" >/dev/null 2>&1; echo $?)"
 grep -q -x '\[ "\$D1_MODE" != live \] || e1_cli_bins_ok || exit 2' "$E1D/stagee1.sh" && ok "stagee1.sh checks the values again after the site file (live only)" || bad "stagee1.sh post-site check"
+ln_cb=$(grep -n -x '\[ "\$D1_MODE" != live \] || e1_cli_bins_ok || exit 2' "$E1D/stagee1.sh" | cut -d: -f1); ln_ev=$(grep -n -x 'eval "\$_p" || exit 2' "$E1D/stagee1.sh" | cut -d: -f1); ln_ag=$(grep -n 'e1_approval_gate' "$E1D/stagee1.sh" | head -n 1 | cut -d: -f1)
+[ -n "$ln_cb" ] && [ -n "$ln_ev" ] && [ -n "$ln_ag" ] && [ "$ln_ev" -lt "$ln_cb" ] && [ "$ln_cb" -lt "$ln_ag" ] && ok "...positionally: after the site-file region (eval \$_p, line $ln_ev) and before e1_approval_gate (line $ln_ag)" || bad "stagee1.sh post-site check position ($ln_ev $ln_cb $ln_ag)"
+chk "positive control: live-mode e1_init with good absolute executables returns 0 (and writes the per-sandbox state)" "0 present" "$(rm -rf "$Ee/sbx"; EI stub-exec env KUBECTL_BIN="$SC/cb/ok" OPENSHELL_BIN="$SC/cb/lnk" D_STAGE=e1 D1_RUNDIR=run-e1 bash -c "D1_MODE=stub-exec; . '$E1D/lib-e1.sh'; d1_init $RUNID; D1_MODE=live; e1_init" >/dev/null 2>&1; echo -n "$? "; [ -e "$Ee/sbx" ] && echo present || echo absent)"
 chk "the stub-exec test stubs are absolute executable regular files (the check would accept them)" "rc=0" "$(cb "$T/stubs/kubectl" "$T/stubs/openshell" live e1_cli_bins_ok)"
 chk "experiments/exp-008 is untouched by this change" 0 "$(git -C "$X9/../.." diff --name-only HEAD -- experiments/exp-008 | grep -c .)"
 
