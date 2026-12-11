@@ -46,7 +46,7 @@ restart() { # Herdr pod replaced: fresh hn-attach log (tmpfs), then each registe
   local k s p r q
   k=$(( $(cat "$SIM/h/restarts" 2>/dev/null || echo 0) + 1 )); echo "$k" >"$SIM/h/restarts"
   g=$(( $(cat "$SIM/h/pod-gen" 2>/dev/null || echo 1) + 1 )); echo "$g" >"$SIM/h/pod-gen"; echo "huid-$g" >"$SIM/h/pod-uid"
-  : >"$SIM/h/hnlog"
+  : >"$SIM/h/hnlog"; rm -f "$SIM/h/session-reads"
   for r in a b; do
     s=$(nm "$r"); p=$(cat "$SIM/h/pane-of-$r" 2>/dev/null) || continue
     [ -e "$SIM/h/no-resume-$r" ] || [ -e "$SIM/h/no-resume-$r.$k" ] && continue
@@ -116,9 +116,17 @@ case $a in
 *" exec herdr-0 -c herdr -- sh -c "*)
   case $a in
   *hn-attach.log*) [ -e "$SIM/h/fail-hnlog" ] && { echo "error: unable to upgrade connection (injected)" >&2; exit 1; }; cat "$SIM/h/hnlog" 2>/dev/null; exit 0 ;;
-  *session.json*) if [ -e "$SIM/h/session" ]; then cat "$SIM/h/session"; else
-      printf '{"version":3,"workspaces":[{"tabs":[{"panes":{%s}}]}]}\n' "$(i=0; for r in a b; do [ -e "$SIM/h/pane-of-$r" ] || continue; i=$((i + 1))
-        printf '"%s":{"cwd":"/home/herdr/s%s","agent_resume":{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","%s","%s"]}}\n' "$i" "$r" "$(nm "$r")" "$(ms_of "$r")"; done | paste -sd, -)"; fi; exit 0 ;;
+  *session.json*) if [ -e "$SIM/h/session-post" ] && [ -e "$SIM/h/restarts" ]; then cat "$SIM/h/session-post"   # SIM/h/session-post: what the reads after the first Herdr restart return
+    elif [ -e "$SIM/h/session" ]; then cat "$SIM/h/session"; else
+      # the real shape (live RUN 1210-1920, FIND-111): workspace 1 is Herdr's default one (custom_name null, one plain pane, key "1", no
+      # agent_resume); workspace 2 is the harness's "exp008d" workspace (workspace create --label, then pane split) holding both registrations
+      # under pane keys "2" and "3". SIM/h/session-single-ws: the old single-workspace shape (keys "1", "2").
+      # SIM/h/session-late=<N>: after the first Herdr restart, reads 1..N-1 show no registration yet (Herdr's debounced save), read N and later show them.
+      late=; if [ -e "$SIM/h/session-late" ] && [ -e "$SIM/h/restarts" ]; then k=$(( $(cat "$SIM/h/session-reads" 2>/dev/null || echo 0) + 1 )); echo "$k" >"$SIM/h/session-reads"; [ "$k" -ge "$(cat "$SIM/h/session-late")" ] || late=1; fi
+      if [ -e "$SIM/h/session-single-ws" ]; then pre='{"tabs":[{"panes":{'; post='}}]}'; i=0
+      else pre='{"id":"w1","custom_name":null,"tabs":[{"panes":{"1":{"cwd":"/home/herdr"}}}]},{"id":"w2","custom_name":"exp008d","tabs":[{"panes":{'; post='}}]}'; i=1; fi
+      printf '{"version":3,"workspaces":[%s%s%s]}\n' "$pre" "$(for r in a b; do [ -z "$late" ] && [ -e "$SIM/h/pane-of-$r" ] || continue; i=$((i + 1))
+        printf '"%s":{"cwd":"/home/herdr/s%s","agent_resume":{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","%s","%s"]}}\n' "$i" "$r" "$(nm "$r")" "$(ms_of "$r")"; done | paste -sd, -)" "$post"; fi; exit 0 ;;
   esac ;;
 *"get namespaces"*) [ -e "$SIM/h/fail-ns-list" ] && { echo "Unable to connect to the server: dial tcp: i/o timeout (injected)" >&2; exit 1; }; SIM=$SIM/h SIM_SBX=$SIM_SBX_A exec "$D1S" "$@" ;;
 *"get pv "*) [ -e "$SIM/h/fail-pv-list" ] && { echo "error: You must be logged in to the server (Unauthorized) (injected)" >&2; exit 1; }; SIM=$SIM/h SIM_SBX=$SIM_SBX_A exec "$D1S" "$@" ;;
