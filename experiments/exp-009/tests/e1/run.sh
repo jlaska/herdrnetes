@@ -1107,5 +1107,100 @@ chk "positive control: live-mode e1_init with good absolute executables returns 
 chk "the stub-exec test stubs are absolute executable regular files (the check would accept them)" "rc=0" "$(cb "$T/stubs/kubectl" "$T/stubs/openshell" live e1_cli_bins_ok)"
 chk "experiments/exp-008 is untouched by this change" 0 "$(git -C "$X9/../.." diff --name-only HEAD -- experiments/exp-008 | grep -c .)"
 
+echo "== 16. FIND-111: resume registrations across ALL Herdr workspaces (live E2 RUN 1210-1920 STOP: fail:crosswire-registrations-0)"
+# The real session.json (sanitized structural copy, fixtures/session-shape-1210-1920.json) has TWO workspaces: workspaces[0] is Herdr's default
+# workspace with one plain pane; workspaces[1] (custom_name exp008d, created by the harness: workspace create --label, then pane split) holds both
+# registrations. The sandbox names and baselines in the fixture are that run's; the cases below rewrite them to this suite's SA/SB (1000/2000).
+FX=$T/fixtures/session-shape-1210-1920.json
+fxv() { jq --arg a "${2-$SA}" --arg b "${3-$SB}" --arg ma "${4-1000}" --arg mb "${5-2000}" '.workspaces[1].tabs[0].panes["2"].agent_resume.argv = ["hn-attach", $a, $ma] | .workspaces[1].tabs[0].panes["3"].agent_resume.argv = ["hn-attach", $b, $mb] | '"$1" "$FX"; }
+RO='{"source":"herdrnetes-openshell","agent":"openshell","argv":["hn-attach","other","3000"]}'
+pc() { L1 stub-exec "e1_resume_pair_check '$1'" 2>&1 | tail -n 1; }
+fxp() { fxv "$1" "${@:2}" >"$SC/fx.json"; pc "$SC/fx.json"; }
+from r1
+chk "the fixture is the real shape: two workspaces, the registrations only in the second (exp008d)" "2 0 2 exp008d" "$(jq -r '[(.workspaces | length), ([.workspaces[0].tabs[0].panes[] | select(has("agent_resume"))] | length), ([.workspaces[1].tabs[0].panes[] | select(has("agent_resume"))] | length), .workspaces[1].custom_name] | join(" ")' "$FX")"
+# documented control: the OLD expression (workspaces[0] only, as in e1_resume_pair_check before FIND-111 and in D1's resume_argv_check) counts 0 on the real shape
+chk "control: the old jq (.workspaces[0].tabs[0].panes only) finds 0 registrations on the real shape (the live STOP)" 0 "$(jq -c '[(.workspaces[0].tabs[0].panes // {}) | objects | to_entries[] | .value.agent_resume? | select(. != null) | (.argv // null)] | length' "$FX")"
+d1rac() { ( eval "$(sed -n '/^resume_argv_check() {/,/^}/p' "$D/d1/lib.sh")"; resume_argv_check "$@" ); }
+chk "control: D1's unchanged resume_argv_check answers path-differs for a correct registration on the real shape (what obs/<ev>-resume.txt recorded live)" "path-differs" "$(fxv . >"$SC/fx.json"; d1rac "$SC/fx.json" "$SA" 1000)"
+chk "...and D1's function is pruned from the loaded E1 library: nothing in E1 reaches it any more (the overlay is used)" "" "$(L1 stub-exec 'declare -F resume_argv_check' 2>&1 | tail -n 1)"
+chk "the real shape: both registrations, own baselines, distinct argv: ok" ok "$(fxp .)"
+chk "the real-shape fixture with its own (real run) names and baselines: both overlay answers ok" "ok ok" "$(L1 stub-exec "a=\$(e1_resume_argv_check '$FX' exp008d-1210-1920-a 1796952754387); b=\$(e1_resume_argv_check '$FX' exp008d-1210-1920-c 1796952731049); echo \$a \$b" 2>&1 | tail -n 1)"
+chk "overlay: ok for each sandbox on the real shape" "ok ok" "$(fxv . >"$SC/fx.json"; L1 stub-exec "a=\$(e1_resume_argv_check '$SC/fx.json' '$SA' 1000); b=\$(e1_resume_argv_check '$SC/fx.json' '$SB' 2000); echo \$a \$b" 2>&1 | tail -n 1)"
+ov() { fxv "$1" >"$SC/fx.json"; L1 stub-exec "e1_resume_argv_check '$SC/fx.json' '$SA' ${2-1000}" 2>&1 | tail -n 1; }
+chk "overlay: a baseline that differs is reported as baseline-differs:<seen> (an identity signal)" "baseline-differs:1000" "$(ov . 2000)"
+chk "overlay: a registration for another sandbox only: other-argv" other-argv "$(fxv '.workspaces[1].tabs[0].panes["2"].agent_resume.argv[1] = "elsewhere"' >"$SC/fx.json"; L1 stub-exec "e1_resume_argv_check '$SC/fx.json' '$SA' 1000" 2>&1 | tail -n 1)"
+chk "overlay: no registration anywhere: absent" absent "$(fxv 'del(.workspaces[1].tabs[0].panes["2"].agent_resume, .workspaces[1].tabs[0].panes["3"].agent_resume)' >"$SC/fx.json"; L1 stub-exec "e1_resume_argv_check '$SC/fx.json' '$SA' 1000" 2>&1 | tail -n 1)"
+chk "overlay: bad source" bad-source "$(fxv '.workspaces[1].tabs[0].panes["2"].agent_resume.source = "x"' >"$SC/fx.json"; L1 stub-exec "e1_resume_argv_check '$SC/fx.json' '$SA' 1000" 2>&1 | tail -n 1)"
+chk "overlay: bad agent" bad-agent "$(fxv '.workspaces[1].tabs[0].panes["2"].agent_resume.agent = "x"' >"$SC/fx.json"; L1 stub-exec "e1_resume_argv_check '$SC/fx.json' '$SA' 1000" 2>&1 | tail -n 1)"
+chk "overlay: a two-element argv is malformed" malformed "$(fxv '.workspaces[1].tabs[0].panes["2"].agent_resume.argv |= .[0:2]' >"$SC/fx.json"; L1 stub-exec "e1_resume_argv_check '$SC/fx.json' '$SA' 1000" 2>&1 | tail -n 1)"
+chk "overlay: not JSON is malformed" malformed "$(echo 'not json' >"$SC/fx.json"; L1 stub-exec "e1_resume_argv_check '$SC/fx.json' '$SA' 1000" 2>&1 | tail -n 1)"
+chk "overlay: a registration outside workspaces[].tabs[].panes{} is still only path-differs (never ok)" path-differs "$(echo '{"version":3,"elsewhere":{"agent_resume":{"argv":["hn-attach","x","1"]}}}' >"$SC/fx.json"; L1 stub-exec "e1_resume_argv_check '$SC/fx.json' '$SA' 1000" 2>&1 | tail -n 1)"
+chk "overlay: a non-object workspace or tab entry does not make it crash into ok" absent "$(echo '{"workspaces":["x",{"tabs":[1,null]}]}' >"$SC/fx.json"; L1 stub-exec "e1_resume_argv_check '$SC/fx.json' '$SA' 1000" 2>&1 | tail -n 1)"
+# negatives on the real shape: nothing is loosened by reading every workspace
+chk "a stray third registration in workspace 0 (the default one) is a FAIL: registrations-3" "fail:crosswire-registrations-3" "$(fxp ".workspaces[0].tabs[0].panes[\"1\"].agent_resume = $RO")"
+chk "a stray third registration in the harness workspace is a FAIL: registrations-3" "fail:crosswire-registrations-3" "$(fxp ".workspaces[1].tabs[0].panes[\"9\"] = {\"agent_resume\": $RO}")"
+chk "a stray third registration in a second tab of the default workspace is a FAIL: registrations-3" "fail:crosswire-registrations-3" "$(fxp ".workspaces[0].tabs += [{\"panes\": {\"5\": {\"agent_resume\": $RO}}}]")"
+chk "a stray third registration in a third workspace is a FAIL: registrations-3" "fail:crosswire-registrations-3" "$(fxp ".workspaces += [{\"tabs\": [{\"panes\": {\"7\": {\"agent_resume\": $RO}}}]}]")"
+chk "one registration in each workspace (split across workspaces) is a FAIL, never tolerated" "fail:crosswire-registrations-in-different-workspaces" "$(fxp '.workspaces[0].tabs[0].panes["9"] = .workspaces[1].tabs[0].panes["3"] | del(.workspaces[1].tabs[0].panes["3"])')"
+chk "both registrations in the DEFAULT workspace (none in exp008d) are accepted by the pair check (one workspace; the name is recorded only)" ok "$(fxp '.workspaces[0].tabs[0].panes["8"] = .workspaces[1].tabs[0].panes["2"] | .workspaces[0].tabs[0].panes["9"] = .workspaces[1].tabs[0].panes["3"] | del(.workspaces[1].tabs[0].panes["2"], .workspaces[1].tabs[0].panes["3"])')"
+chk "both registrations in two tabs of one workspace are accepted (one workspace)" ok "$(fxp '.workspaces[1].tabs += [{"panes": {"3": .workspaces[1].tabs[0].panes["3"]}}] | del(.workspaces[1].tabs[0].panes["3"])')"
+chk "swapped baselines (each registration carries the other sandbox's baseline) is a FAIL" "fail:crosswire-baseline-of-other-sandbox" "$(fxp . "$SA" "$SB" 2000 1000)"
+chk "identical argv in both registrations is a FAIL" "fail:crosswire-identical-argv" "$(fxp . "$SA" "$SA" 1000 1000)"
+chk "both registrations for one sandbox with different baselines is a FAIL (one per sandbox)" "fail:crosswire-agent-registrations-2" "$(fxp . "$SA" "$SA" 1000 2000)"
+chk "a registration without a sandbox is UNVERIFIED (ambiguous attribution), not a PASS" "unverified:ambiguous-attribution:registration-without-sandbox" "$(fxp '.workspaces[1].tabs[0].panes["2"].agent_resume.argv = ["hn-attach"]')"
+chk "a registration with no argv at all is UNVERIFIED" "unverified:ambiguous-attribution:registration-without-sandbox" "$(fxp 'del(.workspaces[1].tabs[0].panes["2"].agent_resume.argv)')"
+chk "a registration whose argv is a string is a FAIL (malformed)" "fail:crosswire-registration-malformed" "$(fxp '.workspaces[1].tabs[0].panes["2"].agent_resume.argv = "hn-attach x 1"')"
+chk "zero registrations (both stripped) is a FAIL: registrations-0" "fail:crosswire-registrations-0" "$(fxp 'del(.workspaces[1].tabs[0].panes["2"].agent_resume, .workspaces[1].tabs[0].panes["3"].agent_resume)')"
+chk "one registration is a FAIL: registrations-1" "fail:crosswire-registrations-1" "$(fxp 'del(.workspaces[1].tabs[0].panes["3"].agent_resume)')"
+chk "no workspaces key at all is a FAIL: registrations-0" "fail:crosswire-registrations-0" "$(fxp 'del(.workspaces)')"
+chk "workspaces that is not an array is a FAIL, not ok" "fail:crosswire-registrations-0" "$(fxp '.workspaces = {"x": 1}')"
+chk "an unreadable file is a FAIL: session-unreadable" "fail:crosswire-session-unreadable" "$(echo 'not json' >"$SC/fx.json"; pc "$SC/fx.json")"
+chk "the legacy single-workspace shape (explicit case) is still accepted" ok "$(fxp '.workspaces = [.workspaces[1]]')"
+# end to end: the default stub is now the real two-workspace shape; the single-workspace shape is an explicit case
+from r1; r=$(runstep t4a)
+chk "end to end, default stub = real two-workspace shape: t4a passes its pre-event cross-wiring check (exit 0)" 0 "$r"
+for ro in agent counter; do has "  ...the overlay recorded ok for $ro" "resume_registration=ok" "$(cat "$Ee/sbx/$ro/obs/D-T4a-resume.txt")"; done
+chk "  ...and no path-differs is recorded for either sandbox" 0 "$(cat "$Ee"/sbx/*/obs/D-T4a-resume.txt | grep -c path-differs)"
+has "  ...the recorded registered_cwd covers the registrations in the second workspace" "registered_cwd: cwd[$SA]=/home/herdr/sa cwd[$SB]=/home/herdr/sb" "$(cat "$Ee/obs/D-T4a-pre-crosswire.txt")"
+has "  ...and the registrations are ok" "registrations=ok" "$(cat "$Ee/obs/D-T4a-pre-crosswire.txt")"
+from r1; touch "$SIM/h/session-single-ws"; r=$(runstep t4a)
+chk "end to end, explicit single-workspace shape: t4a still passes (exit 0)" 0 "$r"
+from r1; fxv '.workspaces[0].tabs[0].panes["1"].agent_resume = '"$RO" >"$SIM/h/session"; r=$(runstep t4a)
+chk "end to end: a stray registration in the default workspace STOPs t4a before any action on the Herdr pod (exit 3)" 3 "$r"
+has "  ...reason" "D-T4a-pre: fail:crosswire-registrations-3" "$(STOPPED)"
+chk "  ...no Herdr pod deleted" 0 "$(grep -c 'delete pod herdr-0' "$SIM/kubectl-calls")"
+from r1; fxv '.workspaces[0].tabs[0].panes["9"] = .workspaces[1].tabs[0].panes["3"] | del(.workspaces[1].tabs[0].panes["3"])' >"$SIM/h/session"; r=$(runstep t4a)
+chk "end to end: a registration split across workspaces STOPs t4a (exit 3)" 3 "$r"
+has "  ...reason" "D-T4a-pre: fail:crosswire-registrations-in-different-workspaces" "$(STOPPED)"
+# FIND-111 item 2: the post-event read of session.json is repeated while fewer than 2 registrations are visible (Herdr's save is debounced)
+pcw() { cat "$Ee/obs/D-T4a-post-crosswire.txt" 2>/dev/null; }
+from r1; echo 2 >"$SIM/h/session-late"; r=$(E1_NAPF=0.2 runstep t4a)
+chk "post-event: the registrations appear on read 2: t4a passes (exit 0)" 0 "$r"
+has "  ...recorded: session_reads=2" "session_reads=2 session_wait_ms=" "$(pcw)"; has "  ...and the verdict is the unchanged one, on the final read" "registrations=ok" "$(pcw)"
+chk "  ...every read is kept as evidence (the first read had no registration; the final read is the one at the plain path)" "0 2 2" "$(cd "$Ee/../../.." 2>/dev/null; L=$(find "$HXD" -name 'D-T4a-session-post.json' -printf '%h' | head -n 1); echo "$(jq '[.. | objects | select(has("agent_resume"))] | length' "$L/D-T4a-session-post.json.1") $(jq '[.. | objects | select(has("agent_resume"))] | length' "$L/D-T4a-session-post.json.2") $(jq '[.. | objects | select(has("agent_resume"))] | length' "$L/D-T4a-session-post.json")")"
+from r1; echo 3 >"$SIM/h/session-late"; r=$(E1_NAPF=0.2 runstep t4a)
+chk "post-event: the registrations appear on read 3: t4a passes (exit 0)" 0 "$r"; has "  ...session_reads=3" "session_reads=3 " "$(pcw)"
+from r1; echo 999 >"$SIM/h/session-late"; r=$(E1_NAPF=0.2 runstep t4a)
+chk "post-event: registrations that never appear: FAIL at the bound (exit 3)" 3 "$r"; has "  ...the same reason as before the re-read" "D-T4a-post: fail:crosswire-registrations-0" "$(STOPPED)"
+chk "  ...it did poll (more than one read) and stopped at the bound (the bound is 10 s x the test factor, 2 s x the factor apart)" 1 "$(sed -n 's/^session_reads=\([0-9]*\) .*/\1/p' <<<"$(pcw)" | awk '$1 > 1 && $1 <= 12 {print 1}')"
+from r1; fxv '.workspaces[0].tabs[0].panes["1"].agent_resume = '"$RO" >"$SIM/h/session-post"; r=$(E1_NAPF=0.2 runstep t4a)
+chk "post-event: a count of 3 on the first read is an immediate FAIL (exit 3)" 3 "$r"; has "  ...reason" "D-T4a-post: fail:crosswire-registrations-3" "$(STOPPED)"; has "  ...no polling: session_reads=1" "session_reads=1 " "$(pcw)"
+from r1; fxv '.workspaces[1].tabs[0].panes["2"].agent_resume.argv = "hn-attach x 1" | .workspaces[1].tabs[0].panes["3"].agent_resume.argv = "hn-attach y 2"' >"$SIM/h/session-post"; r=$(E1_NAPF=0.2 runstep t4a)
+chk "post-event: two malformed registrations: FAIL (exit 3)" 3 "$r"; has "  ...reason" "D-T4a-post: fail:crosswire-registration-malformed" "$(STOPPED)"; has "  ...no polling: session_reads=1" "session_reads=1 " "$(pcw)"
+from r1; fxv . >"$SIM/h/session-post"; jq '.workspaces[1].tabs[0].panes["3"].agent_resume.argv[1] = "elsewhere"' "$SIM/h/session-post" >"$SC/x.json" && mv "$SC/x.json" "$SIM/h/session-post"; r=$(E1_NAPF=0.2 runstep t4a)
+chk "post-event: a registration for a sandbox that is not the expected one: FAIL, no polling" 3 "$r"; has "  ...session_reads=1" "session_reads=1 " "$(pcw)"
+chk "dry mode never polls: one read, E1_SESS_READS=1" "1" "$(from r1; L1 dry-run 'e1_session_post D-T4a; echo $E1_SESS_READS' 2>&1 | tail -n 1)"
+chk "the re-read is scaled only by the guarded e1_r1_napf hook (a real run uses 10 s / 2 s)" "1 0.5" "$(L1 stub-exec 'echo $(NAP_FACTOR=0.5 D1_TESTING=0 e1_r1_napf) $(NAP_FACTOR=0.5 D1_TESTING=1 KUBECONFIG=/dev/null e1_r1_napf)' 2>&1 | tail -n 1)"
+chk "the bounds are 10 s and 2 s" "10 2" "$(L1 stub-exec 'echo $E1_SESS_WAIT_S $E1_SESS_POLL_S' 2>&1 | tail -n 1)"
+# A: an overlay result other than ok / baseline-differs is UNMEASURED (a security STOP of the unverified class), not silently ignored
+from r1; fxv '.workspaces[1].tabs[0].panes["2"].agent_resume.source = "other"' >"$SIM/h/session"; r=$(runstep t4a)
+chk "pre-event: a registration with a wrong source passes the pair check but is UNMEASURED by the overlay: STOP (exit 3)" 3 "$r"; has "  ...reason" "D-T4a-pre: unverified:resume-registration-unmeasured:agent:bad-source" "$(STOPPED)"
+from r1; fxv '.' 1000 >/dev/null; fxv . "$SA" "$SB" 1999 2000 >"$SIM/h/session"; r=$(runstep t4a)
+chk "pre-event: a baseline that differs from the GetSandbox baseline still notes an identity change (unchanged)" 3 "$r"
+
+chk "no E1 code calls D1's .workspaces[0]-only resume_argv_check (E1 uses e1_resume_argv_check)" 0 "$(cat "$E1D"/*.sh | grep -v '^ *#' | grep -c -E '(^|[^_a-z0-9])resume_argv_check[ (]')"
+chk "E1 reads no .workspaces[0] in its code (comments aside)" 0 "$(grep -v '^ *#' "$E1D/lib-e1.sh" | grep -c 'workspaces\[0\]')"
+chk "experiments/exp-008 is byte-identical to the base 1476bee (d1/lib.sh, PROTOCOL.md and every other file)" 0 "$(git -C "$X9/../.." diff --name-only 1476bee -- experiments/exp-008 | grep -c .)"
+
 echo; echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"
 [ "$FAIL" = 0 ]

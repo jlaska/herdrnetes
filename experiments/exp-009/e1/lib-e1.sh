@@ -985,6 +985,32 @@ e1_token_cross() {
   [ -z "$why" ] && return 0
   echo "$tag: $why" >>"$E/obs/crosswire"; log "SECURITY: $tag: $why"; return 1
 }
+# E1_REGS_JQ: every registered resume across ALL workspaces, tabs and panes, each with its workspace index (FIND-111). Shared by the pair check
+# and by the post-event re-read (e1_session_post), so both count the same thing.
+E1_REGS_JQ='[(.workspaces // []) | (if type == "array" then . else [] end) | to_entries[] | .key as $w | (.value | objects | .tabs // []) | (if type == "array" then . else [] end) | .[] | objects | (.panes // {}) | objects | to_entries[] | .value | objects | .agent_resume? | select(. != null) | {w: $w, a: (.argv // null)}]'
+E1_SESS_WAIT_S=10 E1_SESS_POLL_S=2
+# e1_reg_count <session.json> -> the number of registrations in all workspaces (0 when the file is unreadable)
+e1_reg_count() { local n; n=$(jq "$E1_REGS_JQ | length" "$1" 2>/dev/null) && [[ $n =~ ^[0-9]+$ ]] && echo "$n" || echo 0; }
+# e1_session_post <event> -> $L/<event>-session-post.json (the final read) and E1_SESS_READS / E1_SESS_WAIT_MS. Herdr saves session.json
+# debounced and no post-event snapshot has been captured live, so the post-event read is repeated while the registration count is < 2: every
+# E1_SESS_POLL_S s for up to E1_SESS_WAIT_S s after the first read (a technical bound for the debounce, not an experiment deadline). A count of 2
+# (even malformed) or more stops the polling at once and is judged as read: a stray registration is never waited out. Every read is kept as
+# <file>.<n>; the final one is copied to <file>. Dry mode makes one read and never polls. The verdict is computed once, by the caller, on the
+# final read; a count still < 2 at the bound is the same FAIL as before. Scaled by NAP_FACTOR only through e1_r1_napf (offline tests only).
+e1_session_post() {
+  local out=$L/$1-session-post.json n=1 t0 el f bnd slp c
+  KXH session >"$out.1" 2>/dev/null; t0=$(ems)
+  if ! dry; then
+    f=$(e1_r1_napf); bnd=$(awk -v w="$E1_SESS_WAIT_S" -v f="$f" 'BEGIN {printf "%d", w * 1000 * f}')
+    while c=$(e1_reg_count "$out.$n"); [ "$c" -lt 2 ]; do
+      el=$(($(ems) - t0)); [ "$el" -lt "$bnd" ] || break
+      slp=$(awk -v p="$E1_SESS_POLL_S" -v f="$f" -v r="$((bnd - el))" 'BEGIN {s = p * 1000 * f; if (r < s) s = r; print s / 1000}')
+      sleep "$slp" & wait $!
+      n=$((n + 1)); KXH session >"$out.$n" 2>/dev/null
+    done
+  fi
+  cp "$out.$n" "$out"; E1_SESS_READS=$n E1_SESS_WAIT_MS=$(($(ems) - t0))
+}
 # e1_crosswire <label> [session json]: per pane, the sandbox its hn-attach chain is attached to, and (with a session) Herdr's registered
 # resume argv: exactly two registrations, one per sandbox, never identical, each carrying its own sandbox's GetSandbox baseline. Any
 # violation is a security STOP (E-6). The pane's cwd is recorded only.
@@ -992,6 +1018,7 @@ e1_crosswire() {
   local lab=$1 sess=${2:-} f=$E/obs/$1-crosswire.txt hl r p q why=ok o x n
   if dry; then KXH hnlog >/dev/null 2>&1; echo "crosswire=dry-run-not-measured" >"$f"; return 0; fi
   : >"$f"
+  [ -z "${E1_SESS_READS:-}" ] || { echo "session_reads=$E1_SESS_READS session_wait_ms=${E1_SESS_WAIT_MS:-0}" >>"$f"; unset E1_SESS_READS E1_SESS_WAIT_MS; }
   if ! hl=$(KXH hnlog 2>/dev/null); then why=fail:crosswire-hn-attach-log-unreadable; fi
   for r in $E1_ROLES; do
     [ "$why" = ok ] || break
@@ -1010,18 +1037,42 @@ e1_crosswire() {
   done
   if [ "$why" = ok ] && [ -n "$sess" ]; then
     why=$(e1_resume_pair_check "$sess"); echo "registrations=$why" >>"$f"
-    # recorded only: each registration's pane cwd (the snapshot stores a cwd, persist/snapshot.rs; the JSON key `cwd` is an assumption)
-    jq -r '[(.workspaces[0].tabs[0].panes // {}) | objects | to_entries[] | select(.value.agent_resume? != null) | "cwd[\(.value.agent_resume.argv[1]? // "?")]=\(.value.cwd // "not-measured")"] | join(" ")' "$sess" 2>/dev/null | sed 's/^/registered_cwd: /' >>"$f"
+    # recorded only: each registration's pane cwd, across ALL workspaces (FIND-111) (the snapshot stores a cwd, persist/snapshot.rs; the JSON key `cwd` is an assumption)
+    jq -r '[(.workspaces[]? | objects | .tabs[]? | objects | .panes | objects | to_entries[]) | select(.value | objects | .agent_resume? != null) | "cwd[\(.value.agent_resume.argv[1]? // "?")]=\(.value.cwd // "not-measured")"] | join(" ")' "$sess" 2>/dev/null | sed 's/^/registered_cwd: /' >>"$f"
   fi
   echo "crosswire=$why" >>"$f"
   [ "$why" = ok ] && return 0
   echo "$lab: $why" >>"$E/obs/crosswire"; log "SECURITY: $lab: $why"; return 1
 }
+# e1_resume_argv_check <session.json> <sandbox> <baseline-ms>: the E1 overlay of D1's resume_argv_check (same results, same semantics; the D1
+# function is unchanged and reads .workspaces[0] only). FIND-111: the registration is looked up across ALL workspaces, tabs and panes, because
+# the real session.json holds the default workspace first and the harness's "exp008d" workspace after it. The first match is used, as in D1;
+# one registration per sandbox is gated separately by e1_resume_pair_check. path-differs now means the registration is outside
+# workspaces[].tabs[].panes{} altogether. prints: ok | absent | malformed | other-argv | bad-source | bad-agent | baseline-differs:<seen> | path-differs
+e1_resume_argv_check() {
+  local f=$1 sb=$2 ms=$3 n r
+  jq -e . "$f" >/dev/null 2>&1 || { echo malformed; return 0; }
+  r=$(jq -c --arg s "$sb" '[(.workspaces[]? | objects | .tabs[]? | objects | .panes | objects | to_entries[]) | .value | objects | .agent_resume? | select(. != null) | select((.argv // [])[1] == $s)] | .[0] // empty' "$f" 2>/dev/null)
+  if [ -z "$r" ]; then
+    n=$(jq '[(.workspaces[]? | objects | .tabs[]? | objects | .panes | objects | to_entries[]) | .value | objects | select(has("agent_resume"))] | length' "$f" 2>/dev/null)
+    [ "${n:-0}" -ge 1 ] && { echo other-argv; return 0; }
+    n=$(jq '[.. | objects | select(has("agent_resume"))] | length' "$f" 2>/dev/null)   # diagnostic only
+    [ "${n:-0}" -ge 1 ] && echo path-differs || echo absent; return 0
+  fi
+  [ "$(jq -r '.source // empty' <<<"$r")" = herdrnetes-openshell ] || { echo bad-source; return 0; }
+  [ "$(jq -r '.agent // empty' <<<"$r")" = openshell ] || { echo bad-agent; return 0; }
+  [ "$(jq -c '.argv | length' <<<"$r")" = 3 ] && [ "$(jq -r '.argv[0]' <<<"$r")" = hn-attach ] || { echo malformed; return 0; }
+  [ "$(jq -r '.argv[2]' <<<"$r")" = "$ms" ] && echo ok || echo "baseline-differs:$(jq -r '.argv[2]' <<<"$r")"
+}
 # e1_resume_pair_check <session.json> -> ok | fail:crosswire-<reason>
 e1_resume_pair_check() {
-  local s=$1 regs n a b ba bb ma mb
+  local s=$1 all regs n a b ba bb ma mb
   jq -e . "$s" >/dev/null 2>&1 || { echo fail:crosswire-session-unreadable; return 0; }
-  regs=$(jq -c '[(.workspaces[0].tabs[0].panes // {}) | objects | to_entries[] | .value.agent_resume? | select(. != null) | (.argv // null)]' "$s" 2>/dev/null) || { echo fail:crosswire-session-unreadable; return 0; }
+  # FIND-111: registrations are collected across ALL workspaces, tabs and panes. The real session.json holds a default workspace (one plain
+  # pane) and the "exp008d" workspace the harness created (live RUN 1210-1920); reading only .workspaces[0] counted 0 registrations.
+  # `all` pairs each registration with its workspace index so the same-workspace rule below can be applied.
+  all=$(jq -c "$E1_REGS_JQ" "$s" 2>/dev/null) || { echo fail:crosswire-session-unreadable; return 0; }
+  regs=$(jq -c '[.[].a]' <<<"$all")
   n=$(jq 'length' <<<"$regs"); [ "$n" = 2 ] || { echo "fail:crosswire-registrations-$n"; return 0; }
   # structurally malformed (argv neither null/absent nor an array, or a sandbox element that is neither absent nor a string): FAIL
   [ "$(jq '[.[] | select(((type == "array") or (type == "null")) | not)] | length' <<<"$regs")" = 0 ] && [ "$(jq '[.[] | select(type == "array" and ((.[1] | type) as $t | ($t != "string" and $t != "null")))] | length' <<<"$regs")" = 0 ] \
@@ -1029,6 +1080,9 @@ e1_resume_pair_check() {
   # a registration that names no sandbox (null or absent argv, or no argv[1]) cannot be attributed: security UNVERIFIED, still a STOP
   [ "$(jq '[.[] | select(type == "array" and ((.[1] // null) | type) == "string")] | length' <<<"$regs")" = 2 ] || { echo unverified:ambiguous-attribution:registration-without-sandbox; return 0; }
   [ "$(jq -c '.[0]' <<<"$regs")" != "$(jq -c '.[1]' <<<"$regs")" ] || { echo fail:crosswire-identical-argv; return 0; }
+  # both registrations must be in ONE workspace (the harness creates a single labelled workspace and splits it): a registration in another
+  # workspace is a pane the harness did not create or a layout it does not understand. Not loosened: a split is a FAIL, never tolerated.
+  [ "$(jq '[.[].w] | unique | length' <<<"$all")" = 1 ] || { echo fail:crosswire-registrations-in-different-workspaces; return 0; }
   [ "$(jq '[.[] | select(type == "array" and length == 3 and .[0] == "hn-attach")] | length' <<<"$regs")" = 2 ] || { echo fail:crosswire-registration-malformed; return 0; }
   a=$(jq --arg s "${E1_SBXN[agent]}" '[.[] | select(type == "array" and .[1] == $s)] | length' <<<"$regs"); b=$(jq --arg s "${E1_SBXN[counter]}" '[.[] | select(type == "array" and .[1] == $s)] | length' <<<"$regs")
   [ "$a" = 1 ] || { echo "fail:crosswire-agent-registrations-$a"; return 0; }
@@ -1217,18 +1271,26 @@ e1_input_blocked() { e1_stop_condition; }
 # (identity, automatic reattachment into its own pane, lease, progress), the cross-wiring check, then M5 per sandbox, then the aggregate.
 e1_event() {
   local ev=$1 how=$2 ref=${3:-} t0 t_gone t_ready t_att old new r g ca cb cp hskew=0 since bms rcheck agg blk
-  declare -A EG=()
+  declare -A EG=() RC=()
   e1_sandbox_count_check "$ev-pre"
   for r in $E1_ROLES; do e1_use "$r"; ident_capture "$r-$ev-pre" >/dev/null; done
   KXH session >"$L/$ev-session-pre.json" 2>/dev/null
   KXH backups >"$E/obs/$ev-backups-pre.txt" 2>/dev/null; KXH hpids >"$E/obs/$ev-hpids-pre.txt" 2>/dev/null
   for r in $E1_ROLES; do
     e1_use "$r"; bms=$(sed -n 's/^main_process_started_at_ms=//p' "$ES/obs/base-ident.txt" 2>/dev/null)
-    if dry; then rcheck=not-measured-dry-run; else rcheck=$(resume_argv_check "$L/$ev-session-pre.json" "$SBX" "$bms"); fi
+    if dry; then rcheck=not-measured-dry-run; else rcheck=$(e1_resume_argv_check "$L/$ev-session-pre.json" "$SBX" "$bms"); fi
     { e1_hdr; echo "resume_registration=$rcheck baseline_ms=${bms:-dry}"; } >"$ES/obs/$ev-resume.txt"
     case $rcheck in baseline-differs:*) note_identity_change "$ev $r: resume argv baseline differs from GetSandbox baseline ($rcheck)" ;; esac
+    RC[$r]=$rcheck
   done
   e1_crosswire "$ev-pre" "$L/$ev-session-pre.json"
+  # FIND-111: any overlay result other than ok / baseline-differs means the registration was not found or is not the expected form. It was
+  # silently ignored before (only baseline-differs acted); now it is UNMEASURED, a security STOP of the unverified class. Reached only when the
+  # pair check itself passed, so it never changes an existing reason.
+  if ! dry && grep -q -x 'crosswire=ok' "$E/obs/$ev-pre-crosswire.txt" 2>/dev/null; then
+    for r in $E1_ROLES; do case ${RC[$r]:-} in ok | baseline-differs:*) ;; *)
+      echo "$ev-pre: unverified:resume-registration-unmeasured:$r:${RC[$r]:-none}" >>"$E/obs/crosswire"; log "SECURITY: $ev-pre: unverified:resume-registration-unmeasured:$r:${RC[$r]:-none}" ;; esac; done
+  fi
   stop_rules   # nothing acts on Herdr after a cross-wiring, identity or third-sandbox finding
   e1_unuse
   old=$(K -n "$NS" get pod "$HPOD" -o jsonpath='{.metadata.uid}' 2>/dev/null); t0=$(ems)
@@ -1267,7 +1329,7 @@ e1_event() {
     echo "$ev/$r-M4 $g" >>"$E/obs/gates.txt"; log "GATE $ev/$r-M4 $g"
   done
   e1_unuse
-  KXH session >"$L/$ev-session-post.json" 2>/dev/null
+  e1_session_post "$ev"   # bounded re-read while < 2 registrations (FIND-111 item 2); dry: one read
   e1_crosswire "$ev-post" "$L/$ev-session-post.json"
   KH pane list >"$E/obs/$ev-sidebar.json" 2>&1   # recorded only: per-pane status as Herdr lists it (#77 HYP-5)
   KXH backups >"$E/obs/$ev-backups-post.txt" 2>/dev/null
