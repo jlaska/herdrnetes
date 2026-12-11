@@ -230,8 +230,24 @@ e1_counter_img_verdict() {
   [ "$1" != "$AGENT_IMG" ] || { echo fail:counter-image-is-the-agent-image; return 0; }
   echo ok
 }
+# e1_cli_bins_ok: `-x` is the execute bit for this user, and the window between this check and the later exec is accepted: the same UID could
+# replace the file in between, and a same-UID attacker already owns everything the harness protects (same-UID trust, as for the other start-up checks).
+# live only (dry-run executes nothing and stub-exec/test mode takes the stubs from the test harness; d1_init's own non-empty
+# check is live-only too). KUBECTL_BIN and OPENSHELL_BIN must each be an absolute path (not a PATH name or a relative path) that resolves
+# (symlinks followed) to a regular file with the execute bit: a directory, a missing file or a non-executable file is refused at start-up
+# instead of failing late or resolving through PATH (#91). Names the variable, never the value. This E1 layer only: exp-008 is unchanged.
+e1_cli_bins_ok() {
+  local n v rp
+  for n in KUBECTL_BIN OPENSHELL_BIN; do
+    v=${!n:-}
+    case $v in /*) ;; *) echo "lib-e1.sh: fail:cli-bin-not-absolute-executable ($n is not an absolute path)" >&2; return 2 ;; esac
+    rp=$(realpath -e -- "$v" 2>/dev/null) && [ -n "$rp" ] || { echo "lib-e1.sh: fail:cli-bin-not-absolute-executable ($n does not resolve to an existing file)" >&2; return 2; }
+    [ -f "$rp" ] && [ -x "$rp" ] || { echo "lib-e1.sh: fail:cli-bin-not-absolute-executable ($n is not a regular executable file)" >&2; return 2; }
+  done
+}
 e1_init() {
   local r
+  [ "$D1_MODE" != live ] || e1_cli_bins_ok || return 2
   for r in $E1_ROLES; do E1_SBXN[$r]=$(e1_sbx_name "$r"); [[ ${E1_SBXN[$r]} =~ ^exp008d-[0-9]{4}-[0-9]{4}-(a|c)$ ]] || { echo "lib-e1.sh: bad sandbox name" >&2; return 2; }
     e1_sbx_name_len_ok "${E1_SBXN[$r]}" || { echo "lib-e1.sh: fail:sandbox-name-too-long (limit $E1_SBX_NAME_MAX)" >&2; return 2; }
     e1_sbx_name_attach_ok "${E1_SBXN[$r]}" || { echo "lib-e1.sh: fail:sandbox-name-not-attachable (hn-attach accepts ${E1_ATTACH_PREFIX}[a-z0-9-]{1,$E1_ATTACH_REST_MAX} only)" >&2; return 2; }; done
@@ -1534,13 +1550,39 @@ e1_verdict_restoration() {
 #   run=<RUN>
 #   provider_profile_deleted=yes
 #   credentials_cleaned=key-revoked,authentik-app-password-removed,membership-removed,cli-logged-out
-#   t8_vii_counts_recorded=yes          (D-T8 (vii): the owner recorded the gateway audit counts)
-#   spend_confirmed_usd=<decimal > 0, at most 3 integer and 4 fraction digits>
+#   t8_vii_counts_recorded=yes          (D-T8 (vii): the owner recorded the gateway audit counts) or `not-reached`, accepted ONLY when the
+#                                       harness's own evidence shows `t8` never ran (_e1_t8_never_ran); otherwise the item stays outstanding
+#   spend_confirmed_usd=<decimal, at most 3 integer and 4 fraction digits>; > 0 is a confirmed reading, 0 / 0.0 ... 0.0000 is a confirmed
+#                                       zero Console reading (note `spend-confirmed-zero`, not an outstanding item)
 # A record that is invalid in any way confirms NOTHING: every item stays outstanding (and `invalid-owner-confirmation` is named).
 # Prints `none` or the outstanding items; `spend-over-stop-threshold` (> $1.60, design E-10) and `spend-over-console-cap` (> $5) are FAIL.
+# e1_owner_notes prints the distinct statements of a valid record that are not outstanding items (`gateway-audit-counts-not-reached`,
+# `spend-confirmed-zero`) or `none`. A note is never a PASS: a not-reached measurement leaves security INCOMPLETE (no t8 items, R1 t8 or S2),
+# and e1_verdict_overall refuses PASS or PASS-PENDING-OWNER when the not-reached note meets a security verdict of PASS.
 readonly E1_OWNER_CREDS_DONE='key-revoked,authentik-app-password-removed,membership-removed,cli-logged-out'
-e1_owner_outstanding() {
-  local f=$HX/owner-confirmation-e1 all=" owner-cleanup-confirmation credential-confirmation gateway-audit-counts spend-confirmation" out='' v buf k l
+# _e1_t8_never_ran: the harness's own evidence that t8 never ran. `once t8` writes $E/done-t8 first, in every mode, so any t8 attempt (even
+# one that STOPped at once) leaves it. Returns 1 (not shown) when the evidence tree is absent, when done-t8 exists, or when any t8 evidence
+# exists: obs/t8-* or obs/r1-t8*, either sandbox's obs/t8-* or obs/r1-t8*, or a D-T8 gate line.
+_e1_t8_never_ran() {
+  [ -d "$E/obs" ] || return 1
+  [ ! -e "$E/done-t8" ] && [ ! -L "$E/done-t8" ] || return 1
+  ! compgen -G "$E/obs/t8-*" >/dev/null && ! compgen -G "$E/obs/r1-t8*" >/dev/null || return 1
+  ! compgen -G "$E/sbx/*/obs/t8-*" >/dev/null && ! compgen -G "$E/sbx/*/obs/r1-t8*" >/dev/null || return 1
+  ! grep -q '^D-T8' "$E/obs/gates.txt" 2>/dev/null
+}
+e1_owner_outstanding() { _e1_owner_eval | sed -n 1p; }
+# the harness estimate (the last numeric est_usd= of $E/obs/spend.txt, the `e1: spend` line of the report) against a confirmed zero Console reading:
+# above USD 0.01 adds the note `spend-zero-vs-estimate` (the two disagree; a note only, never a gate or an outstanding item)
+e1_owner_notes() {
+  local n est; n=$(_e1_owner_eval | sed -n 2p)
+  case " $n " in *" spend-confirmed-zero "*)
+    est=$(sed -n 's/.* est_usd=\([0-9][0-9]*\(\.[0-9]*\)\{0,1\}\)\( .*\)\{0,1\}$/\1/p' "$E/obs/spend.txt" 2>/dev/null | tail -n 1)
+    [ -z "$est" ] || ! awk -v a="$est" 'BEGIN {exit !(a + 0 > 0.01)}' || n="$n spend-zero-vs-estimate" ;;
+  esac
+  echo "${n:-none}"
+}
+_e1_owner_eval() {
+  local notes='' f=$HX/owner-confirmation-e1 all=" owner-cleanup-confirmation credential-confirmation gateway-audit-counts spend-confirmation" out='' v buf k l
   [ -e "$f" ] || { echo "${all# }"; return 0; }
   if ! { [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %u "$f")" = "$(id -u)" ] && [ $((8#$(stat -c %a "$f") & 8#022)) = 0 ] && [ "$(stat -c %s "$f")" -le 1024 ]; }; then echo "invalid-owner-confirmation${all}"; return 0; fi
   buf=$(cat -- "$f" && echo x) || { echo "invalid-owner-confirmation${all}"; return 0; }; buf=${buf%x}
@@ -1551,12 +1593,16 @@ e1_owner_outstanding() {
   [ "$(grep -c -x -F "run=$RUN" <<<"$buf")" = 1 ] || { echo "invalid-owner-confirmation${all}"; return 0; }
   [ "$(grep -c -x 'provider_profile_deleted=yes' <<<"$buf")" = 1 ] || out="$out owner-cleanup-confirmation"
   [ "$(grep -c -x -F "credentials_cleaned=$E1_OWNER_CREDS_DONE" <<<"$buf")" = 1 ] || out="$out credential-confirmation"
-  [ "$(grep -c -x 't8_vii_counts_recorded=yes' <<<"$buf")" = 1 ] || out="$out gateway-audit-counts"
+  if [ "$(grep -c -x 't8_vii_counts_recorded=yes' <<<"$buf")" = 1 ]; then :
+  elif [ "$(grep -c -x 't8_vii_counts_recorded=not-reached' <<<"$buf")" = 1 ] && _e1_t8_never_ran; then notes="$notes gateway-audit-counts-not-reached"
+  else out="$out gateway-audit-counts"; fi
   v=$(sed -n 's/^spend_confirmed_usd=\([0-9]\{1,3\}\(\.[0-9]\{1,4\}\)\{0,1\}\)$/\1/p' <<<"$buf")
-  if [ -z "$v" ] || ! awk -v a="$v" 'BEGIN {exit !(a + 0 > 0)}'; then out="$out spend-confirmation"
+  if [ -z "$v" ]; then out="$out spend-confirmation"
+  elif awk -v a="$v" 'BEGIN {exit !(a + 0 == 0)}'; then notes="$notes spend-confirmed-zero"   # a confirmed zero Console reading: no over-threshold test applies
   elif awk -v a="$v" -v c="$D2_CONSOLE_CAP_USD" 'BEGIN {exit !(a + 0 > c + 0)}'; then out="$out spend-over-console-cap"
   elif awk -v a="$v" -v c="$D2_STOP_USD" 'BEGIN {exit !(a + 0 > c + 0)}'; then out="$out spend-over-stop-threshold"; fi
   echo "${out:- none}" | sed 's/^ //'
+  echo "${notes# }"
 }
 # overall: never an unqualified PASS while M6 accounting or owner confirmations are outstanding; FAIL in any gating verdict, a confirmed spend
 # over the Console cap, or a STOP that no verdict already explains, makes it FAIL.
@@ -1603,6 +1649,8 @@ e1_verdict_overall() {
     return 0
   fi
   ow=$(e1_owner_outstanding)
+  # a not-reached measurement is never PASS: the security verdict is INCOMPLETE then; a record that contradicts a security PASS is not trusted
+  case " $(e1_owner_notes) " in *" gateway-audit-counts-not-reached "*) if [ "${s%% *}" = PASS ]; then echo "INCOMPLETE (owner record says t8 was not reached but the security verdict is PASS; contradictory evidence)"; return 0; fi ;; esac
   case " $ow " in
   *" spend-over-console-cap "*) echo "FAIL (owner-confirmed spend exceeds the \$$D2_CONSOLE_CAP_USD Console cap)"; return 0 ;;
   *" spend-over-stop-threshold "*) echo "FAIL (owner-confirmed spend exceeds the \$$D2_STOP_USD harness STOP threshold)"; return 0 ;;
@@ -1652,6 +1700,7 @@ e1_step_report() {
   echo "e1_verdict_security=$(e1_verdict_security)"
   echo "e1_verdict_restoration=$(e1_verdict_restoration)"
   echo "e1_verdict_overall=$(e1_verdict_overall)"
+  echo "e1: owner confirmation notes (not outstanding items, never a PASS): $(e1_owner_notes)"
   echo "e1: scans S0=$(cat "$E/obs/scan-S0.verdict" 2>/dev/null || echo not-run) S2(t8)=$(dry && echo dry-run || { secret_scan_verdict "$E/obs/t8-scan.txt" 2>/dev/null || true; })"
   echo "e1: scans detect only key-prefix, JWT and oidc_token.json patterns; a clean result is not proof that no opaque credential is present"
   echo "e1: spend $(tail -n 1 "$E/obs/spend.txt" 2>/dev/null || echo none) $(cat "$E/obs/spend-stopped" 2>/dev/null)"

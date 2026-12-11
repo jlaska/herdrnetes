@@ -53,6 +53,8 @@ export STEP
 _p=$(e1_staged1_params) || exit 2
 eval "$_p" || exit 2
 unset _p
+# the site file is sourced after e1_init and may set KUBECTL_BIN/OPENSHELL_BIN: the values that will actually run are checked again (live only)
+[ "$D1_MODE" != live ] || e1_cli_bins_ok || exit 2
 [ "$WALL_MAX" = "$D2_WALL_MAX" ] || { echo "refusing: WALL_MAX changed after init ($WALL_MAX); the OD-7 run-level control is $D2_WALL_MAX s" >&2; exit 2; }
 if [ "$D1_MODE" = live ]; then _why=$(e1_approval_gate) || { echo "E1 authorization refused: $_why ($HX/owner-approval-e1)" >&2; exit 2; }; fi
 e1_bind_load

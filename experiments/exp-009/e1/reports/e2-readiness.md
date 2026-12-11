@@ -155,7 +155,7 @@ experiments/exp-009/e1/owner/owner-approval-precheck-e1.sh <RUN>
 Run it **in the same shell environment you will use for the live steps**. The live harness reads `CTX`, `KUBECTL_BIN`, `OPENSHELL_BIN` and
 `D1_WORKSPACE=exp008d` from the environment at start-up, before it sources the site file. It refuses to start if a credential-like variable is
 set (`SSH_AUTH_SOCK`, `ANTHROPIC_*`, `OPENAI_*`, `CLAUDE_*`, `GH_*`, `GITHUB_TOKEN`). `pre` also refuses a leftover `IDP_CIDR` or
-`IDP_CIDRS` export, which belongs to the `idp` step only, and the run must use `$HOME/.cache/hxd`, so `HX_D1` must be unset. The pre-check
+`IDP_CIDRS` export, which belongs to the `idp` step only, and refuses a `KUBECTL_BIN` or `OPENSHELL_BIN` that is not an absolute path to a regular executable file (checked again after the site file), and the run must use `$HOME/.cache/hxd`, so `HX_D1` must be unset. The pre-check
 reports each of these as an `env:*` code. Run it from your own terminal. Inside an agent session, the `CLAUDE_*` variables trip the
 credential check, and it correctly reports `env:credential-like-variable-set`.
 
@@ -165,7 +165,7 @@ file, as live does), and the OD-7 check. It stops after the live gate function `
 cluster or gateway command. As extra guards, the pre-check sets `KUBECONFIG=/dev/null`, and the temporary directory holds no operator CLI
 session. Nothing under `$HX` is written. It prints only `ok` or one reason code, never a value. The codes come from three places:
 - the live start-up refusals: `env:*`, `site:*`, for example `site:CRED_SECRET-unset`, `site:placeholder-value`,
-  `site:placeholder-herdr-digests`;
+  `site:placeholder-herdr-digests`, `env:kubectl_bin-openshell_bin-must-be-absolute-executable-files`;
 - the gate itself: `record:*`, `src:*`, for example `record:mismatch-site_sha256`, `src:tracked-changes-exp009`;
 - the pre-check's own file checks: `file:*`.
 

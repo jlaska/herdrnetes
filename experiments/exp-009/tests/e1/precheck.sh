@@ -152,6 +152,27 @@ site; rec
 chk "CTX/KUBECTL_BIN/OPENSHELL_BIN not exported is refused (live reads them before the site file)" "approval-precheck: env:ctx-kubectl_bin-openshell_bin-must-be-exported" \
   "$(pce $R D1_WORKSPACE=exp008d)"
 chk "D1_WORKSPACE not exported is refused" "approval-precheck: env:d1_workspace-must-be-exported-as-exp008d" "$(pce $R CTX=ctx-test KUBECTL_BIN="$SC/bin/kubectl" OPENSHELL_BIN="$SC/bin/openshell")"
+# #91: KUBECTL_BIN and OPENSHELL_BIN must be absolute paths to regular executable files (live start-up, e1_cli_bins_ok)
+BINC="approval-precheck: env:kubectl_bin-openshell_bin-must-be-absolute-executable-files"
+mkdir -p "$SC/binx/dir"; : >"$SC/binx/noexec"; chmod 600 "$SC/binx/noexec"; ln -s "$SC/bin/kubectl" "$SC/binx/lnk"; ln -s "$SC/binx/dir" "$SC/binx/dirlnk"; ln -s "$SC/binx/missing" "$SC/binx/dangling"
+for n in KUBECTL_BIN OPENSHELL_BIN; do
+  [ "$n" = KUBECTL_BIN ] && o=OPENSHELL_BIN || o=KUBECTL_BIN
+  for c in "relative:bin/kubectl" "bare-name:kubectl" "dot-relative:./kubectl" "missing:$SC/binx/missing" "non-executable:$SC/binx/noexec" "directory:$SC/binx/dir" "symlink-to-directory:$SC/binx/dirlnk" "dangling-symlink:$SC/binx/dangling"; do
+    chk "$n ${c%%:*} is refused with a named env code" "$BINC" "$(pce $R CTX=ctx-test D1_WORKSPACE=exp008d "$o=$SC/bin/${o%_BIN}" "$n=${c#*:}")"
+  done
+done
+chk "...the other variable is checked too (both bad)" "$BINC" "$(pce $R CTX=ctx-test D1_WORKSPACE=exp008d KUBECTL_BIN=kubectl OPENSHELL_BIN=openshell)"
+chk "the refusal prints neither variable's value" 0 "$(pce $R CTX=ctx-test D1_WORKSPACE=exp008d KUBECTL_BIN=SECRETISH-bare OPENSHELL_BIN="$SC/bin/openshell" | grep -c SECRETISH)"
+# the site file is sourced after e1_init and can replace the values: the check runs again on what will actually run
+for c in "relative:bin/kubectl" "missing:$SC/binx/missing" "directory:$SC/binx/dir"; do
+  site "KUBECTL_BIN=${c#*:}"; rec; chk "a site file KUBECTL_BIN ${c%%:*} is refused after the site file" "$BINC" "$(pc $R)"
+  site "OPENSHELL_BIN=${c#*:}"; rec; chk "a site file OPENSHELL_BIN ${c%%:*} is refused after the site file" "$BINC" "$(pc $R)"
+done
+site; rec
+if [ "$clean" = 1 ]; then
+  site "KUBECTL_BIN=$SC/binx/lnk"; rec; chk "a symlink to an executable file is accepted (resolved)" "approval-precheck: ok" "$(pc $R)"
+  site; rec
+fi
 chk "a leftover IDP_CIDRS export is reported, not unset (live pre would refuse it)" "approval-precheck: env:idp_cidrs-set (accepted only on the idp step; unset it)" "$(pce $R "${LIVEENV[@]}" IDP_CIDRS=192.0.2.1/32)"
 chk "a leftover IDP_CIDR export is reported" "approval-precheck: env:idp_cidr-set (accepted only on the idp step; unset it)" "$(pce $R "${LIVEENV[@]}" IDP_CIDR=192.0.2.0/24)"
 chk "an HX_D1 export is reported (live would use that directory)" "approval-precheck: env:hx_d1-set (live E2 uses \$HOME/.cache/hxd; unset it)" "$(pce $R "${LIVEENV[@]}" HX_D1=/nonexistent)"

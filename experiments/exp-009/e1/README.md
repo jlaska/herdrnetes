@@ -101,7 +101,16 @@ first: FAIL, UNVERIFIED, INCOMPLETE, NOT-DEMONSTRATED, PENDING-OWNER, PASS.
   owner-owned, not group/world-writable, at most 1024 bytes, printable ASCII, no blank line, exactly these lines, each once):
   `E1-owner-confirmation`, `run=<RUN>`, `provider_profile_deleted=yes`,
   `credentials_cleaned=key-revoked,authentik-app-password-removed,membership-removed,cli-logged-out`, `t8_vii_counts_recorded=yes` (the D-T8 (vii)
-  gateway audit counts), `spend_confirmed_usd=<decimal > 0>`. An invalid record confirms nothing.
+  gateway audit counts) or `not-reached`, `spend_confirmed_usd=<decimal, at most 3 integer and 4 fraction digits>`. An invalid record confirms nothing.
+  `not-reached` is accepted only when the harness's own evidence shows `t8` never ran (no `done-t8` marker, no t8 evidence under `obs/` or either
+  sandbox's `obs/`, no D-T8 gate line, evidence tree present); otherwise the audit counts stay outstanding. It confirms nothing about the measurement:
+  security stays INCOMPLETE and the overall verdict is never PASS. A spend of `0` to `0.0000` is a confirmed zero Console reading, reported as the
+  note `spend-confirmed-zero` (report line `e1: owner confirmation notes ...`) next to the harness estimate, not as an outstanding item; when the harness estimate
+  (last `est_usd` in `obs/spend.txt`, the `e1: spend` line) is above USD 0.01 the note `spend-zero-vs-estimate` is added (a note only, never a gate). Over-threshold logic is unchanged.
+- **CLI binaries at live start-up (#91).** `e1_cli_bins_ok` (called by `e1_init` and again in `stagee1.sh` after the site file, which may set them) refuses live
+  unless `KUBECTL_BIN` and `OPENSHELL_BIN` are absolute paths that resolve (symlinks followed) to regular executable files: `fail:cli-bin-not-absolute-executable`
+  naming the variable, never the value. The owner pre-check reports it as `env:kubectl_bin-openshell_bin-must-be-absolute-executable-files`. Live only:
+  dry-run executes nothing, and stub-exec is a test mode (its stubs are absolute paths anyway); `experiments/exp-008` is unchanged.
 - **Restoration accounting and failed listings:** the residue inventory records a failed listing as `list-failed:<kind>`; the restoration verdict
   is then INCOMPLETE, never `matches-pre`.
 - **Registrations:** a registration that does not identify its sandbox (null or absent argv, or no argv[1]) is UNVERIFIED (ambiguous
