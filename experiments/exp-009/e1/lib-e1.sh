@@ -987,6 +987,9 @@ e1_token_cross() {
 }
 # E1_REGS_JQ: every registered resume across ALL workspaces, tabs and panes, each with its workspace index (FIND-111). Shared by the pair check
 # and by the post-event re-read (e1_session_post), so both count the same thing.
+# E1_PANES_JQ: every pane entry (key, value) of every tab of every workspace, with the same non-array / non-object guards as E1_REGS_JQ, so the
+# overlay, the cwd record and the pair check cannot disagree about what a pane is.
+E1_PANES_JQ='(.workspaces // []) | (if type == "array" then . else [] end) | .[] | objects | (.tabs // []) | (if type == "array" then . else [] end) | .[] | objects | (.panes // {}) | objects | to_entries[]'
 E1_REGS_JQ='[(.workspaces // []) | (if type == "array" then . else [] end) | to_entries[] | .key as $w | (.value | objects | .tabs // []) | (if type == "array" then . else [] end) | .[] | objects | (.panes // {}) | objects | to_entries[] | .value | objects | .agent_resume? | select(. != null) | {w: $w, a: (.argv // null)}]'
 E1_SESS_WAIT_S=10 E1_SESS_POLL_S=2
 # e1_reg_count <session.json> -> the number of registrations in all workspaces (0 when the file is unreadable)
@@ -995,7 +998,8 @@ e1_reg_count() { local n; n=$(jq "$E1_REGS_JQ | length" "$1" 2>/dev/null) && [[ 
 # debounced and no post-event snapshot has been captured live, so the post-event read is repeated while the registration count is < 2: every
 # E1_SESS_POLL_S s for up to E1_SESS_WAIT_S s after the first read (a technical bound for the debounce, not an experiment deadline). A count of 2
 # (even malformed) or more stops the polling at once and is judged as read: a stray registration is never waited out. Every read is kept as
-# <file>.<n>; the final one is copied to <file>. Dry mode makes one read and never polls. The verdict is computed once, by the caller, on the
+# <file>.<n>; the final one is copied to <file>. LIMITATION: the re-read waits only for registrations to appear; when a stale pre-restart file already
+# shows both, it is judged at once, so a post-event save by Herdr is not proven (a stale file with both registrations is indistinguishable by count). Dry mode makes one read and never polls. The verdict is computed once, by the caller, on the
 # final read; a count still < 2 at the bound is the same FAIL as before. Scaled by NAP_FACTOR only through e1_r1_napf (offline tests only).
 e1_session_post() {
   local out=$L/$1-session-post.json n=1 t0 el f bnd slp c
@@ -1010,15 +1014,19 @@ e1_session_post() {
     done
   fi
   cp "$out.$n" "$out"; E1_SESS_READS=$n E1_SESS_WAIT_MS=$(($(ems) - t0))
+  # recorded only, never gating: is the final post-event read byte-identical to the pre-event snapshot? The registrations are the same before and
+  # after a correct restart, so "yes" is expected and does NOT show that Herdr saved again (see the limitation above); "no" shows the file changed.
+  if cmp -s "$out" "$L/$1-session-pre.json" 2>/dev/null; then E1_SESS_SAME=yes; else E1_SESS_SAME=no; fi
 }
 # e1_crosswire <label> [session json]: per pane, the sandbox its hn-attach chain is attached to, and (with a session) Herdr's registered
 # resume argv: exactly two registrations, one per sandbox, never identical, each carrying its own sandbox's GetSandbox baseline. Any
 # violation is a security STOP (E-6). The pane's cwd is recorded only.
 e1_crosswire() {
   local lab=$1 sess=${2:-} f=$E/obs/$1-crosswire.txt hl r p q why=ok o x n
-  if dry; then KXH hnlog >/dev/null 2>&1; echo "crosswire=dry-run-not-measured" >"$f"; return 0; fi
+  if dry; then KXH hnlog >/dev/null 2>&1; echo "crosswire=dry-run-not-measured" >"$f"; unset E1_SESS_READS E1_SESS_WAIT_MS E1_SESS_SAME; return 0; fi
   : >"$f"
-  [ -z "${E1_SESS_READS:-}" ] || { echo "session_reads=$E1_SESS_READS session_wait_ms=${E1_SESS_WAIT_MS:-0}" >>"$f"; unset E1_SESS_READS E1_SESS_WAIT_MS; }
+  # the re-read record of the preceding e1_session_post (post-event only), consumed here; session_post_same_as_pre is recorded only (see there)
+  [ -z "${E1_SESS_READS:-}" ] || { echo "session_reads=$E1_SESS_READS session_wait_ms=${E1_SESS_WAIT_MS:-0} session_post_same_as_pre=${E1_SESS_SAME:-not-measured}" >>"$f"; unset E1_SESS_READS E1_SESS_WAIT_MS E1_SESS_SAME; }
   if ! hl=$(KXH hnlog 2>/dev/null); then why=fail:crosswire-hn-attach-log-unreadable; fi
   for r in $E1_ROLES; do
     [ "$why" = ok ] || break
@@ -1038,7 +1046,7 @@ e1_crosswire() {
   if [ "$why" = ok ] && [ -n "$sess" ]; then
     why=$(e1_resume_pair_check "$sess"); echo "registrations=$why" >>"$f"
     # recorded only: each registration's pane cwd, across ALL workspaces (FIND-111) (the snapshot stores a cwd, persist/snapshot.rs; the JSON key `cwd` is an assumption)
-    jq -r '[(.workspaces[]? | objects | .tabs[]? | objects | .panes | objects | to_entries[]) | select(.value | objects | .agent_resume? != null) | "cwd[\(.value.agent_resume.argv[1]? // "?")]=\(.value.cwd // "not-measured")"] | join(" ")' "$sess" 2>/dev/null | sed 's/^/registered_cwd: /' >>"$f"
+    jq -r "[($E1_PANES_JQ)"' | select(.value | objects | .agent_resume? != null) | "cwd[\(.value.agent_resume.argv[1]? // "?")]=\(.value.cwd // "not-measured")"] | join(" ")' "$sess" 2>/dev/null | sed 's/^/registered_cwd: /' >>"$f"
   fi
   echo "crosswire=$why" >>"$f"
   [ "$why" = ok ] && return 0
@@ -1052,9 +1060,9 @@ e1_crosswire() {
 e1_resume_argv_check() {
   local f=$1 sb=$2 ms=$3 n r
   jq -e . "$f" >/dev/null 2>&1 || { echo malformed; return 0; }
-  r=$(jq -c --arg s "$sb" '[(.workspaces[]? | objects | .tabs[]? | objects | .panes | objects | to_entries[]) | .value | objects | .agent_resume? | select(. != null) | select((.argv // [])[1] == $s)] | .[0] // empty' "$f" 2>/dev/null)
+  r=$(jq -c --arg s "$sb" "[($E1_PANES_JQ)"' | .value | objects | .agent_resume? | select(. != null) | select((.argv // [])[1] == $s)] | .[0] // empty' "$f" 2>/dev/null)
   if [ -z "$r" ]; then
-    n=$(jq '[(.workspaces[]? | objects | .tabs[]? | objects | .panes | objects | to_entries[]) | .value | objects | select(has("agent_resume"))] | length' "$f" 2>/dev/null)
+    n=$(jq "[($E1_PANES_JQ)"' | .value | objects | select(has("agent_resume"))] | length' "$f" 2>/dev/null)
     [ "${n:-0}" -ge 1 ] && { echo other-argv; return 0; }
     n=$(jq '[.. | objects | select(has("agent_resume"))] | length' "$f" 2>/dev/null)   # diagnostic only
     [ "${n:-0}" -ge 1 ] && echo path-differs || echo absent; return 0

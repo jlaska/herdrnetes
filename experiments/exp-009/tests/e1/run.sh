@@ -1162,6 +1162,7 @@ from r1; r=$(runstep t4a)
 chk "end to end, default stub = real two-workspace shape: t4a passes its pre-event cross-wiring check (exit 0)" 0 "$r"
 for ro in agent counter; do has "  ...the overlay recorded ok for $ro" "resume_registration=ok" "$(cat "$Ee/sbx/$ro/obs/D-T4a-resume.txt")"; done
 chk "  ...and no path-differs is recorded for either sandbox" 0 "$(cat "$Ee"/sbx/*/obs/D-T4a-resume.txt | grep -c path-differs)"
+has "  ...the post-event read equals the pre-event snapshot in the stub (recorded only, never gating)" "session_post_same_as_pre=yes" "$(cat "$Ee/obs/D-T4a-post-crosswire.txt")"
 has "  ...the recorded registered_cwd covers the registrations in the second workspace" "registered_cwd: cwd[$SA]=/home/herdr/sa cwd[$SB]=/home/herdr/sb" "$(cat "$Ee/obs/D-T4a-pre-crosswire.txt")"
 has "  ...and the registrations are ok" "registrations=ok" "$(cat "$Ee/obs/D-T4a-pre-crosswire.txt")"
 from r1; touch "$SIM/h/session-single-ws"; r=$(runstep t4a)
@@ -1183,7 +1184,13 @@ from r1; echo 3 >"$SIM/h/session-late"; r=$(E1_NAPF=0.2 runstep t4a)
 chk "post-event: the registrations appear on read 3: t4a passes (exit 0)" 0 "$r"; has "  ...session_reads=3" "session_reads=3 " "$(pcw)"
 from r1; echo 999 >"$SIM/h/session-late"; r=$(E1_NAPF=0.2 runstep t4a)
 chk "post-event: registrations that never appear: FAIL at the bound (exit 3)" 3 "$r"; has "  ...the same reason as before the re-read" "D-T4a-post: fail:crosswire-registrations-0" "$(STOPPED)"
-chk "  ...it did poll (more than one read) and stopped at the bound (the bound is 10 s x the test factor, 2 s x the factor apart)" 1 "$(sed -n 's/^session_reads=\([0-9]*\) .*/\1/p' <<<"$(pcw)" | awk '$1 > 1 && $1 <= 12 {print 1}')"
+# the loop ran to the bound: factor 0.2 -> bound 2000 ms (10 s x 0.2), poll 400 ms (2 s x 0.2). Reads at about 0, 400, 800, 1200, 1600 and 2000 ms: 6 reads,
+# 5 to 7 allowed for stub call overhead. A mutant that stops after one poll (2 reads) or polls without a bound fails one of the assertions below.
+wm=$(sed -n 's/.*session_wait_ms=\([0-9]*\).*/\1/p' <<<"$(pcw)"); rd=$(sed -n 's/^session_reads=\([0-9]*\) .*/\1/p' <<<"$(pcw)")
+[ "${rd:-0}" -ge 5 ] && [ "${rd:-0}" -le 7 ] && ok "  ...it polled to the bound: session_reads=$rd within [5, 7]" || bad "  ...session_reads=${rd:-none} not within [5, 7] (stopped early or unbounded)"
+[ "${wm:-0}" -ge 1800 ] && [ "${wm:-0}" -le 3000 ] && ok "  ...session_wait_ms=$wm within [1800, 3000] (0.9 x bound to bound + slack)" || bad "  ...session_wait_ms=${wm:-none} not within [1800, 3000]"
+chk "  ...every read is kept as evidence (one file per read)" "$rd" "$(find "$HXD" -name 'D-T4a-session-post.json.[0-9]*' | wc -l)"
+has "  ...the equality with the pre-event snapshot is recorded (recorded only)" "session_post_same_as_pre=no" "$(pcw)"
 from r1; fxv '.workspaces[0].tabs[0].panes["1"].agent_resume = '"$RO" >"$SIM/h/session-post"; r=$(E1_NAPF=0.2 runstep t4a)
 chk "post-event: a count of 3 on the first read is an immediate FAIL (exit 3)" 3 "$r"; has "  ...reason" "D-T4a-post: fail:crosswire-registrations-3" "$(STOPPED)"; has "  ...no polling: session_reads=1" "session_reads=1 " "$(pcw)"
 from r1; fxv '.workspaces[1].tabs[0].panes["2"].agent_resume.argv = "hn-attach x 1" | .workspaces[1].tabs[0].panes["3"].agent_resume.argv = "hn-attach y 2"' >"$SIM/h/session-post"; r=$(E1_NAPF=0.2 runstep t4a)
@@ -1201,7 +1208,12 @@ chk "pre-event: a baseline that differs from the GetSandbox baseline still notes
 
 chk "no E1 code calls D1's .workspaces[0]-only resume_argv_check (E1 uses e1_resume_argv_check)" 0 "$(cat "$E1D"/*.sh | grep -v '^ *#' | grep -c -E '(^|[^_a-z0-9])resume_argv_check[ (]')"
 chk "E1 reads no .workspaces[0] in its code (comments aside)" 0 "$(grep -v '^ *#' "$E1D/lib-e1.sh" | grep -c 'workspaces\[0\]')"
-chk "experiments/exp-008 is byte-identical to the base 1476bee (d1/lib.sh, PROTOCOL.md and every other file)" 0 "$(git -C "$X9/../.." diff --name-only 1476bee -- experiments/exp-008 | grep -c .)"
+if git -C "$X9/../.." cat-file -e 1476bee^{commit} 2>/dev/null; then chk "experiments/exp-008 is byte-identical to the base 1476bee (d1/lib.sh, PROTOCOL.md and every other file)" 0 "$(git -C "$X9/../.." diff --name-only 1476bee -- experiments/exp-008 | grep -c .)"; else skip "experiments/exp-008 byte-identical check: base commit 1476bee is not in this clone"; fi
+# item 5: the overlay, the cwd record and the pair check agree on malformed containers (object-valued workspaces or tabs, non-object entries)
+for shape in '{"workspaces":{"w":{"tabs":[{"panes":{"1":{"agent_resume":{"argv":["hn-attach","x","1"]}}}}]}}}' '{"workspaces":[{"tabs":{"t":{"panes":{"1":{"agent_resume":{"argv":["hn-attach","x","1"]}}}}}}]}' '{"workspaces":[{"tabs":[{"panes":[{"agent_resume":{"argv":["hn-attach","x","1"]}}]}]}]}' '{"workspaces":[1,"x",null,{"tabs":[2,null,{"panes":{"1":3}}]}]}'; do
+  echo "$shape" >"$SC/fx.json"; xo=absent; ! grep -q agent_resume <<<"$shape" || xo=path-differs   # a registration outside the iterated containers is only the diagnostic
+  chk "malformed container $(cut -c1-40 <<<"$shape"): the pair check counts 0 and the overlay finds none (they agree)" "fail:crosswire-registrations-0 $xo" "$(L1 stub-exec "a=\$(e1_resume_pair_check '$SC/fx.json'); b=\$(e1_resume_argv_check '$SC/fx.json' x 1); echo \$a \$b" 2>&1 | tail -n 1)"
+done
 
 echo; echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"
 [ "$FAIL" = 0 ]
