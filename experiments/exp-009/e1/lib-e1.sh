@@ -1018,6 +1018,64 @@ e1_session_post() {
   # after a correct restart, so "yes" is expected and does NOT show that Herdr saved again (see the limitation above); "no" shows the file changed.
   if cmp -s "$out" "$L/$1-session-pre.json" 2>/dev/null; then E1_SESS_SAME=yes; else E1_SESS_SAME=no; fi
 }
+# ---------------------------------------------------------------- FIND-112: bounded re-scan when the in-pod scan raced a transient process
+# RUN 1211-0809 (live E2) STOPped at create-a: S1a-agent read nothing secret-shaped (proc_hits 0, every file check ok, scan_complete 1) but one
+# process of comm runc:[2:INIT] was unreadable (field environ), so the unchanged parser said `incomplete`, correctly fail-closed. HYPOTHESIS, NOT
+# PROVEN: a kubelet exec probe of the Herdr pod (`herdr status server`) had its `runc init` alive while the scan ran. The cause is not established.
+# e1_scan_measure <id> <outfile>: runs the in-pod scan (KXH scan) and, ONLY while the sole defect is unreadable processes (e1_scan_unreadable_only),
+# runs the FULL scan again every E1_SCAN_POLL_S s, until E1_SCAN_WAIT_S s have passed since the first scan returned (a technical bound for a
+# transient exec, not an experiment deadline). The bound is checked before each re-scan, and every exec keeps its client timeout (so the worst
+# case is the bound plus one client timeout). The verdict is the UNCHANGED secret_scan_verdict, computed on the final scan only; clean needs a scan
+# that read every process (proc_unreadable 0). A hit, or any other incomplete reason (a file check not ok, a parse ambiguity, a non-zero exec rc,
+# a truncated output), is never re-scanned: the loop ends at that scan and its verdict stands. Every scan is kept as <outfile>.<n>; the final one
+# is copied to <outfile>. Dry mode makes one scan and never re-scans. Scaled by NAP_FACTOR only through e1_r1_napf (offline tests only).
+# Sets E1_SCAN_RC, E1_SCAN_V (verdict of the final scan; empty in dry mode) and writes $E/obs/scan-<id>.reads.txt (recorded only: scan_reads,
+# scan_wait_ms, and per scan its verdict, the count of unreadable processes and their sanitized comm:field).
+E1_SCAN_WAIT_S=10 E1_SCAN_POLL_S=2
+# e1_scan_unreadable_only <scan-output> <exec rc>: 0 iff the scan is incomplete for no reason but unreadable processes: the exec succeeded, there is
+# exactly one proc_unreadable count line and it is a positive integer equal to the number of per-process proc_unreadable lines, and the UNCHANGED
+# parser says `clean` once those lines (and the count) are set aside. A hit, a non-ok file line or any malformed line therefore never qualifies.
+e1_scan_unreadable_only() {
+  [ "$2" = 0 ] || return 1
+  awk '$1 == "proc_unreadable" && NF == 2 {c++; v = $2} $1 == "proc_unreadable" && NF > 2 {l++} END {exit !(c == 1 && v ~ /^[0-9]+$/ && v + 0 > 0 && v + 0 == l + 0)}' "$1" || return 1
+  [ "$(awk '$1 == "proc_unreadable" && NF > 2 {next} $1 == "proc_unreadable" && NF == 2 {print "proc_unreadable 0"; next} {print}' "$1" | secret_scan_verdict /dev/stdin)" = clean ]
+}
+e1_scan_measure() {
+  local id=$1 out=$2 n=1 t0 el f bnd slp i rec
+  KXH scan >"$out.1" 2>&1; E1_SCAN_RC=$?
+  t0=$(ems)
+  if ! dry; then
+    f=$(e1_r1_napf); bnd=$(awk -v w="$E1_SCAN_WAIT_S" -v f="$f" 'BEGIN {printf "%d", w * 1000 * f}')
+    while e1_scan_unreadable_only "$out.$n" "$E1_SCAN_RC"; do
+      el=$(($(ems) - t0)); [ "$el" -lt "$bnd" ] || break
+      slp=$(awk -v p="$E1_SCAN_POLL_S" -v f="$f" -v r="$((bnd - el))" 'BEGIN {s = p * 1000 * f; if (r < s) s = r; print s / 1000}')
+      sleep "$slp" & wait $!
+      n=$((n + 1)); KXH scan >"$out.$n" 2>&1; E1_SCAN_RC=$?
+    done
+  fi
+  cp "$out.$n" "$out"
+  rec=$E/obs/scan-$id.reads.txt
+  { echo "scan_reads=$n scan_wait_ms=$(($(ems) - t0))"
+    if ! dry; then for ((i = 1; i <= n; i++)); do
+      echo "scan_$i verdict=$(secret_scan_verdict "$out.$i" 2>/dev/null) unreadable=$(awk '$1 == "proc_unreadable" && NF > 2 {c++} END {print c + 0}' "$out.$i") unreadable_procs=$(awk '$1 == "proc_unreadable" && NF > 2 {print $3 ":" $4}' "$out.$i" | tr -cd 'A-Za-z0-9._:=\n-' | cut -c1-60 | paste -sd, - | cut -c1-300)"
+    done; fi; } >"$rec"
+  E1_SCAN_V=
+  dry || { E1_SCAN_V=$(secret_scan_verdict "$out"); [ "$E1_SCAN_V" != clean ] || [ "$E1_SCAN_RC" = 0 ] || E1_SCAN_V=incomplete; }
+  return 0
+}
+# d2_scan: the D2 checkpoint scan (S0, S1a-<role>, S1b-<role>) with the FIND-112 re-scan. Same files, verdict strings, markers and STOP reasons as D2's.
+d2_scan() {
+  local id=$1 f=$E/obs/scan-$1.txt v
+  e1_scan_measure "$id" "$f"
+  if dry; then echo DRY-RUN-not-measured >"$E/obs/scan-$id.verdict"; log "scan $id: dry-run (not measured)"; return 0; fi
+  v=$E1_SCAN_V
+  echo "$v" >"$E/obs/scan-$id.verdict"
+  case $v in
+  clean) log "scan $id: clean (no key-prefix, JWT or oidc_token.json match in readable fields; opaque values are not detected)" ;;
+  hit) echo "$id: see $f" >"$E/obs/secret-hit"; stop "scan $id: key/JWT/oidc_token pattern found (metadata only in $f)" ;;
+  *) echo "$id: see $f (verdict=$v exec_rc=$E1_SCAN_RC)" >"$E/obs/secret-scan-incomplete"; stop "scan $id: incomplete or ambiguous (isolation unmeasured, not clean)" ;;
+  esac
+}
 # e1_crosswire <label> [session json]: per pane, the sandbox its hn-attach chain is attached to, and (with a session) Herdr's registered
 # resume argv: exactly two registrations, one per sandbox, never identical, each carrying its own sandbox's GetSandbox baseline. Any
 # violation is a security STOP (E-6). The pane's cwd is recorded only.
@@ -1401,8 +1459,8 @@ e1_t8_role() {
 e1_step_t8() {
   local f=$E/obs/t8-scan.txt rc v ep r
   once t8
-  KXH scan >"$f" 2>&1; rc=$?
-  dry || { v=$(secret_scan_verdict "$f"); [ "$v" != clean ] || [ "$rc" = 0 ] || v=incomplete
+  e1_scan_measure S2 "$f"; rc=$E1_SCAN_RC   # FIND-112: bounded re-scan only while the sole defect is unreadable processes
+  dry || { v=$E1_SCAN_V
     case $v in hit) echo "S2: see $f" >"$E/obs/secret-hit" ;; clean) : ;; *) echo "S2: see $f (verdict=$v exec_rc=$rc)" >"$E/obs/secret-scan-incomplete" ;; esac; }
   ep=$(KXH endpoint 2>/dev/null); dry && ep=$GW_ENDPOINT; endpoint_ok "$ep" "$GATEWAY_SVC_DNS" || stop "T8: endpoint $ep refused"
   KXP "$PROBE_HOST" >"$E/obs/t8-egress.txt" 2>&1
