@@ -32,6 +32,8 @@ Status of 2026-12-08 (run day, RUN 1208-1500; owner facts relayed on [#70](https
 | B7: operator access | **verified** | `sandbox list` rc=0, no sandboxes; `member list` shows exactly one member, the Herdr service account (role `user`); the operator principal lists without a membership ([#70](https://github.com/jlaska/herdrnetes/issues/70#issuecomment-7522089144)) |
 | B8: dry run | **pass (isolated; see FIND-106)** | rc=0, nothing executed, 0 refused, no STOP, 340 transcript lines, identical to the golden except 3 site-parameter values |
 
+R1 log lag (FIND-110, 2026-12-09; owner-approved semantics, offline): RUN 1209-1300 STOPped at `r1pre` for the counter sandbox (`fail:policy-denial-record-example.com-count-0`, the probe itself blocked). Each R1 check still runs its probe once, but if the single logs read lacks a record for some destination in the check's window, only the logs are re-read every 2 s for up to 10 s after the first read (each read keeps its client timeout, so the worst case is 10 s plus one client timeout, and a timeout STOPs through the cli-timeouts rule); the verdict is computed once on the final read, and a record still absent at the bound STOPs as unverified (no further retry). Not live-verified (impl-e1 round 13).
+
 Not verified, and not verifiable offline: everything listed in `e2-authorization.md` "Not verified live".
 
 ## 2. Owner: D2 closeout (B3, OD-9g b). All seven items are required for E2

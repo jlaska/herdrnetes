@@ -7,6 +7,7 @@
 #   record-reason          the reason the records carry (default transparent_tcp_policy_denied)
 #   dup-record             the exec produces each record twice
 #   $SIM/h/fail-sandbox-list   `sandbox list` fails with an error (stderr) and rc 1; content `unauth-rc0`: an Unauthenticated message with rc 0; `stderr-rc0`: a token-expiry warning on stderr only, rc 0, normal listing; `indented-error`: an indented `Error:` line on stdout, rc 0; `oidc-stdout`: the OIDC credentials-missing line on stdout, rc 0
+#   logs-delay-reads       N: after an exec, the DENIED records of the latest exec appear only on the Nth `logs` read since that exec (reads before it return the non-DENIED lines only); logs-delay-dest `<host> <N>`: only that destination's records of the latest exec are delayed to read N; logs-rc-from `<N> <rc>`: reads from the Nth on fail with rc
 #   logs-extra             extra lines appended to every logs read          logs / logs-rc / hang-logs / hang-exec   as the D2 stub
 # A name that is neither recorded sandbox is a non-member call: masked "sandbox not found".
 H=$(cd "$(dirname "$0")" && pwd); TD=$(cd "$H/../../../../exp-008/stage-d/tests" && pwd)
@@ -43,6 +44,7 @@ r=$(role "$n")
 R=$SIM/$r
 case "$3 $4" in
 "sandbox exec")
+  wc -l <"$R/logs-acc" 2>/dev/null >"$R/logs-mark" || echo 0 >"$R/logs-mark"   # lines delivered before this exec: the delay knobs hide only what this exec produced
   if [ ! -e "$R/no-records" ]; then
     t=$(( ( $(date +%s%3N) + $(cat "$R/clock-offset-ms" 2>/dev/null || echo 0) ) / 1000 ))
     for h in example.com api.anthropic.com; do
@@ -50,10 +52,16 @@ case "$3 $4" in
       echo "$l" >>"$R/logs-acc"; [ ! -e "$R/dup-record" ] || echo "$l" >>"$R/logs-acc"
     done
   fi
+  echo 0 >"$R/logs-reads-since-exec"; echo "[$(( $(date +%s%3N) / 1000 )).001] [sandbox] [ocsf] ExecSandbox (relay): command started" >>"$R/logs-acc"
   [ "$r" = b ] && [ ! -e "$R/x5s" ] && { printf '%s\n' "${*:3}" >>"$R/openshell-exec-calls"; [ -e "$R/hang-exec" ] && { sleep 300 & wait; exit 0; }
     printf 'probe_key_form=absent\ndisallowed_host=blocked:PermissionError:13\nanthropic_from_python=blocked:PermissionError:13\n'; exit "$(cat "$R/x5s-rc" 2>/dev/null || echo 0)"; } ;;
 "logs --workspace")
   if [ ! -e "$R/logs" ]; then echo "${*:3}" >>"$R/openshell-logs-calls"; [ -e "$R/hang-logs" ] && { sleep 300 & wait; exit 0; }
-    cat "$R/logs-acc" "$R/logs-extra" 2>/dev/null; exit "$(cat "$R/logs-rc" 2>/dev/null || echo 0)"; fi ;;
+    k=$(( $(cat "$R/logs-reads-since-exec" 2>/dev/null || echo 0) + 1 )); echo "$k" >"$R/logs-reads-since-exec"
+    dn=$(cat "$R/logs-delay-reads" 2>/dev/null || echo 0); dd=; [ ! -e "$R/logs-delay-dest" ] || { read -r dd dm <"$R/logs-delay-dest"; }
+    mk=$(cat "$R/logs-mark" 2>/dev/null || echo 0)
+    { if [ "$k" -lt "$dn" ]; then head -n "$mk" "$R/logs-acc"; tail -n +$((mk + 1)) "$R/logs-acc" | grep -v DENIED; elif [ -n "$dd" ] && [ "$k" -lt "${dm:-0}" ]; then head -n "$mk" "$R/logs-acc"; tail -n +$((mk + 1)) "$R/logs-acc" | grep -v "DENIED.* -> $dd:"; else cat "$R/logs-acc"; fi; cat "$R/logs-extra"; } 2>/dev/null
+    if [ -e "$R/logs-rc-from" ]; then read -r rn rr <"$R/logs-rc-from"; [ "$k" -lt "$rn" ] || exit "$rr"; fi
+    exit "$(cat "$R/logs-rc" 2>/dev/null || echo 0)"; fi ;;
 esac
 SIM=$R SIM_SBX=$n exec "$D2S" "$@"

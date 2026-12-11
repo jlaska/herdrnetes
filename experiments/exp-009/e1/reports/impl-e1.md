@@ -233,6 +233,30 @@ Round 7 counts: E1 860/0/0 after round 7c (853 after round 7b, 819 after round 7
 - **Results (offline, `env -i`, shellcheck on PATH).** E1 1054/0/0 (was 934; section 13 adds 119, plus the 32-key and no-suffix checks), E1 approval pre-check 97/0/0 (was 81), D2 685/0/0, D1 1739/0/2, scanner 80/0/0, counter-image `validate.sh --self-test` 49/0/0 and `tests/run.sh` 130/0/0. The E1 golden, D1 and D2 goldens, `owner-provider-e1.sh` and everything under `experiments/exp-008` are unchanged. shellcheck findings in the touched files did not increase.
 - **Not verified.** Everything live: whether the carried provider still works after the Secret is recreated, and the real listing format at `pre`/`final` under carry (the stub's name-per-line form is modelled on the D1/D2 listing code).
 
+## Round 13 (2026-12-09: FIND-110, bounded R1 log re-read; offline only, not live-verified)
+
+- **Live finding (FIND-110).** EXP-009 E2 RUN 1209-1300 STOPped at step `r1pre` for the counter sandbox: `sandbox_path=pass policy=fail:policy-denial-record-example.com-count-0 class=unverified op_ms=785`. The X5 probe WAS blocked
+  (PermissionError, errno 13), but the OpenShell `logs` read taken immediately after the probe ended at the `ExecSandbox (relay): command started` line with no DENIED records. For the agent sandbox in the same RUN the same check passed (its
+  DENIED records for the two probe destinations were present). Hypothesis (NOT confirmed; the sandboxes were deleted): supervisor log delivery lags the probe, and the harness read the logs exactly once (round 1 design: "no retry on log lag").
+- **Owner decision (2026-12-09).** Approved measurement-semantics change: re-read the logs, and only the logs, for a bounded time before the one verdict.
+- **Implementation (`e1_r1`, both `r1pre` and `t8`).** After the single probe and its clock bracket (`r1-last-bracket` is still written at the bracket end, before any re-read), the logs are read. If the read succeeded (rc 0), the probe passed
+  its own sandbox-path verdict and the check has a valid window (`e1_r1_window`, the same unchanged `d2_clock_verdict` / `d2_window_verdict` calls `e1_window_policy` uses), and some probe destination (`D2_PROBE_DESTS`) has no probe-shaped python3
+  record placed inside that window (`e1_r1_logs_ready`, a heuristic only), only the logs are re-read every `E1_R1_LOG_POLL_S`=2 s until every destination has a candidate record or `E1_R1_LOG_WAIT_S`=10 s have passed since the first read. The bound is checked only before each re-read and polling starts after the first read completes; each re-read keeps the existing client timeout (d2x_O, C-22), so the worst case is 10 s plus one client timeout, and a timeout STOPs through the cli-timeouts rule.
+  A non-zero logs rc on any read ends the polling at once (existing `fail:policy-denial-logs-rc-*` classification). Then `e1_window_policy` -> `e1_policy_ledger_verdict` -> `e1_r1_class` run exactly once on the final read, unchanged.
+  Not changed: the probe runs once, the clocks are taken once, `$ES/r1-windows.tsv` gets one line per check, every gating function and the d2_* functions (byte-for-byte). Window-restricted candidates matter at `t8`: the R1-pre records
+  are still in the log and must not end the polling early. The early-stop heuristic never decides pass.
+- **Evidence.** Every read is kept (`raw/r1-<role>-<check>-logs.txt.<n>`, with `.err`; the final read is also at the existing path). `obs/r1-<check>.txt` gains `log_reads=<n> log_wait_ms=<ms>` (not written in dry mode, whose output is unchanged).
+  The STOP text for the unverified class reads `UNVERIFIED (log delivery not shown; the logs were re-read for up to 10 s; probe not re-run)`.
+- **Unchanged STOP semantics.** A record still absent at the bound: class unverified, `r1-<role>-<check>-failed`, `stop_rules` STOP, no further retry. A record arriving after the final read is handled by the existing multiset / `-unexplained`
+  rules in later windows of the same sandbox; they were not loosened. The re-reads run before the next sandbox's probe starts (the two sandboxes' checks are sequential), so the operator-clock separation (`E1_R1_SEP_S`, measured from the bracket end)
+  only grows and `e1_r1_foreign` is unaffected (it reads the final read).
+- **Test hook.** The 10 s bound and 2 s interval scale by `NAP_FACTOR` only when `D1_TESTING=1`, `KUBECONFIG=/dev/null` and the factor (`e1_r1_napf`) is a decimal greater than 0 and below 1 (the stub and dry modes; a zero factor is refused); otherwise they are the full values. The openshell stub gained
+  `logs-delay-reads`, `logs-delay-dest` and `logs-rc-from`, and appends the `ExecSandbox (relay): command started` line after each exec.
+- **Also fixed.** `read -r lr le <file 2>/dev/null` printed "No such file" because the redirection of the input is processed before `2>/dev/null`; the read is now wrapped in a group with the stderr redirection outside.
+- **Tests.** New section 14 of `tests/e1/run.sh` (123 cases): records on the first read (reads=1), on read 2 or 3, one destination late, never (bounded reads, unverified STOP, one probe, one ledger line), logs rc 1 on the second and on the first read, a failing probe (no polling), `t8` with late records for both sandboxes (the R1-pre records on the first read do not end the polling), two sequential sandboxes with polling (no overlap, no cross-sandbox flag), and the heuristic and window helper at function level. The B8 golden is unchanged (dry mode does not poll and its output has no new field).
+- **Results (offline, `env -i`, shellcheck on PATH).** E1 1177/0/0 (was 1054; section 14 adds 123), E1 approval pre-check 97/0/0, D2 685/0/0, D1 1739/0/2, scanner 80/0/0, counter-image `validate.sh --self-test` 49/0/0 and `tests/run.sh` 130/0/0. The E1, D1 and D2 goldens are unchanged; `experiments/exp-008` is unchanged; shellcheck findings in the touched files did not increase.
+- **Not verified.** That live log delivery arrives within 10 s (or at all), and the lag hypothesis itself. A longer lag still STOPs as unverified.
+
 ## Results
 
 | Suite | Result | Note |
