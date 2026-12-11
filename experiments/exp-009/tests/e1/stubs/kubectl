@@ -15,6 +15,7 @@
 #   $SIM/<r>/pvc-sticky          the sandbox's default PVC survives its deletion
 #   $SIM/h/fail-crs|fail-ns-list|fail-pv-list   the Sandbox CR, namespace or PV listing fails with a kubectl error (stderr) and rc 1
 #   $SIM/h/mirror-<pane>         a counter ACK rendered in <pane> is also rendered in the pane named in this file
+#   $SIM/h/scan-q               FIND-112: one line per in-pod scan exec, consumed in order: a file in $SIM/h with that scan's output ($SIM/h/scan when empty); $SIM/h/scan-execs counts them
 #   $SIM/b/hang-x5|hang-credb|hang-agentkey, credb-rc   S-B workload-path X5, X4 and C-06a calls hang (client timeout) or fail
 H=$(cd "$(dirname "$0")" && pwd); TD=$(cd "$H/../../../../exp-008/stage-d/tests" && pwd)
 D1S=$TD/d1/stubs/kubectl D2S=$TD/d2/stubs/kubectl AGS=$TD/d2/stubs/agentsim.py
@@ -115,6 +116,10 @@ case $a in
   esac ;;
 *" exec herdr-0 -c herdr -- sh -c "*)
   case $a in
+  # FIND-112: $SIM/h/scan-q, one line per in-pod scan exec, consumed in order: the name of a file in $SIM/h whose content is the scan output (rc from $SIM/h/scan-rc as in the D1 stub);
+  # an empty queue falls back to $SIM/h/scan. Every scan exec is counted in $SIM/h/scan-execs.
+  *"scan_version 2"*) echo x >>"$SIM/h/scan-execs"
+    if [ -s "$SIM/h/scan-q" ]; then q=$(head -n 1 "$SIM/h/scan-q"); sed -i 1d "$SIM/h/scan-q"; cat "$SIM/h/$q" 2>/dev/null; [ -e "$SIM/h/scan-rc" ] && exit "$(cat "$SIM/h/scan-rc")"; exit 0; fi ;;
   *hn-attach.log*) [ -e "$SIM/h/fail-hnlog" ] && { echo "error: unable to upgrade connection (injected)" >&2; exit 1; }; cat "$SIM/h/hnlog" 2>/dev/null; exit 0 ;;
   *session.json*) if [ -e "$SIM/h/session-post" ] && [ -e "$SIM/h/restarts" ]; then cat "$SIM/h/session-post"   # SIM/h/session-post: what the reads after the first Herdr restart return
     elif [ -e "$SIM/h/session" ]; then cat "$SIM/h/session"; else

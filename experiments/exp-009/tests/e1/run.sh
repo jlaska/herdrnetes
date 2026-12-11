@@ -1215,5 +1215,111 @@ for shape in '{"workspaces":{"w":{"tabs":[{"panes":{"1":{"agent_resume":{"argv":
   chk "malformed container $(cut -c1-40 <<<"$shape"): the pair check counts 0 and the overlay finds none (they agree)" "fail:crosswire-registrations-0 $xo" "$(L1 stub-exec "a=\$(e1_resume_pair_check '$SC/fx.json'); b=\$(e1_resume_argv_check '$SC/fx.json' x 1); echo \$a \$b" 2>&1 | tail -n 1)"
 done
 
+echo "== 17. FIND-112: bounded re-scan when the in-pod secret scan races a transient process (live E2 RUN 1211-0809 STOP at create-a: proc_unreadable 1, comm runc:[2:INIT], environ)"
+# The re-scan applies to every checkpoint scan the same way (S0, S1a-<role>, S1b-<role> through d2_scan, S2 through e1_step_t8): all four run the same in-pod
+# script and the same parser, and the transient process is not specific to one of them. Offline: the stub serves $SIM/h/scan-q (one scan output per scan exec).
+# E1_NAPF=0.2 scales the bound to 2000 ms and the interval to 400 ms (10 s and 2 s at factor 1). HYPOTHESIS (probe runc init) UNPROVEN: nothing here shows the cause.
+newsim; for s in pre apply herdr; do r=$(runstep $s); chk "f112 prerequisite step $s" 0 "$r"; done; snap f112pre
+UNRL='proc_unreadable pid=44 comm=runc2INIT field=environ\n'
+SCAN_U=${SCAN_CLEAN/proc_pids 5/${UNRL}proc_pids 5}; SCAN_U=${SCAN_U/proc_unreadable 0/proc_unreadable 1}                       # one unreadable process, nothing else wrong
+SCAN_U2=${SCAN_CLEAN/proc_pids 5/${UNRL}${UNRL}proc_pids 5}; SCAN_U2=${SCAN_U2/proc_unreadable 0/proc_unreadable 2}
+SCAN_HITP="${SCAN_CLEAN/proc_hits 0\\nproc_hit_fields 0/proc_hit pid=44 comm=ssh-proxy field=cmdline type=jwt\\nproc_hits 1\\nproc_hit_fields 1}"
+SCAN_UHIT=${SCAN_HITP/proc_pids 5/${UNRL}proc_pids 5}; SCAN_UHIT=${SCAN_UHIT/proc_unreadable 0/proc_unreadable 1}                  # a hit AND an unreadable process
+SCAN_UF=${SCAN_U/files_with_key_or_jwt \/tmp 0 ok/files_with_key_or_jwt \/tmp 0 error}                                          # unreadable + a file check that errored
+SCAN_UFH=${SCAN_U/files_with_key_or_jwt \/tmp 0 ok/files_with_key_or_jwt \/tmp 1 ok}                                           # unreadable + a file hit
+SCAN_UO=${SCAN_U/oidc_token_json 0 ok/oidc_token_json 1 ok}                                                                    # unreadable + an oidc_token.json
+SCAN_UMIS=${SCAN_U/proc_unreadable 1/proc_unreadable 2}                                                                       # count disagrees with the per-process lines
+SCAN_UDUP=${SCAN_U/proc_unreadable 1/proc_unreadable 1\\nproc_unreadable 1}                                                    # duplicated count line (parse ambiguity)
+SCAN_UTRUNC=${SCAN_U/scan_complete 1\\n/}                                                                                      # truncated: no scan_complete
+SCAN_UERR=${SCAN_U/scan_version 2/scan_version 2\\nscan_error missing-grep}                                                    # a missing tool
+SCAN_UV1=${SCAN_U/scan_version 2/scan_version 1}                                                                               # not a version-2 scan
+f112put() { local i=0 q; : >"$SIM/h/scan-q"; for q in "$@"; do i=$((i + 1)); printf "${!q}" >"$SIM/h/scan-$i"; echo "scan-$i" >>"$SIM/h/scan-q"; done; }   # f112put SCAN_U SCAN_CLEAN: the scans in order
+f112() { # f112 <label> <setup, evaluated after the snapshot is restored>: the step scan0 with E1_NAPF=0.2; sets F_R F_X F_RD F_WM F_REC
+  from f112pre; eval "$2"; F_R=$(E1_NAPF=0.2 runstep scan0)
+  F_X=$(wc -l <"$SIM/h/scan-execs" 2>/dev/null || echo 0); F_REC=$(cat "$Ee/obs/scan-S0.reads.txt" 2>/dev/null)
+  F_RD=$(sed -n 's/^scan_reads=\([0-9]*\) .*/\1/p' <<<"$F_REC"); F_WM=$(sed -n 's/.* scan_wait_ms=\([0-9]*\).*/\1/p' <<<"$F_REC")
+}
+inr() { [ "${1:-x}" -ge "$2" ] 2>/dev/null && [ "$1" -le "$3" ] 2>/dev/null; }
+rdof() { sed -n 's/^scan_reads=\([0-9]*\) .*/\1/p' "$Ee/obs/scan-$1.reads.txt" 2>/dev/null; }
+# A: every scan is clean at once: unchanged, one exec, no wait
+f112 "clean on the first scan" ":"; chk "clean first scan: the step passes" 0 "$F_R"; chk "  ...one scan exec" 1 "$F_X"; chk "  ...scan_reads=1" 1 "$F_RD"; chk "  ...verdict clean" clean "$(cat "$Ee/obs/scan-S0.verdict")"
+inr "$F_WM" 0 100 && ok "  ...scan_wait_ms=$F_WM within [0, 100] (no re-scan, no sleep)" || bad "  ...scan_wait_ms=${F_WM:-none} not within [0, 100]"; chk "  ...scan-S0.txt.1 equals scan-S0.txt" 0 "$(cmp -s "$Ee/obs/scan-S0.txt.1" "$Ee/obs/scan-S0.txt"; echo $?)"
+# B: the transient process: unreadable once, then clean: pass, and the first scan is kept as evidence
+f112 "unreadable then clean (scan 2)" 'f112put SCAN_U SCAN_CLEAN'; chk "transient on scan 1, clean on scan 2: the step passes" 0 "$F_R"; chk "  ...two scan execs" 2 "$F_X"; chk "  ...scan_reads=2" 2 "$F_RD"
+chk "  ...verdict clean (the unchanged parser, on the final scan)" clean "$(cat "$Ee/obs/scan-S0.verdict")"; [ ! -e "$Ee/obs/secret-scan-incomplete" ] && ok "  ...no secret-scan-incomplete marker" || bad "  ...marker written"
+inr "$F_WM" 380 1500 && ok "  ...scan_wait_ms=$F_WM within [380, 1500] (one 400 ms interval)" || bad "  ...scan_wait_ms=${F_WM:-none} not within [380, 1500]"
+chk "  ...scan 1 is kept as evidence (proc_unreadable 1) and is incomplete under the unchanged parser" "1 incomplete" "$(grep -c '^proc_unreadable 1$' "$Ee/obs/scan-S0.txt.1") $(L1 stub-exec "secret_scan_verdict '$Ee/obs/scan-S0.txt.1'" 2>&1 | tail -n 1)"
+chk "  ...the final scan is scan 2, copied to scan-S0.txt, with no unreadable process" "0 0" "$(cmp -s "$Ee/obs/scan-S0.txt.2" "$Ee/obs/scan-S0.txt"; echo -n "$? "; grep -c '^proc_unreadable [1-9]' "$Ee/obs/scan-S0.txt")"
+has "  ...recorded: the first scan's unreadable process (sanitized comm and field), recorded only" "scan_1 verdict=incomplete unreadable=1 unreadable_procs=comm=runc2INIT:field=environ" "$F_REC"; has "  ...and scan 2 clean with none" "scan_2 verdict=clean unreadable=0" "$F_REC"
+f112 "unreadable twice, clean on scan 3" 'f112put SCAN_U SCAN_U SCAN_CLEAN'; chk "transient on scans 1 and 2, clean on scan 3: passes" 0 "$F_R"; chk "  ...three scan execs, scan_reads=3" "3 3" "$F_X $F_RD"; inr "$F_WM" 780 2000 && ok "  ...scan_wait_ms=$F_WM within [780, 2000] (two intervals)" || bad "  ...scan_wait_ms=${F_WM:-none} not within [780, 2000]"
+chk "  ...every scan kept: .1 .2 .3 and the plain file" 4 "$(find "$Ee/obs" -name 'scan-S0.txt*' | wc -l)"
+f112 "two unreadable processes then clean" 'f112put SCAN_U2 SCAN_CLEAN'; chk "two unreadable processes in scan 1 (count and lines agree): re-scanned, passes" "0 2" "$F_R $F_X"
+# C: a persistent unreadable process: the same incomplete STOP as before, after a bounded number of scans
+f112 "persistent unreadable" 'printf "$SCAN_U" >"$SIM/h/scan"'; chk "persistent unreadable: STOP (exit 3)" 3 "$F_R"
+has "  ...the unchanged STOP reason" "scan S0: incomplete or ambiguous (isolation unmeasured, not clean)" "$(STOPPED)"; chk "  ...verdict incomplete" incomplete "$(cat "$Ee/obs/scan-S0.verdict")"
+has "  ...the unchanged marker text" "S0: see $Ee/obs/scan-S0.txt (verdict=incomplete exec_rc=0)" "$(cat "$Ee/obs/secret-scan-incomplete")"; [ ! -e "$Ee/obs/secret-hit" ] && ok "  ...no secret-hit" || bad "  ...secret-hit written"
+inr "$F_RD" 5 7 && ok "  ...it re-scanned to the bound: scan_reads=$F_RD within [5, 7] (scans at about 0, 0.4, 0.8, 1.2, 1.6 and 2.0 s)" || bad "  ...scan_reads=${F_RD:-none} not within [5, 7] (stopped early or unbounded)"
+inr "$F_WM" 1800 3000 && ok "  ...scan_wait_ms=$F_WM within [1800, 3000] (0.9 x bound to bound plus one exec)" || bad "  ...scan_wait_ms=${F_WM:-none} not within [1800, 3000]"
+chk "  ...scan execs equal scan_reads" "$F_RD" "$F_X"; chk "  ...every scan kept as evidence (.n) plus the final copy" "$((F_RD + 1))" "$(find "$Ee/obs" -name 'scan-S0.txt*' | wc -l)"
+chk "  ...the final copy is the last scan" 0 "$(cmp -s "$Ee/obs/scan-S0.txt.$F_RD" "$Ee/obs/scan-S0.txt"; echo $?)"
+chk "  ...the record names the unreadable process of every scan" "$F_RD" "$(grep -c 'unreadable_procs=comm=runc2INIT:field=environ' <<<"$F_REC")"
+# mutation sense of the bounds above: the same persistent case against three mutated copies of the overlay must fall outside [5, 7] scans or [1800, 3000] ms
+MUT=$SC/mut; rm -rf "$MUT"; mkdir -p "$MUT"; cp -a "$X9" "$MUT/exp-009"; ln -s "$X8" "$MUT/exp-008"
+mutate() { # mutate <label> <sed expression on lib-e1.sh>
+  cp "$X9/e1/lib-e1.sh" "$MUT/exp-009/e1/lib-e1.sh"; sed -i "$2" "$MUT/exp-009/e1/lib-e1.sh"; cmp -s "$X9/e1/lib-e1.sh" "$MUT/exp-009/e1/lib-e1.sh" && { bad "mutant $1: the sed expression changed nothing"; return; }
+  local sv=$E1D; E1D=$MUT/exp-009/e1; f112 "mutant $1" 'printf "$SCAN_U" >"$SIM/h/scan"'; E1D=$sv
+  if inr "$F_RD" 5 7 && inr "$F_WM" 1800 3000; then bad "mutant $1 SURVIVED (reads=$F_RD wait=${F_WM}ms)"; else ok "mutant $1 is caught (reads=${F_RD:-none} wait=${F_WM:-none}ms)"; fi
+}
+mutate "no re-scan at all" 's/while e1_scan_unreadable_only "\$out.\$n" "\$E1_SCAN_RC"; do/while false; do/'
+mutate "bound of 30 s instead of 10 s" 's/^E1_SCAN_WAIT_S=10 /E1_SCAN_WAIT_S=30 /'
+mutate "interval of 6 s instead of 2 s" 's/ E1_SCAN_POLL_S=2$/ E1_SCAN_POLL_S=6/'
+# D: a hit is an immediate FAIL (the existing hit verdict and marker), whenever it appears; no further scan
+f112 "hit on scan 1" 'f112put SCAN_HITP SCAN_CLEAN'; chk "a hit on scan 1: STOP (exit 3)" 3 "$F_R"; inr "$F_WM" 0 100 && chk "  ...exactly one scan exec, scan_reads=1, no wait (under 100 ms)" "1 1" "$F_X $F_RD" || bad "  ...scan_wait_ms=${F_WM:-none} not within [0, 100]"
+has "  ...the unchanged hit reason" "scan S0: key/JWT/oidc_token pattern found" "$(STOPPED)"; chk "  ...verdict hit" hit "$(cat "$Ee/obs/scan-S0.verdict")"; [ -e "$Ee/obs/secret-hit" ] && ok "  ...secret-hit written" || bad "  ...no secret-hit"
+f112 "unreadable then a hit on scan 2" 'f112put SCAN_U SCAN_HITP SCAN_CLEAN'; chk "unreadable on scan 1, a hit on scan 2: STOP (exit 3)" 3 "$F_R"; chk "  ...two scan execs (the hit ends the loop at once; a clean third scan is never taken)" "2 2" "$F_X $F_RD"
+has "  ...the hit reason" "scan S0: key/JWT/oidc_token pattern found" "$(STOPPED)"; chk "  ...verdict hit, never clean" hit "$(cat "$Ee/obs/scan-S0.verdict")"; [ -e "$Ee/obs/secret-hit" ] && [ ! -e "$Ee/obs/secret-scan-incomplete" ] && ok "  ...secret-hit, not secret-scan-incomplete" || bad "  ...markers wrong"
+f112 "unreadable twice then a hit on scan 3" 'f112put SCAN_U SCAN_U SCAN_HITP'; chk "a hit on scan 3 after two unreadable scans: STOP, hit" "3 3 hit" "$F_R $F_X $(cat "$Ee/obs/scan-S0.verdict")"
+f112 "a hit and an unreadable process in the same scan" 'f112put SCAN_UHIT SCAN_CLEAN'; chk "hit outranks unreadable: STOP, hit, one scan" "3 1 hit" "$F_R $F_X $(cat "$Ee/obs/scan-S0.verdict")"
+f112 "unreadable + a file hit" 'f112put SCAN_UFH SCAN_CLEAN'; chk "an unreadable process and a file hit in one scan: hit, one scan" "3 1 hit" "$F_R $F_X $(cat "$Ee/obs/scan-S0.verdict")"
+f112 "unreadable + oidc_token.json" 'f112put SCAN_UO SCAN_CLEAN'; chk "an unreadable process and an oidc_token.json: hit, one scan" "3 1 hit" "$F_R $F_X $(cat "$Ee/obs/scan-S0.verdict")"
+# E: any other incomplete reason: no re-scan, today's verdict
+for c in UF:"a file check that errored" UMIS:"an unreadable count that disagrees with the per-process lines" UDUP:"a duplicated count line" UTRUNC:"no scan_complete" UERR:"a missing tool" UV1:"a scan_version other than 2"; do
+  v=SCAN_${c%%:*}; f112 "${c#*:}" "f112put $v SCAN_CLEAN"; chk "unreadable plus ${c#*:}: no re-scan, incomplete STOP (exit 3), one scan exec" "3 1 1 incomplete" "$F_R $F_X $F_RD $(cat "$Ee/obs/scan-S0.verdict")"
+  has "  ...the unchanged STOP reason" "scan S0: incomplete or ambiguous (isolation unmeasured, not clean)" "$(STOPPED)"
+done
+f112 "unreadable with a non-zero exec rc" 'f112put SCAN_U SCAN_CLEAN; echo 1 >"$SIM/h/scan-rc"'; chk "unreadable and the exec itself failed (rc 1): no re-scan, incomplete" "3 1 incomplete" "$F_R $F_X $(cat "$Ee/obs/scan-S0.verdict")"
+has "  ...the exec rc is in the marker" "verdict=incomplete exec_rc=1" "$(cat "$Ee/obs/secret-scan-incomplete")"
+f112 "a clean scan whose exec failed" 'f112put SCAN_CLEAN; echo 1 >"$SIM/h/scan-rc"'; chk "a clean-looking scan with exec rc 1 is incomplete (unchanged), one exec" "3 1 incomplete" "$F_R $F_X $(cat "$Ee/obs/scan-S0.verdict")"
+f112 "a re-scan that has another defect" 'f112put SCAN_U SCAN_UF SCAN_CLEAN'; chk "unreadable on scan 1, a file error on scan 2: the loop ends at scan 2, incomplete (the clean scan 3 is never taken)" "3 2 incomplete" "$F_R $F_X $(cat "$Ee/obs/scan-S0.verdict")"
+# F: dry mode and the unit predicate
+chk "dry mode makes one scan and never re-scans (function level: scan_reads=1, one scan in the transcript)" "F112:scan_reads=1|1" "$(L1 dry-run 'b=$(grep -c "scan_version 2" "$E/transcript.txt" 2>/dev/null || true); d2_scan S0; echo "F112:$(head -n 1 "$E/obs/scan-S0.reads.txt" | sed "s/ scan_wait_ms=.*//")|$(($(grep -c "scan_version 2" "$E/transcript.txt") - b))"' 2>&1 | grep '^F112:')"
+chk "  ...the dry verdict file is unchanged (DRY-RUN-not-measured)" "F112:DRY-RUN-not-measured" "$(L1 dry-run 'd2_scan S0; echo "F112:$(cat "$E/obs/scan-S0.verdict")"' 2>&1 | grep '^F112:')"
+pred() { printf "$1" >"$SC/pred.txt"; L1 stub-exec "e1_scan_unreadable_only '$SC/pred.txt' ${2:-0} && echo F112:yes || echo F112:no" 2>&1 | grep '^F112:' | sed 's/F112://'; }
+chk "predicate: the sole-defect scan qualifies" yes "$(pred "$SCAN_U")"; chk "predicate: a clean scan does not" no "$(pred "$SCAN_CLEAN")"; chk "predicate: a hit scan does not" no "$(pred "$SCAN_HITP")"
+chk "predicate: a non-zero exec rc does not" no "$(pred "$SCAN_U" 1)"; chk "predicate: a count of 0 with an unreadable line does not" no "$(pred "${SCAN_U/proc_unreadable 1/proc_unreadable 0}")"
+chk "predicate: a non-numeric count does not" no "$(pred "${SCAN_U/proc_unreadable 1/proc_unreadable x}")"; chk "predicate: an empty output does not" no "$(pred "")"
+# G: the re-scan covers S1a, S1b and S2 as well (end to end through the real steps)
+newsim; for s in pre apply herdr scan0; do r=$(runstep $s); done; owner_ready; r=$(runstep create-b); chk "f112 S1a-counter: create-b clean" 0 "$r"; snap f112b
+from f112b; f112put SCAN_U SCAN_CLEAN; r=$(E1_NAPF=0.2 runstep create-a); chk "S1a-agent: unreadable then clean: create-a passes (the RUN 1211-0809 case)" 0 "$r"; chk "  ...S1a-agent verdict clean, scan_reads=2" "clean 2" "$(cat "$Ee/obs/scan-S1a-agent.verdict") $(rdof S1a-agent)"
+chk "  ...the gate the next step relies on (d2_scan_clean S1a-agent) holds" yes "$(L1 stub-exec 'd2_scan_clean S1a-agent && echo F112:yes' 2>&1 | grep '^F112:' | sed 's/F112://')"
+from f112b; printf "$SCAN_U" >"$SIM/h/scan"; r=$(E1_NAPF=0.2 runstep create-a); chk "S1a-agent: persistent unreadable: create-a STOPs (exit 3), as RUN 1211-0809" 3 "$r"; has "  ...the RUN 1211-0809 STOP text" "scan S1a-agent: incomplete or ambiguous (isolation unmeasured, not clean)" "$(STOPPED)"
+rd=$(rdof S1a-agent); inr "$rd" 5 7 && ok "  ...bounded: scan_reads=$rd within [5, 7]" || bad "  ...scan_reads=$rd not within [5, 7]"
+from f112b; f112put SCAN_CLEAN SCAN_HITP; r=$(E1_NAPF=0.2 runstep create-a); chk "S1a-agent clean on the first scan: no re-scan and create-a passes" "0 1" "$r $(rdof S1a-agent)"
+newsim; for s in pre apply herdr scan0; do r=$(runstep $s); done; owner_ready; for s in create-b create-a; do r=$(runstep $s); done
+printf "$SCAN_U" >"$SIM/h/scan-uq1"; printf "$SCAN_CLEAN" >"$SIM/h/scan-uq2"; printf 'scan-uq1\nscan-uq2\nscan-uq1\nscan-uq2\n' >"$SIM/h/scan-q"
+r=$(E1_NAPF=0.2 runstep attach); chk "S1b: the agent's and the counter's scans each unreadable once then clean: attach passes" 0 "$r"
+chk "  ...S1b-agent and S1b-counter each took 2 scans and are clean" "2 2 clean clean" "$(rdof S1b-agent) $(rdof S1b-counter) $(cat "$Ee/obs/scan-S1b-agent.verdict") $(cat "$Ee/obs/scan-S1b-counter.verdict")"
+from t4b; f112put SCAN_U SCAN_CLEAN; r=$(E1_NAPF=0.2 runstep t8); chk "S2 (t8): unreadable then clean: t8 passes" 0 "$r"
+chk "  ...t8-scan.txt is the final (clean) scan, the first is kept as t8-scan.txt.1, scan_reads=2" "clean 2 yes" "$(L1 stub-exec 'echo F112:$(secret_scan_verdict "$E/obs/t8-scan.txt")' 2>&1 | grep '^F112:' | sed 's/F112://') $(rdof S2) $([ -s "$Ee/obs/t8-scan.txt.1" ] && echo yes)"
+[ ! -e "$Ee/obs/secret-scan-incomplete" ] && ok "  ...no secret-scan-incomplete marker" || bad "  ...marker written"
+from t4b; printf "$SCAN_U" >"$SIM/h/scan"; r=$(E1_NAPF=0.2 runstep t8); rd=$(rdof S2)
+inr "$rd" 5 7 && ok "S2 (t8): persistent unreadable: bounded, scan_reads=$rd within [5, 7]" || bad "S2: scan_reads=$rd not within [5, 7]"
+has "  ...the unchanged marker (unverified class, as before)" "S2: see $Ee/obs/t8-scan.txt (verdict=incomplete exec_rc=0)" "$(cat "$Ee/obs/secret-scan-incomplete" 2>/dev/null)"
+from t4b; f112put SCAN_HITP SCAN_CLEAN; rm -f "$SIM/h/scan-execs"; r=$(E1_NAPF=0.2 runstep t8); chk "S2 (t8): a hit on scan 1: no re-scan, secret-hit" "1 yes" "$(wc -l <"$SIM/h/scan-execs") $([ -e "$Ee/obs/secret-hit" ] && echo yes)"
+# H: the hook is the existing guarded one (e1_r1_napf); a real run uses the 10 s bound and the 2 s interval
+chk "the scan bound and interval are 10 s and 2 s" "10 2" "$(L1 stub-exec 'echo $E1_SCAN_WAIT_S $E1_SCAN_POLL_S' 2>&1 | tail -n 1)"
+chk "the re-scan scales only through e1_r1_napf (guarded)" 1 "$(L1 stub-exec 'declare -f e1_scan_measure' 2>&1 | grep -c -F 'e1_r1_napf')"; chk "  ...and never reads NAP_FACTOR itself" 0 "$(L1 stub-exec 'declare -f e1_scan_measure' 2>&1 | grep -c -F 'NAP_FACTOR')"
+chk "experiments/exp-008 is byte-identical to 065950a (the base of FIND-112; the D1 scan template and parser are unchanged)" 0 "$(git -C "$X9/../.." diff --name-only 065950a -- experiments/exp-008 | grep -c .)"
+
 echo; echo "PASS $PASS / FAIL $FAIL / SKIP $SKIP"
 [ "$FAIL" = 0 ]
