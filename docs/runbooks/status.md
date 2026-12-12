@@ -22,11 +22,11 @@ The `herdr:` lines report Herdr pod and StatefulSet readiness, restart count, an
 | Code | Meaning |
 | --- | --- |
 | 0 | every row healthy and Herdr healthy |
-| 5 | Herdr session state could not be read or parsed (fail closed) |
+| 5 | any problem that means "could not be determined" (Herdr session unreadable, sandbox or work state unknown, malformed attach state); fails closed and wins over 8 |
 | 6 | the gateway list or get failed |
-| 7 | at least one named row is unhealthy: missing registration, cross-wired pane, stale identity, hn-attach rc 10/11/12/13, phase not Ready, unknown work state, input not ready |
+| 8 | at least one named row is determined unhealthy: missing registration, cross-wired pane, stale identity, hn-attach rc 10/11/12/13, phase not Ready, unknown work state, input not ready |
 
-Codes 5 and 6 follow `platform/contract/exit-codes.md`; the use of 7 for "named unhealthy rows" is proposed there for workstream A to record.
+Codes 5 and 6 follow `platform/contract/exit-codes.md`; 8 is proposed there for workstream A to record. Code 7 (partial failure) is deliberately not reused.
 
 ## Problem meanings and responses
 
@@ -43,8 +43,15 @@ Codes 5 and 6 follow `platform/contract/exit-codes.md`; the use of 7 for "named 
 
 `dirty` and `unpushed` come from the deletion-protection probe (workstream G) and are informational: unpushed work does not make a row unhealthy, an unknown work state does. `input_ready` and `last_attach_rc` come from the hn-attach state file (proposed contract, below).
 
+With Herdr-level problems and no sandbox rows, a synthetic row named `herdr` carries them.
+
+## Cross-wire check: limits
+
+It relies on the pane `label` being the sandbox name (workstream E's `hn create` must set it); a renamed or unlabelled pane is not caught by the label rule. The identity rule only fires when two sandboxes' start times differ. No cross-wired flag is not proof of correct wiring; the smoke suite and an operator check remain the evidence.
+
 ## Assumptions to confirm (offline implementation)
 
+- The `persist.restore` log layout is NOT source-verified (assumed from the tracing fields in `src/persist/io.rs`). The log is read with `cat` and bounded to the last 2000 lines in the CLI, because the Runner classifies `tail` as mutating.
 - Herdr pod paths: `/home/herdr/.config/herdr/session.json`, `herdr-server.log` beside it (overridable via `StatusPaths`).
 - hn-attach writes `/run/hn-attach/<sandbox>.json` with `{"last_rc": int|null, "input_ready": bool|null}`; a missing file reads as "not recorded".
 - Cross-wire rule: a pane whose `label` names a sandbox other than the one it is registered to, or whose registered start time equals another sandbox's. The label convention must be set by `hn create`.

@@ -11,6 +11,7 @@ import argparse
 import os
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -22,7 +23,6 @@ from smokelib import (  # noqa: E402
     SmokeConfig,
     SubprocessHn,
     hn_driver,
-    require_live_authorization,
     run_smoke,
 )
 
@@ -33,28 +33,29 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true")
     ns = ap.parse_args(argv)
     if ns.mode == "live":
-        try:
-            ref = require_live_authorization()
-        except Refused as e:
-            sys.stderr.write(f"smoke: refused: {e}\n")
-            return 3
         import subprocess
-        e = os.environ
+        ev = os.environ
 
-        def _run(a):  # type: ignore[no-untyped-def]
-            p = subprocess.run(list(a), capture_output=True, text=True, check=False, timeout=600)
+        def _run(a: Sequence[str]) -> CliResult:
+            try:
+                p = subprocess.run(list(a), capture_output=True, text=True, check=False, timeout=600)
+            except OSError as ex:  # e.g. gh not installed: reported as rc 127, which refuses (fail closed)
+                return CliResult(127, "", str(ex))
             return CliResult(p.returncode, p.stdout, p.stderr)
 
         try:
-            env = LiveEnv(_run, namespace=e["HN_SMOKE_NAMESPACE"], sts=e.get("HN_SMOKE_STATEFULSET", "herdr"),
-                          pod=e.get("HN_SMOKE_POD", "herdr-0"), gateway=e["HN_SMOKE_GATEWAY"],
-                          workspace=e["HN_SMOKE_WORKSPACE"], environ=dict(e))
-            cfg = SmokeConfig(alias=e["HN_SMOKE_ALIAS"], operator_principal=e["HN_SMOKE_OPERATOR_PRINCIPAL"],
-                              herdr_principal=e["HN_SMOKE_HERDR_PRINCIPAL"])
+            env = LiveEnv(_run, namespace=ev.get("HN_SMOKE_NAMESPACE", ""), sts=ev.get("HN_SMOKE_STATEFULSET", "herdr"),
+                          pod=ev.get("HN_SMOKE_POD", "herdr-0"), gateway=ev["HN_SMOKE_GATEWAY"],
+                          workspace=ev["HN_SMOKE_WORKSPACE"], environ=dict(ev))
+            cfg = SmokeConfig(alias=ev["HN_SMOKE_ALIAS"], operator_principal=ev["HN_SMOKE_OPERATOR_PRINCIPAL"],
+                              herdr_principal=ev["HN_SMOKE_HERDR_PRINCIPAL"])
+        except Refused as ex:
+            sys.stderr.write(f"smoke: refused: {ex}\n")
+            return 3
         except KeyError as k:
             sys.stderr.write(f"smoke: missing environment variable {k}\n")
             return 2
-        rep = run_smoke(SubprocessHn(dict(e)), env, cfg, authorization=ref)
+        rep = run_smoke(SubprocessHn(dict(ev)), env, cfg, authorization=str(env.authorization))
     else:
         tmp = Path(tempfile.mkdtemp(prefix="hn-smoke-"))
         rep = run_smoke(hn_driver(tmp), FixtureEnv(), SmokeConfig(settle_polls=1, settle_interval_s=0))

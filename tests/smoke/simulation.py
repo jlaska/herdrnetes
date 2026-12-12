@@ -6,6 +6,7 @@ the real `hn`; fixture mode against the real CLI is test_smoke_fixture.py.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from smokelib import AuditEvent, CliResult, Egress
@@ -23,6 +24,11 @@ class Faults:
     delete_not_refused: bool = False
     list_unavailable: bool = False
     upgrade_noop: bool = False
+    no_restart: bool = False          # restart_herdr does nothing (pod uid unchanged)
+    egress_control_broken: bool = False  # the allowed endpoint is unreachable too (broken network)
+    operator_create_unaudited: bool = False
+    status_rc_nonzero_but_healthy: bool = False
+    foreign_audit_events: bool = False  # herdr creates on someone else's sandbox (out of scope; must be ignored)
 
 
 @dataclass
@@ -37,6 +43,8 @@ class Sim:
     audit: list[AuditEvent] = field(default_factory=list)
     mode: str = "simulation"
     n: int = 0
+    uid: int = 0
+    adopted: set[str] = field(default_factory=set)
 
     # ---- hn
     def run(self, *args: str) -> CliResult:
@@ -45,11 +53,14 @@ class Sim:
             return CliResult(2, "", f"hn {cmd}: not implemented\n")
         if cmd == "create":
             self.n += 1
-            name = f"hn-smoke-{'abcde'[self.n]}0000"
+            name = f"hn-smoke-{chr(96 + self.n)}0000"
             self.sandboxes.append(name)
-            self.audit.append(AuditEvent("operator", "create"))
+            if not (self.faults.operator_create_unaudited and self.n == 2):
+                self.audit.append(AuditEvent("operator", "create", name))
             if self.faults.herdr_creates:
-                self.audit.append(AuditEvent("herdr", "create"))
+                self.audit.append(AuditEvent("herdr", "create", name))
+            if self.faults.foreign_audit_events:
+                self.audit.append(AuditEvent("herdr", "create", "hn-other-zzzzz"))
             return CliResult(0, name + "\n", "")
         if cmd == "list":
             return CliResult(0, json.dumps([{"name": s} for s in self.sandboxes]), "")
@@ -74,26 +85,37 @@ class Sim:
                          "input_ready": not self.faults.input_dead, "cross_wired": xw, "last_attach_rc": None,
                          "dirty": s in self.dirty, "unpushed": 0, "healthy": not probs, "problems": probs})
         healthy = all(r["healthy"] for r in rows)
-        return CliResult(0 if healthy else 7, json.dumps({"schema_version": 1, "healthy": healthy, "sandboxes": rows}), "")
+        rc = 8 if not healthy else (3 if self.faults.status_rc_nonzero_but_healthy else 0)
+        return CliResult(rc, json.dumps({"schema_version": 1, "healthy": healthy, "sandboxes": rows}), "")
 
     # ---- env
+    def adopt(self, sandbox: str) -> None:
+        self.adopted.add(sandbox)
+
     def restart_herdr(self) -> None:
+        if not self.faults.no_restart:
+            self.uid += 1
         self.restarted = True
 
-    def herdr_image_digest(self) -> str | None:
-        return "sha256:" + ("b" if self.upgraded else "a") * 64
+    def herdr_pod_uid(self) -> str | None:
+        return f"uid-{self.uid}"
+
+    def previous_herdr_digest(self) -> str | None:
+        return "sha256:" + "a" * 64
 
     def upgrade_herdr_image(self) -> str:
         self.upgraded = not self.faults.upgrade_noop
-        return self.herdr_image_digest() or ""
+        return "sha256:" + ("b" if self.upgraded else "a") * 64
 
-    def egress_attempt(self, sandbox: str) -> Egress:
+    def egress_attempt(self, sandbox: str, *, control: bool = False) -> Egress:
+        if control:
+            return Egress("unknown" if self.faults.egress_control_broken else "allowed", "simulated control")
         return Egress(self.faults.egress, "simulated")
 
-    def audit_events(self) -> list[AuditEvent]:
+    def audit_events(self, since: str, sandboxes: Sequence[str]) -> list[AuditEvent]:
         return list(self.audit)
 
-    def commit_and_push(self, sandbox: str, marker: str) -> bool:
+    def commit_and_push(self, sandbox: str, marker: str, branch: str) -> bool:
         self.pushed = not self.faults.push_fails
         return self.pushed
 

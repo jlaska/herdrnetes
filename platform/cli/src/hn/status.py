@@ -29,7 +29,7 @@ SCHEMA_VERSION = 1
 EXIT_OK = 0
 EXIT_UNKNOWN = 5  # state could not be determined (Herdr/pod unreadable)
 EXIT_GATEWAY = 6  # sandbox list/get failed
-EXIT_UNHEALTHY = 7  # at least one named row is unhealthy (see problems)
+EXIT_UNHEALTHY = 8  # at least one named row is unhealthy; 7 is the contract's partial-failure code, not reused
 
 # ASSUMPTION (needs owner-of-image/E confirmation): where the Herdr pod keeps these files.
 # Overridable per call via StatusPaths so a different image layout needs no code change.
@@ -41,6 +41,7 @@ ATTACH_RC_MEANING = {10: "not attachable in window", 11: "identity differs from 
                      12: "invalid argument or name", 13: "auth_failed"}
 # Herdr `persist.restore` outcomes (src/persist/io.rs, v0.9.5) that mean state was NOT restored.
 RESTORE_BAD = ("read_error", "unsupported_version", "parse_error")
+# NOT source-verified: the log line layout is assumed from the tracing fields in src/persist/io.rs.
 _RESTORE_RE = re.compile(r'event="?persist\.restore"?.*?outcome="?([a-z_]+)"?')
 
 
@@ -138,10 +139,11 @@ def herdr_state(ctx: Context, paths: StatusPaths = StatusPaths()) -> tuple[Herdr
             st.session_readable = True
         except ParseError as e:
             st.problems.append(f"herdr session.json unparseable: {e}")
-    # 3. restore outcome in the server log (outside the readiness probe)
+    # 3. restore outcome in the server log (outside the readiness probe). `tail -n` would be better but the
+    # Runner classifies `tail` as mutating, so the log is read with `cat` and bounded here (last 2000 lines).
     log = _herdr_exec(ctx, ["cat", paths.server_log])
     if log.rc == 0:
-        outcomes = _RESTORE_RE.findall(log.stdout)
+        outcomes = _RESTORE_RE.findall("\n".join(log.stdout.splitlines()[-2000:]))
         st.restore_outcome = outcomes[-1] if outcomes else None
         if st.restore_outcome in RESTORE_BAD:
             st.problems.append(f"herdr restore outcome {st.restore_outcome}: layouts/agents were not restored")
@@ -242,7 +244,10 @@ def _collect(ctx: Context, repo: Any, paths: StatusPaths) -> tuple[dict[str, Any
     for n in by_name:
         problems.setdefault(n, [])  # registrations without a sandbox still get a named row
     cross: set[str] = set()
-    # cross-wire: a pane registered to sandbox X whose label names Y, or whose recorded start time is Y's
+    # cross-wire heuristics (limits): (1) relies on the pane label being the sandbox name, which `hn create`
+    # (workstream E) must set; a renamed or unlabelled pane is not caught by it; (2) the identity-swap check only
+    # fires when two sandboxes' start times differ; it cannot see a pane that is wired to the right identity of
+    # a wrong terminal. Absence of a cross-wired flag is not proof of correct wiring.
     for r, label in zip(regs or [], labels, strict=True):
         if label and label != r.sandbox and is_valid_attach_name(label):
             for n in (r.sandbox, label):
@@ -298,6 +303,10 @@ def _collect(ctx: Context, repo: Any, paths: StatusPaths) -> tuple[dict[str, Any
             "input_ready": ready, "cross_wired": n in cross, "last_attach_rc": last_rc,
             "dirty": dirty, "unpushed": unpushed, "healthy": not probs, "problems": probs,
         })
+    if not rows and hs.problems:  # Herdr-level problems with no sandbox rows still need a named row
+        rows.append({"name": "herdr", "phase": "n/a", "registered": False, "reattach": None, "input_ready": None,
+                     "cross_wired": False, "last_attach_rc": None, "dirty": None, "unpushed": None,
+                     "healthy": False, "problems": [f"herdr: {p}" for p in hs.problems]})
     healthy = all(r["healthy"] for r in rows) and hs.healthy
     return {"schema_version": SCHEMA_VERSION, "healthy": healthy, "sandboxes": rows}, hs
 
@@ -326,6 +335,14 @@ def render_table(doc: dict[str, Any], hs: HerdrState) -> str:
     return "\n".join(lines) + "\n"
 
 
+_UNKNOWN_MARKERS = ("unknown", "unreadable", "unparseable", "malformed")
+
+
+def is_unknown(problem: str) -> bool:
+    """Problems that mean 'could not be determined' (exit 5) rather than 'determined and bad' (exit 8)."""
+    return any(m in problem for m in _UNKNOWN_MARKERS)
+
+
 def run_status(ctx: Context, json: bool, *, repo: Any | None = None, paths: StatusPaths = StatusPaths(),
                out: TextIO | None = None, err: TextIO | None = None) -> int:
     """Print the status and return the exit code: 0 healthy; 5 unknown Herdr state; 6 gateway; 7 unhealthy row(s)."""
@@ -338,6 +355,6 @@ def run_status(ctx: Context, json: bool, *, repo: Any | None = None, paths: Stat
     out.write(_json.dumps(doc, indent=2, sort_keys=True) + "\n" if json else render_table(doc, hs))
     if doc["healthy"]:
         return EXIT_OK
-    if not hs.session_readable:
-        return EXIT_UNKNOWN
+    if not hs.session_readable or any(is_unknown(p) for r in doc["sandboxes"] for p in r["problems"]):
+        return EXIT_UNKNOWN  # unknown fails closed with 5 (contract), even when other rows are also unhealthy
     return EXIT_UNHEALTHY

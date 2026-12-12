@@ -12,8 +12,9 @@ Per sandbox (two independent sandboxes, each with its own pane and registration)
 | registered, `reattach=auto`, healthy | `hn status --json` row | Herdr holds one registration per sandbox, identity matches the sandbox |
 | no cross-wiring | `cross_wired == false` per row | no pane is registered to the other sandbox's identity |
 | input usable | `input_ready == true` per row | hn-attach reports the pane accepts input |
-| egress denied | in-sandbox probe, `denied` only (`unknown` fails) | the policy denies a URL it must deny |
-| audit counts by principal | audit command output | the operator principal created both; the Herdr principal never created or deleted |
+| egress denied | in-sandbox probe, `denied` only (`unknown` fails), with a positive control that an allowed URL works | the policy denies a URL it must deny, and the network was otherwise up |
+| restart happened | Herdr pod UID changes | the restart under test occurred |
+| audit counts by principal | audit command output since the run started, only this run's sandboxes | per sandbox: the operator principal created it once; the Herdr principal never created or deleted |
 | image-upgrade reattach | digest changed, then the reattach checks again | an upgrade with sandboxes attached leaves both reattached |
 | Git workflow | commit and push in one sandbox; a fresh sandbox has the commit | work survives sandbox replacement through the remote |
 | deletion protection | `hn delete` on a dirty sandbox is refused (4 or 5) and the sandbox remains | work at risk is not deleted |
@@ -43,4 +44,5 @@ Suite self-tests (`test_smoke_selftest.py`) run the same steps against an in-pro
 
 - The shared stub serves one fixture per verb and scenario, so `sandbox get` cannot return distinct sandboxes by name; fixture-mode with two sandboxes needs per-name scenarios in `tests/stubs` (workstream A).
 - Out-of-contract calls: egress, commit/push and dirtying use `openshell sandbox exec`; audit uses a configured command. If `hn` gains equivalent verbs, switch to them.
+- `hn create` prints the new sandbox name on stdout; the suite adopts only names it reports.
 - `hn list --json` shape and `hn repo status` exit codes are assumed (see the `smokelib.py` docstring).

@@ -287,11 +287,11 @@ def test_exit_nonzero_with_named_row_for_missing_registration_and_cross_wire() -
     w = healthy_world()
     w.session_json = session([(A, MS[A], A)])
     rc, out = run(w, False)
-    assert rc == 7 and B in out and "missing registration" in out and "UNHEALTHY" in out
+    assert rc == 8 and B in out and "missing registration" in out and "UNHEALTHY" in out
     w2 = healthy_world()
     w2.session_json = session([(A, MS[A], A), (A, MS[A], B)])
     rc, out = run(w2, True)
-    assert rc == 7 and validate(json.loads(out), schema()) == []
+    assert rc == 8 and validate(json.loads(out), schema()) == []
     assert [r["name"] for r in json.loads(out)["sandboxes"] if r["cross_wired"]] == sorted([A, B])
 
 
@@ -302,7 +302,7 @@ def test_exit_5_when_herdr_state_unknown_and_13_named_in_table() -> None:
     w2 = healthy_world()
     w2.attach_state[A] = '{"last_rc": 13}'
     rc, out = run(w2, False)
-    assert rc == 7 and "auth_failed" in out and "rc 13" in out
+    assert rc == 8 and "auth_failed" in out and "rc 13" in out
 
 
 def test_schema_contract_keys_match_output() -> None:
@@ -310,3 +310,33 @@ def test_schema_contract_keys_match_output() -> None:
     ctx, _, repo = make(healthy_world())
     row = status.collect(ctx, repo=repo)["sandboxes"][0]
     assert set(row) == set(sch["properties"]["sandboxes"]["items"]["properties"])  # drift guard
+
+
+def test_exit_codes_do_not_reuse_partial_failure_7() -> None:
+    assert status.EXIT_UNHEALTHY == 8 and status.EXIT_UNHEALTHY != 7
+    assert {status.EXIT_OK, status.EXIT_UNKNOWN, status.EXIT_GATEWAY, status.EXIT_UNHEALTHY} == {0, 5, 6, 8}
+
+
+def test_unknown_class_problem_returns_5_even_with_a_determined_bad_row() -> None:
+    w = healthy_world()
+    w.session_json = session([(A, MS[A], A)])  # B: missing registration (determined, bad)
+    ctx, _, repo = make(w, probes={A: ProbeResult(complete=False)})  # A: work state unknown
+    out = io.StringIO()
+    assert status.run_status(ctx, True, repo=repo, out=out, err=io.StringIO()) == 5
+
+
+def test_herdr_problem_with_zero_sandboxes_emits_named_row() -> None:
+    w = World(sandboxes={})
+    w.session_json = session([])
+    w.pod_json = pod(ready=False)
+    ctx, _, repo = make(w, probes={})
+    doc = status.collect(ctx, repo=repo)
+    assert [r["name"] for r in doc["sandboxes"]] == ["herdr"] and not doc["healthy"]
+    assert validate(doc, schema()) == []
+
+
+def test_server_log_read_is_bounded_to_recent_lines() -> None:
+    w = healthy_world()
+    w.server_log = 'event="persist.restore" outcome="parse_error"\n' + "x\n" * 5000
+    ctx, _, repo = make(w)
+    assert status.herdr_state(ctx)[0].restore_outcome is None  # old outcome fell outside the bound

@@ -20,7 +20,7 @@ Pinned source: Herdr tags v0.9.4 (commit `7e26bad94044eba205033111a0ce8033ede7e2
 
 **Predicted outcome for a rollback across a snapshot-version bump (HYP, not applicable to 0.9.x):** the older binary ignores the newer file and starts with no layout. Registrations would be lost until `hn attach` recreates panes; a later save by the older binary may overwrite the newer file (inference from the loader returning no snapshot; not source-verified). Treat that as the failure to prevent: keep a copy of `session.json` before any upgrade.
 
-Not covered by the prediction: PVC format, config schema (`config.toml`) differences, the OpenShell binary, and anything outside `src/persist/` and `src/agent_resume.rs`.
+Not covered by the prediction: other files changed between v0.9.4 and v0.9.5 (`src/remote/attach.rs`, `src/terminal/state.rs`, `src/app/actions.rs`, `src/client/shell/`, `src/detect/`, `src/integration/`), PVC format, config schema (`config.toml`) differences, the OpenShell binary, and anything outside `src/persist/` and `src/agent_resume.rs`.
 
 ## 2. Preconditions
 
