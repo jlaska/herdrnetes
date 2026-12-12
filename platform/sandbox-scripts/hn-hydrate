@@ -1,0 +1,134 @@
+#!/bin/sh
+# hn-hydrate: clone a repository into the sandbox and mark the sandbox ready (MVP design 3.5; workstream G).
+# POSIX sh + git. Idempotent: re-running with the same remote fetches and leaves the working tree alone;
+# a different remote for an existing alias is refused. The ready marker is written atomically, last.
+#
+# A requested branch must exist on the remote (rc 4 otherwise); the ready marker keeps the FIRST hydrated alias
+# on line 1 (`alias=<first>`, read by hn-launch) with `path=` on line 2 and one `also=<alias>` line per further alias.
+# usage: hn-hydrate --url URL --alias ALIAS --user-name NAME --user-email NOREPLY_ADDRESS
+#                   [--branch B] [--depth N] [--work-root DIR] [--state-dir DIR]
+# URL must be https:// without embedded credentials. Test-only: HN_HYDRATE_ALLOW_LOCAL=1 also allows
+# file:// URLs and absolute local paths. No credential is read, stored or written by this script: the
+# transport authenticates through the environment git inherits (see docs/design/git-credential-delivery.md).
+# Identity: repository-local config only, noreply addresses only, commits unsigned.
+# exit: 0 ok; 2 usage; 3 refusal (alias, URL, identity, remote mismatch); 4 git operation failed.
+
+GIT_TERMINAL_PROMPT=0
+export GIT_TERMINAL_PROMPT
+# Only https transports (and file:// / local paths when the test flag is set).
+if [ "${HN_HYDRATE_ALLOW_LOCAL:-}" = 1 ]; then GIT_ALLOW_PROTOCOL=https:file; else GIT_ALLOW_PROTOCOL=https; fi
+export GIT_ALLOW_PROTOCOL
+# No credential helper may run or store anything: authentication comes from the inherited environment only.
+gx() { git -c credential.helper= "$@"; }
+
+url=""; alias=""; uname_=""; uemail=""; branch=""; depth=""
+work_root=/sandbox/work; state_dir=/sandbox/.hn
+
+die() { echo "hn-hydrate: $2" >&2; exit "$1"; }
+usage() { die 2 "usage: hn-hydrate --url URL --alias ALIAS --user-name NAME --user-email NOREPLY [--branch B] [--depth N] [--work-root DIR] [--state-dir DIR]"; }
+
+while [ $# -gt 0 ]; do
+  [ $# -ge 2 ] || usage
+  case $1 in
+    --url) url=$2 ;;
+    --alias) alias=$2 ;;
+    --user-name) uname_=$2 ;;
+    --user-email) uemail=$2 ;;
+    --branch) branch=$2 ;;
+    --depth) depth=$2 ;;
+    --work-root) work_root=$2 ;;
+    --state-dir) state_dir=$2 ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+[ -n "$url" ] && [ -n "$alias" ] && [ -n "$uname_" ] && [ -n "$uemail" ] || usage
+
+nl='
+'
+for v in "$url" "$alias" "$uname_" "$uemail" "$branch" "$depth"; do
+  case $v in *"$nl"*) die 3 "refusing multi-line argument" ;; esac
+done
+
+# --- validation (all refusals happen before any filesystem change) ---------------------------------
+printf '%s' "$alias" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$' || die 3 "invalid alias (want [a-z0-9][a-z0-9._-]{0,39})"
+case $alias in *..*|*.lock) die 3 "invalid alias" ;; esac
+printf '%s' "$uemail" | grep -Eq '^([0-9]+\+)?[A-Za-z0-9][A-Za-z0-9-]*@users\.noreply\.github\.com$' \
+  || die 3 "refusing git identity: only a GitHub noreply address is allowed"
+case $uname_ in *[!A-Za-z0-9\ ._-]*|'') die 3 "invalid user name" ;; esac
+case $url in
+  https://*)
+    auth=${url#https://}; auth=${auth%%/*}
+    case $auth in *@*) die 3 "refusing URL with embedded credentials" ;; esac
+    case $url in *[[:space:]]*) die 3 "invalid URL" ;; esac ;;
+  file://*|/*)
+    [ "${HN_HYDRATE_ALLOW_LOCAL:-}" = 1 ] || die 3 "only https:// URLs are allowed" ;;
+  *) die 3 "only https:// URLs are allowed" ;;
+esac
+if [ -n "$branch" ]; then
+  case $branch in -*) die 3 "invalid branch" ;; esac
+  git check-ref-format --branch "$branch" >/dev/null 2>&1 || die 3 "invalid branch"
+fi
+case $depth in ''|[1-9]*) ;; *) die 3 "invalid depth" ;; esac
+case $depth in *[!0-9]*) die 3 "invalid depth" ;; esac
+
+dest=$work_root/$alias
+norm() { u=${1%/}; printf '%s' "${u%.git}"; }
+
+mkdir -p "$work_root" "$state_dir" || die 4 "cannot create work/state directories"
+tmp=""
+cleanup() { [ -n "$tmp" ] && rm -rf "$tmp"; }
+trap cleanup EXIT HUP INT TERM
+
+if [ -e "$dest" ]; then
+  [ -d "$dest/.git" ] || [ -f "$dest/.git" ] || die 3 "$dest exists and is not a git repository"
+  cur=$(git -C "$dest" config --get remote.origin.url) || die 3 "$dest has no origin remote; refusing"
+  [ "$(norm "$cur")" = "$(norm "$url")" ] || die 3 "$alias already hydrated from a different remote; refusing"
+  gx -C "$dest" fetch --quiet origin || die 4 "fetch failed"
+  if [ -n "$branch" ]; then
+    # a shallow/single-branch clone does not track other branches: fetch the requested one explicitly
+    gx -C "$dest" fetch --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null || die 4 "branch $branch not found on the remote"
+    git -C "$dest" rev-parse --verify -q "refs/remotes/origin/$branch" >/dev/null || die 4 "branch $branch not found on the remote"
+  fi
+  mode=refreshed
+else
+  tmp=$work_root/.$alias.tmp.$$
+  rm -rf "$tmp"
+  set -- clone --quiet
+  [ -z "$depth" ] || set -- "$@" --depth "$depth"
+  [ -z "$branch" ] || set -- "$@" --branch "$branch"
+  gx "$@" -- "$url" "$tmp" || die 4 "clone failed (is branch ${branch:-<default>} present on the remote?)"
+  mv "$tmp" "$dest" || die 4 "cannot move clone into place"
+  tmp=""
+  mode=cloned
+fi
+
+# --- identity and signing (repository-local; idempotent) ---------------------------------------------
+git -C "$dest" config user.name "$uname_" &&
+git -C "$dest" config user.email "$uemail" &&
+git -C "$dest" config commit.gpgsign false &&
+git -C "$dest" config tag.gpgsign false || die 4 "cannot write git identity"
+
+# --- record the repository, then write the ready marker atomically ----------------------------------------
+if ! { [ -f "$state_dir/repos" ] && grep -Fxq -- "$dest" "$state_dir/repos"; }; then
+  printf '%s\n' "$dest" >> "$state_dir/repos" || die 4 "cannot record repository"
+fi
+primary=$alias; also=""
+if [ -f "$state_dir/ready" ]; then
+  first=$(sed -n '1s/^alias=//p' "$state_dir/ready")
+  if printf '%s' "$first" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$'; then
+    primary=$first
+    also=$(sed -n 's/^also=//p' "$state_dir/ready" | grep -Ex '[a-z0-9][a-z0-9._-]{0,39}' | grep -vFx -- "$primary")
+  fi
+fi
+if [ "$alias" != "$primary" ]; then
+  also=$(printf '%s\n%s\n' "$also" "$alias" | grep -v '^$' | sort -u)
+fi
+marker_tmp=$state_dir/.ready.$$
+{
+  printf 'alias=%s\npath=%s\n' "$primary" "$work_root/$primary"
+  for a in $also; do printf 'also=%s\n' "$a"; done
+} > "$marker_tmp" && mv -f "$marker_tmp" "$state_dir/ready" \
+  || { rm -f "$marker_tmp"; die 4 "cannot write ready marker"; }
+echo "hn-hydrate: $mode $dest"
+exit 0
