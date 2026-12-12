@@ -984,6 +984,12 @@ f114_pre; F=$(f114_fin 'NAME TYPE CATEGORY SOURCE SCOPE EXTRA\n')
 has "FIND-114 (d3): a header with an extra column is not stripped: UNEXPECTED" "profile:$CPROF:UNEXPECTED_reason=profiles-changed-besides-carried" "$F"
 f114_pre; F=$(f114_fin 'type name category source scope\n')
 has "FIND-114 (d4): a reordered/lower-case header is not stripped: UNEXPECTED" "profile:$CPROF:UNEXPECTED_reason=profiles-changed-besides-carried" "$F"
+f114_pre; F=$(f114_fin '')
+has "FIND-114 (e1): an empty final profile listing (no 'No profiles found.') is not carried-deleted: UNEXPECTED" "profile:$CPROF:UNEXPECTED_reason=profiles-changed-besides-carried" "$F"; hasnt "  ...the final accounting is not matches-pre" "final_accounting=restoration=matches-pre" "$F"
+f114_pre; F=$(f114_fin "$f114_hdr\n")
+has "FIND-114 (e2): a header-only final profile listing is not carried-deleted: UNEXPECTED" "profile:$CPROF:UNEXPECTED_reason=profiles-changed-besides-carried" "$F"; hasnt "  ...the final accounting is not matches-pre" "final_accounting=restoration=matches-pre" "$F"
+f114_pre; F=$(f114_fin "\n$f114_hdr\n")
+has "FIND-114 (e3): a blank first line then the header (header not on line 1) is not stripped: UNEXPECTED" "profile:$CPROF:UNEXPECTED_reason=profiles-changed-besides-carried" "$F"
 f114_pre; F=$(f114_fin 'ERROR profile list failed\n')
 has "FIND-114 (d5): an ERROR line stays unverifiable" "profile:$CPROF:UNVERIFIABLE_reason=list-failed" "$F"
 # a second provider at create-a under carry (the run's own provider appeared between scan0 and create-a)

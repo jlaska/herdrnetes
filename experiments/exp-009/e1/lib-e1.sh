@@ -1878,9 +1878,10 @@ e1_listed() { awk -v n="$2" '{for (i = 1; i <= NF; i++) if ($i == n) f = 1} END 
 # a pre listing (header plus the carried row) and a final listing after the owner deleted it (`No profiles found.`) differ only by that text.
 # For profiles ONLY: drop a FIRST line whose whitespace-normalized fields are exactly the 5-column header, and drop `No profiles found.` only
 # when it is the sole non-empty line. Anything else (another header, extra text, any other line) is kept and compares as before (fail closed).
+# An empty listing, or a header with no rows, prints `<no-rows>` (never equal to a listing that had the carried row), so it stays UNEXPECTED.
 e1_listing_rows() {
   if [ "$1" = profiles ]; then
-    e1_rows_without <(awk '{ $1 = $1 } NR == 1 && $0 == "NAME TYPE CATEGORY SOURCE SCOPE" { next } NF { rows[++n] = $0 } END { if (!(n == 1 && rows[1] == "No profiles found.")) for (i = 1; i <= n; i++) print rows[i] }' "$2") "$3"
+    e1_rows_without <(awk '{ $1 = $1 } NR == 1 && $0 == "NAME TYPE CATEGORY SOURCE SCOPE" { next } NF { rows[++n] = $0 } END { if (n == 0) print "<no-rows>"; else if (!(n == 1 && rows[1] == "No profiles found.")) for (i = 1; i <= n; i++) print rows[i] }' "$2") "$3"
   else e1_rows_without "$2" "$3"; fi
 }
 e1_rows_without() { awk -v n="$2" 'NF {for (i = 1; i <= NF; i++) if ($i == n) next; $1 = $1; print}' "$1"; }
