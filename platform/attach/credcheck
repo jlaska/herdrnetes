@@ -17,7 +17,7 @@ allowlisted key names only. Expiry instant = 00:00:00 UTC at the start of the `e
 (conservative: the credential is treated as unusable for that whole day).
 
 Lead time: 7 days; for a credential whose lifetime (expires - issued) is under 14 days, half
-the lifetime. No live run is authorized within 24 h of expiry (experiment index README,
+the lifetime. No live run is authorized within 24 h of expiry (the platform runbook,
 credential-expiry rule from #102).
 
 Exit codes (when several checks fail: 22 > 21 > 12 > 11 > 10 > 20 > 0; a warning never masks an error):

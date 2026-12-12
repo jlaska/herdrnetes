@@ -5,7 +5,7 @@ directory. Skipped, with a message, while hn-attach does not exist yet (E genera
 runner and assertions are validated by negative controls against tiny fake scripts, so the real
 tests cannot pass vacuously once the script lands.
 
-Interface assumed (taken from the attach script proven in the stage-d image, which E ports):
+Interface assumed (taken from the attach script proven in the proven image, which E ports):
   hn-attach <sandbox> [<expected-start-ms>]; env HN_ATTACH_CRED_FILE (credential file),
   OPENSHELL_BIN (absolute path of the CLI), HN_ATTACH_STATE_DIR (tmpfs state; the script also sets
   HOME and XDG_CONFIG_HOME below it, so a cached oidc_token.json lives under <state>/xdg/openshell/
@@ -90,7 +90,9 @@ def assert_auth_failed_semantics(r: subprocess.CompletedProcess[str], calls: lis
     assert len(logins) <= max_logins, f"saw {len(logins)} login attempts (no silent retry)"
     gets = [c for c in calls if c.startswith("openshell ") and "sandbox get" in argv_of(c)]
     assert len(gets) <= 1, f"saw {len(gets)} sandbox get attempts (no silent retry)"
-    assert not any(c.startswith("openshell ") and "MUTATING=1" in c for c in calls), "mutating openshell call"
+    # the classifier counts `gateway login` (writes the token cache) as mutating; it is the one permitted attempt
+    assert not any(c.startswith("openshell ") and "MUTATING=1" in c and "gateway login" not in argv_of(c)
+                   for c in calls), "mutating openshell call"
     assert SENTINEL not in r.stdout + r.stderr + "".join(calls), "secret value leaked"
     assert "auth_failed" in r.stderr + r.stdout
 
@@ -155,7 +157,7 @@ def test_login_failure_is_rc13_without_retry(tmp_path: Path) -> None:
 
 
 @needs_script
-@pytest.mark.xfail(strict=False, reason="the stage-d script maps only a failed login to rc 13; a cached token "
+@pytest.mark.xfail(strict=False, reason="the proven script maps only a failed login to rc 13; a cached token "
                    "rejected at `sandbox get` ends rc 3. FIND-113 observed auth_failed at attach; E decides "
                    "whether to classify an Unauthenticated get as 13 (owner-visible contract question).")
 def test_cached_token_rejected_at_sandbox_get_is_rc13(tmp_path: Path) -> None:
