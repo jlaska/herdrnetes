@@ -34,7 +34,16 @@ decision (D1 below).
 - Tool: `platform/attach/credcheck` (stdlib python3; exit codes 0 ok, 10 file invalid, 11 file mode/unreadable,
   12 metadata missing or malformed (fail closed), 20 rotate now, 21 blackout, 22 expired; values are never printed).
   Run `credcheck meta` at least weekly and before every live-run authorization. An empty
-  `deploy/credential-meta.yaml` fails closed (rc 12) until the first issue is recorded.
+  `deploy/credential-meta.yaml` fails closed (rc 12) until the first issue is recorded, so **do not enable any
+  scheduled or CI `credcheck meta` job before the first credential is recorded**.
+- If the IdP's maximum lifetime is **under 14 days**, the half-life rule applies automatically (for example a
+  10-day credential warns at 5 days); under 2 days rotation is a deployment-automation question for the owner.
+  Rotate by the same procedure and accept the shorter lead.
+- The #102 rule says expiry is "recorded privately by the owner"; the design (section 4 B) puts expiry **dates only**
+  in Git for tooling. A public expiry date reveals no value or identity; if the owner prefers privacy, keep the
+  metadata in a private copy and pass it with `credcheck meta PATH`. Either way the live-run authorization states the date.
+- `credcheck file` is stricter than the contract: the contract says unknown keys are "ignored and reported" by
+  `hn-attach`, whereas `credcheck` **rejects** them (rc 10) so a mis-keyed secret cannot sit unnoticed in the deployed file.
 
 ## Procedure: issue
 
@@ -62,21 +71,24 @@ decision (D1 below).
 
 ## Procedure: rotate (before expiry)
 
-1. `credcheck meta` reports rc 20 (or on a calendar reminder at the lead time).
-2. (live; needs owner authorization) Issue the replacement credential (step 1 above) **while the old one is
-   still valid**, so rollback is possible.
-3. Steps 2-4 and 5-9 above with the new file. Update `issued` and `expires` in `deploy/credential-meta.yaml`
-   in the same PR as the new SealedSecret so the metadata and the deployed credential cannot drift.
-4. After verification (step 8), (live; needs owner authorization) revoke the old credential at the IdP.
-5. Owner sign-off line (copy into the PR): `Rotation signed off by <owner>, <date>: new credential
-   verified, old credential revoked, credential-meta updated.`
+10. `credcheck meta` reports rc 20 (or a calendar reminder at the lead time fires).
+11. (live; needs owner authorization) Issue the replacement credential (step 1) **while the old one is still
+    valid**, so rollback is possible.
+12. Repeat steps 2-9 with the new file. Update `issued` and `expires` in `deploy/credential-meta.yaml` in the
+    same PR as the new SealedSecret so the metadata and the deployed credential cannot drift.
+13. After verification (step 8), (live; needs owner authorization) revoke the old credential at the IdP.
+14. Owner sign-off line (copy into the PR): `Rotation signed off by <owner>, <date>: new credential
+    verified, old credential revoked, credential-meta updated.`
 
 ## Procedure: revoke (compromise or retirement)
 
-1. (live; needs owner authorization) Revoke at the IdP first (this ends gateway access immediately).
-2. Remove or replace the SealedSecret through GitOps; `hn-attach` then fails closed with rc 13, which is expected.
-3. Remove the entry from `deploy/credential-meta.yaml` only when no credential remains; otherwise replace it.
-4. Check git history and logs per the AGENTS.md publication rules if exposure in a PR or log is suspected.
+15. (live; needs owner authorization) Revoke at the IdP first. This ends gateway access immediately; with the
+    Secret still mounted, `hn-attach` now fails its login with rc 13, which is expected.
+16. Then remove or replace the SealedSecret through GitOps. Removing the Secret outright makes the pod's
+    credential mount missing, so the pod may not start or stay ready; that is a deployment failure, not rc 13.
+    Replace it with the new credential (rotation) or scale the Herdr StatefulSet down (retirement) first.
+17. Remove the entry from `deploy/credential-meta.yaml` only when no credential remains; otherwise replace it.
+18. If exposure in a PR or log is suspected, follow the AGENTS.md publication rules and history checks.
 
 ## Rehearsal on a disposable credential (live; needs owner authorization)
 

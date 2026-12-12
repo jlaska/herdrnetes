@@ -18,8 +18,10 @@ GOOD = (
 )
 
 
-def run(*args: str) -> subprocess.CompletedProcess[str]:
+def run(*args: str, tz: str | None = None) -> subprocess.CompletedProcess[str]:
     env = {"PATH": os.environ["PATH"]}
+    if tz:
+        env["TZ"] = tz
     return subprocess.run([sys.executable, "-I", str(CREDCHECK), *args], env=env, capture_output=True,
                           text=True, check=False)
 
@@ -66,6 +68,11 @@ def test_optional_keys_accepted(tmp_path: Path) -> None:
     (GOOD.replace(SENTINEL, ""), "empty value"),
     (GOOD.replace("\n", "\r\n"), "CRLF"),
     (GOOD + "OPENSHELL_GATEWAY = x\n", "spaces around ="),
+    (GOOD.replace(SENTINEL, "a\x00b"), "NUL in value"),
+    (GOOD.replace(SENTINEL, "a\x01b"), "control char in value"),
+    (GOOD.replace(SENTINEL, "a\x7fb"), "DEL in value"),
+    (GOOD.replace(SENTINEL, "caf\u00e9"), "non-ASCII in value"),
+    (GOOD.replace(SENTINEL, "a\u200bb"), "zero-width char in value"),
 ])
 def test_invalid_file_rejected_rc10_without_leaking(tmp_path: Path, bad: str, why: str) -> None:
     r = run("file", str(cred(tmp_path, bad)))
@@ -174,3 +181,99 @@ def test_warning_never_masks_a_file_error(tmp_path: Path) -> None:
     m = meta(tmp_path, "2027-01-01", "2027-04-01")
     bad = cred(tmp_path, GOOD + "UNKNOWN_KEY=1\n")
     assert run("all", str(bad), str(m), "--now", "2027-03-30").returncode == 10
+
+
+def test_bad_mode_is_kept_when_format_also_bad(tmp_path: Path) -> None:
+    assert run("file", str(cred(tmp_path, GOOD + "UNKNOWN_KEY=1\n", 0o644))).returncode == 11
+    p = tmp_path / "bin"
+    p.write_bytes(b"\xff\xfe\x00")
+    p.chmod(0o644)
+    assert run("file", str(p)).returncode == 11
+    p2 = tmp_path / "bin2"
+    p2.write_bytes(b"\xff\xfe\x00")
+    p2.chmod(0o400)
+    assert run("file", str(p2)).returncode == 10
+
+
+def test_cr_check_alone_is_rc10(tmp_path: Path) -> None:
+    r = run("file", str(cred(tmp_path, GOOD.replace("\n", "\r\n"))))
+    assert r.returncode == 10 and "CR characters" in r.stdout
+
+
+def test_symlinked_file_is_followed_and_checked(tmp_path: Path) -> None:
+    real = cred(tmp_path, GOOD)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    assert run("file", str(link)).returncode == 0
+    real.chmod(0o644)
+    assert run("file", str(link)).returncode == 11
+
+
+def test_directory_is_not_a_credential_file(tmp_path: Path) -> None:
+    assert run("file", str(tmp_path)).returncode == 11
+
+
+def test_owner_only_modes_pass(tmp_path: Path) -> None:
+    assert run("file", str(cred(tmp_path, GOOD, 0o600))).returncode == 0
+
+
+def multi(tmp_path: Path, *spans: tuple[str, str]) -> Path:
+    p = tmp_path / "multi.yaml"
+    p.write_text("credentials:\n" + "".join(
+        f"  - issued: {i}\n    expires: {e}\n    rotation_owner: o\n" for i, e in spans))
+    return p
+
+
+def test_blackout_and_expired_entries_yield_expired(tmp_path: Path) -> None:
+    p = multi(tmp_path, ("2027-01-01", "2027-04-01"), ("2026-01-01", "2027-04-01"))
+    assert run("meta", str(p), "--now", "2027-03-31T12:00:00Z").returncode == 21
+    p = multi(tmp_path, ("2027-01-01", "2027-04-01"), ("2026-01-01", "2027-03-30"))
+    assert run("meta", str(p), "--now", "2027-03-31T12:00:00Z").returncode == 22
+
+
+def test_blackout_beats_lead_warning_and_ok(tmp_path: Path) -> None:
+    p = multi(tmp_path, ("2027-01-01", "2027-04-01"), ("2027-01-01", "2027-04-05"), ("2027-01-01", "2028-01-01"))
+    assert run("meta", str(p), "--now", "2027-03-31T12:00:00Z").returncode == 21
+
+
+def test_one_day_credential_blackout(tmp_path: Path) -> None:
+    p = multi(tmp_path, ("2027-01-01", "2027-01-02"))
+    assert run("meta", str(p), "--now", "2027-01-01T06:00:00Z").returncode == 21
+    assert run("meta", str(p), "--now", "2027-01-02T00:00:00Z").returncode == 22
+
+
+def test_lead_days_override_is_a_floor_not_a_cap(tmp_path: Path) -> None:
+    p = meta(tmp_path, "2027-01-01", "2027-01-11")  # 10 d life: half-life lead 5 d
+    assert run("meta", str(p), "--now", "2027-01-06", "--lead-days", "3").returncode == 20
+    assert run("meta", str(p), "--now", "2027-01-05", "--lead-days", "3").returncode == 0
+    q = meta(tmp_path, "2027-01-01", "2027-04-01")
+    assert run("meta", str(q), "--now", "2027-02-01", "--lead-days", "100").returncode == 20
+
+
+def test_all_error_precedence(tmp_path: Path) -> None:
+    badm = tmp_path / "bad.yaml"
+    badm.write_text("nonsense\n")
+    assert run("all", str(cred(tmp_path, GOOD + "UNKNOWN_KEY=1\n")), str(badm)).returncode == 12
+    good_m = meta(tmp_path, "2027-01-01", "2027-04-01")
+    assert run("all", str(cred(tmp_path, GOOD, 0o644)), str(good_m), "--now", "2027-05-01").returncode == 22
+    assert run("all", str(cred(tmp_path, GOOD, 0o644)), str(badm)).returncode == 12
+
+
+def test_naive_now_is_utc_not_local(tmp_path: Path) -> None:
+    p = meta(tmp_path, "2027-01-01", "2027-04-01")
+    for tz in ("Asia/Tokyo", "America/Los_Angeles", "UTC"):
+        assert run("meta", str(p), "--now", "2027-03-25T00:00:00", tz=tz).returncode == 20, tz
+        assert run("meta", str(p), "--now", "2027-03-24T23:59:59", tz=tz).returncode == 0, tz
+
+
+def test_meta_with_entries_after_empty_inline_list_rejected(tmp_path: Path) -> None:
+    p = tmp_path / "m.yaml"
+    p.write_text("credentials: []\n  - issued: 2027-01-01\n    expires: 2028-01-01\n    rotation_owner: o\n")
+    assert run("meta", str(p), "--now", "2027-02-01").returncode == 12
+
+
+def test_non_utf8_meta_does_not_echo_bytes(tmp_path: Path) -> None:
+    p = tmp_path / "m.yaml"
+    p.write_bytes(b"credentials:\n  - issued: \xff\xfe\n")
+    r = run("meta", str(p))
+    assert r.returncode == 12 and "0xff" not in r.stdout and "position" not in r.stdout and "UnicodeDecodeError" in r.stdout
