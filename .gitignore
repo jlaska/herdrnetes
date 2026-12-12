@@ -42,3 +42,4 @@ __pycache__/
 .pytest_cache/
 # fixture replay files use the .out suffix (ignored above)
 !tests/fixtures/**/*.out
+!platform/cli/tests/fixtures/**/*.out
