@@ -49,7 +49,7 @@ live experiments, mutate the cluster or gateway, or handle credentials.
 - Owner-accepted at limited scope: FIND-099 to FIND-101 were accepted by the owner on 2026-11-27 at evidence-limited scopes (#39); FIND-099 and FIND-100 are n=1.
 - Six earlier RUNs STOPped on harness, environment or credential-lifecycle defects, none attributable to a product defect on the evidence (final report section 5).
 
-**What is NOT validated (HYPOTHESIS / MVP validation items).** Acceptance does not convert any of these into evidence:
+**What is NOT validated (HYPOTHESIS / MVP validation items).** Acceptance does not convert any of these into evidence. The operator path, repository hydration and push-before-delete, and gateway operations items below are tracked as REQ-015, REQ-016 and REQ-017 in [requirements](../requirements.md) and sequenced in the [roadmap](../roadmap.md).
 - M3 progress across the outage at graceful restart (the outage was shorter than the gate window; not measurable, not a failure) and agent conversation identity (M2) itemized per event.
 - Rollback of the Herdr image with several sandboxes; more than two sandboxes; other workspaces; repeated RUNs and any reliability rate (n=1 everywhere).
 - Herdr reattach after a gateway outage longer than `hn-attach`'s retry budget; Herdr state PVC loss; node loss; gateway OOM or forced gateway loss with the Kubernetes driver; full-cluster hibernation (EXP-007).

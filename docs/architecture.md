@@ -68,7 +68,7 @@ One Herdr StatefulSet runs trusted shells and Claude/Codex agents in-pod, with p
 - **Required for MVP completion (owner-approved Definition of MVP done, 2026-12-12; not yet designed or validated), see [roadmap](roadmap.md):**
   - Platform CLI as a reusable product component with no experiment-specific names, schemes, namespaces or harness imports (REQ-015; #121).
   - Repository hydration, commit, push and recovery in a fresh sandbox after delete and recreate (REQ-016, REQ-003; #112).
-  - Deletion protection: `delete` refuses uncommitted changes, unpushed commits, untracked files or an undeterminable state (fail closed); discarding needs an explicit override flag such as `--discard-unpushed-work`; refusals are tested (REQ-016, REQ-015; #121).
+  - Deletion protection per the rule in REQ-015 (refuse on uncommitted, untracked, stashed or unpushed work, in-progress merge/rebase or undeterminable state; override `--discard-unpushed-work`), refusals tested (REQ-016, REQ-015; #121).
   - Scoped repository credential delivery per sandbox or repository, least privilege, never in images or Git (REQ-008; #26).
   - Native remote Herdr access with no user-visible `kubectl` (REQ-007; #25).
   - Gateway operations minimum: upgrade procedure and credential lifecycle (REQ-017; #123, #119). Standing audit and backup are hardening (#124).
