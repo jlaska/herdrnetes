@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""credcheck: validate the hn-attach credential file and the non-secret expiry metadata.
+
+Why python3 (stdlib only) and not POSIX sh: date arithmetic, strict line grammar and
+file-mode checks are error-prone in sh, and credcheck runs on the operator workstation or in
+CI, never inside the Herdr pod (where only the sh hn-attach runs). Run: `python3 credcheck ...`
+(or `uv run python platform/attach/credcheck ...`).
+
+  credcheck file  PATH            validate the credential file (contract: platform/contract/cred-file.md)
+  credcheck meta  [PATH]          check expiry in deploy/credential-meta.yaml (default: repo copy)
+      --now YYYY-MM-DD[THH:MM:SSZ]   override the clock (tests); default: current UTC time
+      --lead-days N                  override the 7-day lead time (never below the computed minimum)
+  credcheck all   FILE [META]     both
+
+Secret values are never printed, logged or put in argv: messages carry line numbers and
+allowlisted key names only. Expiry instant = 00:00:00 UTC at the start of the `expires` date
+(conservative: the credential is treated as unusable for that whole day).
+
+Lead time: 7 days; for a credential whose lifetime (expires - issued) is under 14 days, half
+the lifetime. No live run is authorized within 24 h of expiry (experiment index README,
+credential-expiry rule from #102).
+
+Exit codes (when several checks fail: 22 > 21 > 12 > 11 > 10 > 20 > 0; a warning never masks an error):
+   0  OK
+   2  usage error
+  10  credential file invalid (format, keys, values)
+  11  credential file mode is group- or world-accessible, or the file is unreadable
+  12  expiry metadata missing, malformed or inconsistent (fails closed)
+  20  inside the lead time: rotate now (still usable; warning)
+  21  inside the 24 h live-run blackout: no live run may be authorized
+  22  expired
+"""
+from __future__ import annotations
+
+import os
+import re
+import stat
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+ALLOWED = ("OPENSHELL_OIDC_CLIENT_SECRET", "OPENSHELL_GATEWAY", "OPENSHELL_WORKSPACE",
+           "OPENSHELL_SYSTEM_GATEWAY_DIR", "HN_ATTACH_MTLS_DIR")
+REQUIRED = ("OPENSHELL_OIDC_CLIENT_SECRET", "OPENSHELL_GATEWAY", "OPENSHELL_WORKSPACE")
+SECRET_KEYS = ("OPENSHELL_OIDC_CLIENT_SECRET",)
+LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+BAD_VALUE_CHARS = re.compile(r"""[\s'"`$\;&|<>(){}*?#!]""")
+DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+DEFAULT_META = Path(__file__).resolve().parents[2] / "deploy" / "credential-meta.yaml"
+
+OK, USAGE, BAD_FILE, BAD_MODE, BAD_META, WARN_LEAD, BLACKOUT, EXPIRED = 0, 2, 10, 11, 12, 20, 21, 22
+
+RANK = (OK, WARN_LEAD, BAD_FILE, BAD_MODE, BAD_META, BLACKOUT, EXPIRED)  # ascending severity
+
+
+def check_file(path: Path) -> tuple[int, list[str]]:
+    msgs: list[str] = []
+    try:
+        st = path.stat()
+        data = path.read_bytes()
+    except OSError as e:
+        return BAD_MODE, [f"cannot read credential file: {type(e).__name__}"]
+    rc = OK
+    if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        msgs.append(f"file mode {stat.S_IMODE(st.st_mode):04o} is group/world accessible (need 0400 or 0600)")
+        rc = BAD_MODE
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return BAD_FILE, [*msgs, "file is not valid UTF-8"]
+    if "\r" in text:
+        msgs.append("CR characters present (use LF line endings)")
+        rc = BAD_FILE
+    seen: dict[str, int] = {}
+    for n, line in enumerate(text.split("\n"), 1):
+        if line == "":
+            continue
+        m = LINE.match(line)
+        if not m:
+            msgs.append(f"line {n}: not KEY=VALUE (comments, export, spaces and quoting are not allowed)")
+            rc = BAD_FILE
+            continue
+        key, val = m.groups()
+        if key not in ALLOWED:
+            msgs.append(f"line {n}: key is not on the allowlist")
+            rc = BAD_FILE
+            continue
+        if key in seen:
+            msgs.append(f"line {n}: duplicate of {key} (first on line {seen[key]})")
+            rc = BAD_FILE
+        seen.setdefault(key, n)
+        if val == "":
+            msgs.append(f"line {n}: {key} has an empty value")
+            rc = BAD_FILE
+        elif BAD_VALUE_CHARS.search(val):
+            msgs.append(f"line {n}: {key} value is quoted, contains whitespace, or shell metacharacters")
+            rc = BAD_FILE
+        elif key == "OPENSHELL_WORKSPACE" and val == "default":
+            msgs.append(f"line {n}: OPENSHELL_WORKSPACE must not be 'default'")
+            rc = BAD_FILE
+    for k in REQUIRED:
+        if k not in seen:
+            msgs.append(f"missing required key {k}")
+            rc = BAD_FILE
+    return rc, msgs
+
+
+def sev(a: int, b: int) -> int:
+    return max(a, b, key=RANK.index)
+
+
+def parse_meta(text: str) -> list[dict[str, str]]:
+    """Parse the tiny YAML subset used by credential-meta.yaml (no PyYAML, stdlib only)."""
+    entries: list[dict[str, str]] = []
+    in_list = False
+    cur: dict[str, str] | None = None
+    for n, raw in enumerate(text.split("\n"), 1):
+        line = raw.split(" #", 1)[0].rstrip() if not raw.lstrip().startswith("#") else ""
+        if not line.strip():
+            continue
+        if line == "credentials: []":
+            in_list = True
+            continue
+        if line == "credentials:":
+            in_list = True
+            continue
+        if not in_list:
+            raise ValueError(f"line {n}: expected 'credentials:'")
+        m = re.match(r"^  - ([a-z_]+): (\S+)$", line)
+        if m:
+            cur = {m.group(1): m.group(2)}
+            entries.append(cur)
+            continue
+        m = re.match(r"^    ([a-z_]+): (\S+)$", line)
+        if m and cur is not None:
+            if m.group(1) in cur:
+                raise ValueError(f"line {n}: duplicate field {m.group(1)}")
+            cur[m.group(1)] = m.group(2)
+            continue
+        raise ValueError(f"line {n}: unsupported syntax")
+    return entries
+
+
+def parse_now(s: str | None) -> datetime:
+    if s is None:
+        return datetime.now(UTC)
+    if DATE.match(s):
+        return datetime.fromisoformat(s).replace(tzinfo=UTC)
+    return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(UTC)
+
+
+def check_meta(path: Path, now: datetime, lead_override: int | None = None) -> tuple[int, list[str]]:
+    try:
+        entries = parse_meta(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError) as e:
+        return BAD_META, [f"credential-meta unreadable or malformed: {e}"]
+    if not entries:
+        return BAD_META, ["credential-meta records no credential (fail closed: record issue and expiry dates)"]
+    worst, msgs = OK, []
+    for i, ent in enumerate(entries, 1):
+        tag = f"credential #{i}"
+        extra = set(ent) - {"role", "issued", "expires", "rotation_owner"}
+        if extra or not {"issued", "expires", "rotation_owner"} <= set(ent):
+            msgs.append(f"{tag}: fields must be exactly role(optional), issued, expires, rotation_owner")
+            worst = sev(worst, BAD_META)
+            continue
+        if not (DATE.match(ent["issued"]) and DATE.match(ent["expires"])):
+            msgs.append(f"{tag}: issued/expires must be YYYY-MM-DD")
+            worst = sev(worst, BAD_META)
+            continue
+        try:
+            issued = datetime.fromisoformat(ent["issued"]).replace(tzinfo=UTC)
+            expires = datetime.fromisoformat(ent["expires"]).replace(tzinfo=UTC)
+        except ValueError:
+            msgs.append(f"{tag}: not a real calendar date")
+            worst = sev(worst, BAD_META)
+            continue
+        if expires <= issued:
+            msgs.append(f"{tag}: expires is not after issued")
+            worst = sev(worst, BAD_META)
+            continue
+        life = expires - issued
+        lead = life / 2 if life < timedelta(days=14) else timedelta(days=7)
+        if lead_override is not None:
+            lead = max(lead, timedelta(days=lead_override))
+        left = expires - now
+        if left <= timedelta(0):
+            msgs.append(f"{tag}: EXPIRED on {ent['expires']}")
+            worst = sev(worst, EXPIRED)
+        elif left <= timedelta(hours=24):
+            msgs.append(f"{tag}: expires {ent['expires']}, inside the 24 h blackout: no live run may be authorized")
+            worst = sev(worst, BLACKOUT)
+        elif left <= lead:
+            msgs.append(f"{tag}: expires {ent['expires']}, inside the lead time ({lead.total_seconds() / 86400:g} d): rotate now")
+            worst = sev(worst, WARN_LEAD)
+        else:
+            msgs.append(f"{tag}: ok, expires {ent['expires']} ({left.days} d left, lead {lead.total_seconds() / 86400:g} d)")
+    return worst, msgs
+
+
+def main(argv: list[str]) -> int:
+    args, now_s, lead = [], None, None
+    it = iter(argv)
+    try:
+        for a in it:
+            if a == "--now":
+                now_s = next(it)
+            elif a == "--lead-days":
+                lead = int(next(it))
+            else:
+                args.append(a)
+        now = parse_now(now_s)
+    except (StopIteration, ValueError):
+        print("credcheck: bad option value (see --help in the file header)", file=sys.stderr)
+        return USAGE
+    if not args or args[0] not in ("file", "meta", "all") or len(args) > {"file": 2, "meta": 2, "all": 3}[args[0]]:
+        print("usage: credcheck file PATH | meta [PATH] | all FILE [META] [--now DATE] [--lead-days N]", file=sys.stderr)
+        return USAGE
+    cmd, rest = args[0], args[1:]
+    if cmd in ("file", "all") and not rest:
+        print("credcheck: credential file path required", file=sys.stderr)
+        return USAGE
+    results: list[tuple[int, list[str]]] = []
+    if cmd in ("file", "all"):
+        results.append(check_file(Path(rest[0])))
+    if cmd == "meta":
+        results.append(check_meta(Path(rest[0]) if rest else DEFAULT_META, now, lead))
+    if cmd == "all":
+        results.append(check_meta(Path(rest[1]) if len(rest) > 1 else DEFAULT_META, now, lead))
+    rc = max((r for r, _ in results), key=RANK.index)
+    for _, msgs in results:
+        for m in msgs:
+            print(f"credcheck: {m}")
+    print(f"credcheck: rc={rc}")
+    return rc
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    sys.exit(main(sys.argv[1:]))
