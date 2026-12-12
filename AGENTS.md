@@ -1,10 +1,10 @@
 # Agent instructions
 
-This repository records evidence-driven architecture discovery toward a Kubernetes-hosted Herdr MVP. An assigned issue defines the scope of work, not authority to build or deploy the entire platform.
+This repository records evidence-driven architecture discovery toward, and now the building of, a Kubernetes-hosted Herdr MVP. An assigned issue defines the scope of work, not authority to build or deploy the entire platform.
 
 ## Start here
 
-1. Read [README](README.md), [requirements](docs/requirements.md), [architecture](docs/architecture.md), and relevant accepted [ADRs](docs/decisions/).
+1. Read [README](README.md), [requirements](docs/requirements.md), [architecture](docs/architecture.md), and relevant accepted [ADRs](docs/decisions/), and the [MVP roadmap](docs/roadmap.md).
 2. Read your assigned GitHub issue, its dependencies, current PRs and relevant [experiment](docs/experiments/). Check current Git/issue state; do not rely on stale handoffs.
 3. Load only the relevant repository skills below. An issue carries task-specific facts, acceptance criteria and authorized scope; existing reports are the evidence. Do not reload every experiment or skill.
 
@@ -19,7 +19,7 @@ This repository records evidence-driven architecture discovery toward a Kubernet
 
 ## Core rules
 
-- Accepted ADRs and requirements govern the current architecture; new designs remain proposals until owner approval. ADR-0001's trusted MVP is not silently superseded by later experiments.
+- Accepted ADRs and requirements govern the current architecture; new designs remain proposals until owner approval. ADR-0002 (OpenShell-owned execution) is the accepted target MVP architecture (owner, 2026-12-12) and supersedes ADR-0001 in part; ADR-0001's trusted in-pod setup is the experimental baseline. Acceptance grants no live permission. No ADR is superseded silently by later experiments.
 - Distinguish accepted decisions, requirements, hypotheses, observed evidence and proposals. Link findings to REQ/EXP/FIND/ADR identifiers. A failed hypothesis is a valid result.
 - Record exact versions/digests, scope, commands, inputs and observations, with sensitive details sanitized. Readiness alone is not session recovery; distinguish restart, forced restart, upgrade and rollback.
 - Offline work is the default. Live experiments, credential/provider operations, cluster/gateway/security policy/GitOps mutations require explicit owner authorization for the specific scope and run. Do not assume an issue, proposal or merged PR grants live permission.

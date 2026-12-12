@@ -1,25 +1,72 @@
 # ADR-0002: OpenShell-owned agent execution with Herdr as a disposable client
 
-- **Status:** **Proposed**, not accepted. Agent-generated (Opus orchestrator) for owner review, 2026-12-04. It does not change
-  [ADR-0001](ADR-0001-trusted-mvp.md), any requirement, or any experiment status until the owner accepts it.
-- **Date:** 2026-12-04
-- **Owner decisions of 2026-12-05:** offline owner decisions for EXP-009 were recorded on [#74](https://github.com/jlaska/herdrnetes/issues/74#issuecomment-7437920016). They do **not** accept this ADR, and REQ-014 is Future (proposed); REQ-004 is unchanged.
+- **Status:** **Accepted** (owner, 2026-12-12) as the **target MVP architecture**. The acceptance takes effect when the PR that records it is
+  merged by the owner. It is not a production-readiness decision: the unvalidated items are listed in [Acceptance](#acceptance-2026-12-12).
+  Originally agent-generated (Opus orchestrator) as a Proposed ADR for owner review, 2026-12-04. It supersedes
+  [ADR-0001](ADR-0001-trusted-mvp.md) in part (see Relationship to ADR-0001).
+- **Date:** 2026-12-04 (proposed); **accepted** 2026-12-12
+- **Owner decisions of 2026-12-05:** offline owner decisions for EXP-009 were recorded on [#74](https://github.com/jlaska/herdrnetes/issues/74#issuecomment-7437920016). They did **not** accept this ADR (historical record; acceptance is the 2026-12-12 decision below), and REQ-014 is Future (proposed).
 - **Evidence:** [EXP-006](../experiments/06-isolated-execution.md), [EXP-008](../experiments/08-openshell-execution.md) Stages A–D2;
   tracking [#39](https://github.com/jlaska/herdrnetes/issues/39), epic [#1](https://github.com/jlaska/herdrnetes/issues/1).
   Offline research inputs (not evidence of live behaviour): [workspace storage (#75)](../../experiments/exp-009/research/workspace-storage.md),
   [Herdr integration (#77)](../../experiments/exp-009/research/herdr-integration.md); design
   [EXP-009](../experiments/09-multi-sandbox.md) (#73); D2 as in [PR #68](https://github.com/jlaska/herdrnetes/pull/68) **as hardened
   by [#76](https://github.com/jlaska/herdrnetes/issues/76)** (offline, not live-verified). Package issue [#74](https://github.com/jlaska/herdrnetes/issues/74).
-- **Relationship to ADR-0001:** if accepted, it would supersede ADR-0001 decision 4 (accept agent interruption on Herdr pod
-  replacement) and, **in part**, decision 1 (agent processes would no longer run in the one Herdr instance; Herdr itself stays one
-  trusted instance), decision 3 (the shared workspace PVC would no longer describe where *agents* work, because Herdr no longer
+- **Relationship to ADR-0001 (as accepted 2026-12-12):** this ADR supersedes ADR-0001 decision 4 (accept agent interruption on Herdr pod
+  replacement) and, **in part**, decision 1 (agent processes no longer run in the one Herdr instance; Herdr itself stays one
+  trusted instance), decision 3 (the shared workspace PVC no longer describes where *agents* work, because Herdr no longer
   hosts them (decision 5 below); it stays in force for Herdr-resident use and for Herdr's own state volume) and decision 6 (defer
-  OpenShell/Kata) for agent execution. REQ-004 is not changed (Consequences). Decisions 2 and 5 are unaffected.
+  OpenShell/Kata) for agent execution. Decisions 2 and 5 of ADR-0001 are unaffected. The deferrals of agent-runner integration and of dynamic
+  per-repository PVCs in ADR-0001 decision 6 remain in force. REQ-004 is reconciled in [requirements](../requirements.md), not here.
 
 Labels: **DEM** demonstrated (observed evidence, scope stated), **SRC** source-verified at a pinned tag (read, not run),
 **DOC** upstream documentation only, **INF** inference from evidence, not directly observed,
 **HYP** hypothesis (not yet tested, including inference from source), **FUT** future requirement, **P** proposal.
 The research documents use ACC, DEM, SRC, DOC, HYP and PROP; PROP means P here. The experiment uses OBS for DEM at a run's scope.
+
+## Acceptance (2026-12-12)
+
+**Owner decision, 2026-12-12.** The owner accepted the [EXP-009 final report](../../experiments/exp-009/reports/final-report.md) ([#106](https://github.com/jlaska/herdrnetes/pull/106)),
+accepted FIND-105 to FIND-115 with the classifications in its section 5, accepted the single-RUN, N=2 evidence below as sufficient to establish architectural
+**feasibility**, and accepted this ADR as the **target MVP architecture**. No further EXP-009 E2 RUN is planned. The goal is to move from experimentation to building a usable
+Kubernetes-hosted Herdr platform.
+
+**What is accepted (DECIDED).** The Decision section below, decisions 1 to 7, as the architecture the MVP is built toward:
+OpenShell owns the agent process (Kubernetes driver, Kata); the agent owns its conversation; Herdr is a disposable client that attaches through `hn-attach` and the resume interface;
+OpenShell providers own inference credentials; each sandbox owns its default per-sandbox PVC with Git push for durability; upstream Herdr with no required plugin, service or fork.
+Decision 5 (workspace) is accepted **as the default**, with repository hydration and Git credential delivery still to be designed and validated. Decision 1's
+"by convention, not by enforcement" caveat and the Security limitations remain in force; REQ-014 stays Future (proposed). Acceptance changes no live permission and grants no authority to run
+live experiments, mutate the cluster or gateway, or handle credentials.
+
+**Evidence basis (DEMONSTRATED, with scope).**
+- EXP-008 Stages A to D2 (see the evidence table in Context): single sandbox, n=1 per stage, real agent at Stage C/C4 and D2.
+- EXP-009 RUN 1211-1854 ([final report](../../experiments/exp-009/reports/final-report.md), sections 3.7, 6, 8): **one RUN, N=2 sandboxes** (a model-backed Claude Code agent with one provider, and a
+  provider-less counter), workspace `exp008d`, Kata, default per-sandbox PVCs, Herdr 0.9.4 then 0.9.5. Events: graceful Herdr restart, 0.9.4 to 0.9.5 image upgrade, forced Herdr pod deletion.
+  Observed: both sandboxes auto-reattached (M4) with identity unchanged and no cross-wiring at every event; usable input (M5) after the restart and the upgrade; progress through the roughly 12 s upgrade
+  outage; R1 and M6 security gates passed per sandbox (security PASS); the Herdr identity's audited calls were `CreateSshSession`, `ForwardTcp` and `GetSandbox` only.
+  The RUN's harness overall verdict was FAIL (continuity NOT-DEMONSTRATED, restoration FAIL under carry-over); those verdicts are preserved and are not reclassified by this acceptance.
+- Not separately owner-approved: the D2 closeout (RUN 1204-0645; no FIND ID assigned) is recorded as not yet owner-approved, and D2 ended in a security STOP at D-T8 (v), so it is not an unqualified PASS.
+- Owner-accepted at limited scope: FIND-099 to FIND-101 were accepted by the owner on 2026-11-27 at evidence-limited scopes (#39); FIND-099 and FIND-100 are n=1.
+- Six earlier RUNs STOPped on harness, environment or credential-lifecycle defects, none attributable to a product defect on the evidence (final report section 5).
+
+**What is NOT validated (HYPOTHESIS / MVP validation items).** Acceptance does not convert any of these into evidence. The operator path, repository hydration and push-before-delete, and gateway operations items below are tracked as REQ-015, REQ-016 and REQ-017 in [requirements](../requirements.md) and sequenced in the [roadmap](../roadmap.md).
+- M3 progress across the outage at graceful restart (the outage was shorter than the gate window; not measurable, not a failure) and agent conversation identity (M2) itemized per event.
+- Rollback of the Herdr image with several sandboxes; more than two sandboxes; other workspaces; repeated RUNs and any reliability rate (n=1 everywhere).
+- Herdr reattach after a gateway outage longer than `hn-attach`'s retry budget; Herdr state PVC loss; node loss; gateway OOM or forced gateway loss with the Kubernetes driver; full-cluster hibernation (EXP-007).
+- Repository hydration into a sandbox, scoped Git credential delivery and egress for it (EXP-004), push-before-delete operations, backup (#33); per-repository external PVCs (EXP-009-W1, REQ-010; needs `allow_driver_config`).
+- Least-privilege attach and constrained inference (REQ-014; no mechanism chosen or tested); a Herdr plugin, attach-only broker or reconciler.
+- Sandbox lifecycle tooling: creation and deletion are operator-run in the experiments; the MVP operator path or controller is not designed.
+- The restoration gate design under carry-over (tracked separately, below) and the spend estimate versus Console gap (about 20x, unexplained).
+- Plugin-launch parity and `herdr update --handoff` behaviour (#77); the cause of FIND-110 log lag (HYP).
+
+**Owner decisions recorded with this acceptance (2026-12-12).**
+- The single-RUN, N=2 evidence is sufficient to establish architectural feasibility; no further E2 RUN.
+- Credential-expiry rule adopted (#102): record the expiry of every carried or reused credential, and do not authorize a live RUN within 24 h of it.
+- Restoration gate redesign is tracked separately: distinguish per-RUN cleanup with expected carried resources from the final carry-chain restoration; all historical verdicts are preserved.
+
+**Corrections of this date to the text below** (each also marked in place): the status header and Relationship to ADR-0001 (no longer conditional); the Failure-domains row on several sandboxes
+(HYP/FUT to DEM at N=2, n=1) and the Herdr-restart row; the "D2 M6 is not demonstrated" limitation (live R1 and M6 passed in EXP-009 RUN 1211-1854); the Consequences wording ("If accepted"); and the
+stale pointer to a follow-up on `docs/architecture.md`. The Decision text, Alternatives, Non-goals and Revisit triggers are unchanged.
 
 ## Context
 
@@ -42,13 +89,15 @@ arrangement this ADR proposes:
 | A Kubernetes-driver main process survived a graceful gateway restart (~105 s unavailable) and a 1 s-grace gateway termination | FIND-088, FIND-089 (accepted at documented scopes) | Stage B, synthetic, n=1; pure SIGKILL, node loss and gateway OOM untested |
 | Workload pod deletion fails closed: the process is lost and the sandbox stays in Error until explicit delete | FIND-090 (accepted at documented scope) | Stage B |
 | A real Claude Code agent ran as the sandbox main process | FIND-094 (accepted at amended scope) | Stage C, n=1 |
-| Its model traffic passed OpenShell's credential proxy; only placeholder forms were seen in the **readable** workload environments and files | FIND-095 (proposed; narrowed by the 1126-1017 addendum) | Stage C, n=1 |
-| The real agent survived SIGKILL of its only terminal client and a graceful gateway scale 0→1 (~90 s) | FIND-096, FIND-097 (proposed) | Stage C, n=1; the client was a `sandbox connect` stand-in, not Herdr |
-| Durable state survived workload loss under native sandbox stop/start; `claude --resume` recalled the conversation (one human nudge) | FIND-099, FIND-100 (proposed) | Stage C4, n=1 |
+| Its model traffic passed OpenShell's credential proxy; only placeholder forms were seen in the **readable** workload environments and files | FIND-095 (accepted at amended scope, owner 2026-11-26, per the 1126-1017 addendum) | Stage C, n=1 |
+| The real agent survived SIGKILL of its only terminal client and a graceful gateway scale 0→1 (~90 s) | FIND-096, FIND-097 (accepted at amended scopes, owner 2026-11-26) | Stage C, n=1; the client was a `sandbox connect` stand-in, not Herdr |
+| Durable state survived workload loss under native sandbox stop/start; `claude --resume` recalled the conversation (one human nudge) | FIND-099, FIND-100 (accepted at tested scope, owner 2026-11-27, #39) | Stage C4, n=1 |
 | **Herdr in Kubernetes as a disposable client:** across Herdr restart, digest-only image change, rollback, upgrade and forced restart, the same process and conversation persisted, and Herdr reattached automatically through its resume interface (`hn-attach`) | D1 RUN 1203-0956 (continuity findings accepted by the owner at their recorded scope, 2026-12-03, per STAGE-D2-PROPOSAL; no FIND ID assigned) | counter process, no model, n=1, owner-defined gates |
 | The same with a **real agent**: same process and conversation at all 14 events; Fully restored with automatic reattach at D-T4a, D-T5a, D-T5b, D-T6 and D-T4b; usable input after restore at D-T4a and D-T5a; model-driven progress inside the Herdr-absent window at D-T4a, D-T5a and D-T5b (window-limited at D-T6 and D-T4b) | D2 RUN 1204-0645 ([closeout](../../experiments/exp-008/stage-d/d2/reports/d2-run-1204-0645.md); not yet owner-approved; no FIND ID assigned). **The run ended in a security STOP at D-T8 (v); it is NOT an unqualified PASS, and restoration is NOT-CLEAN** | n=1, one agent, one model (Haiku 5.5), one task, owner-defined gates |
 
-## Decision (P)
+## Decision
+
+*Labelled P (proposal) when written, 2026-12-04; accepted as the target MVP architecture on 2026-12-12 (see Acceptance). The P labels below are kept as written and mean "decided, with the evidence stated" from that date.*
 
 In one line: **OpenShell owns the process, the agent owns the conversation, Herdr owns a disposable attachment and the user
 interface, and a provider owns the inference credential.** Workspace ownership is decision 5.
@@ -110,7 +159,7 @@ interface, and a provider owns the inference credential.** Workspace ownership i
 
 | Event | Expected behaviour | Status |
 |---|---|---|
-| Herdr pod restart, image change, rollback, upgrade, forced deletion | Agent continues; Herdr reattaches automatically | **DEM** for continuity and automatic reattach (D1, D2; n=1 each). Usable input after reattach was shown only at D-T4a and D-T5a (D2 M5). The interval while Herdr is absent can be shorter than an agent step, so M3 is window-limited there |
+| Herdr pod restart, image change, rollback, upgrade, forced deletion | Agent continues; Herdr reattaches automatically | **DEM** for continuity and automatic reattach (D1, D2; n=1 each). Usable input after reattach was shown only at D-T4a and D-T5a (D2 M5). The interval while Herdr is absent can be shorter than an agent step, so M3 is window-limited there. *Added 2026-12-12:* **DEM** at N=2 for restart, 0.9.4 to 0.9.5 upgrade and forced deletion (EXP-009 RUN 1211-1854, n=1; M4 and M5 at restart and upgrade; M3 at upgrade only). Rollback with several sandboxes is not demonstrated |
 | Herdr state PVC lost (it holds the pane registrations) | Agents continue; Herdr cannot reattach automatically; manual `hn-attach` per sandbox | **HYP**, untested |
 | Terminal client or pane loss | Agent continues; reattach on demand | **DEM**: a real Herdr pane only in Stage A (local, synthetic). For a real agent, the SIGKILLed client was a `sandbox connect` stand-in (FIND-096) |
 | Gateway graceful restart, short-grace termination | Agent continues. Panes reattach **only if the gateway (and IdP) return within `hn-attach`'s 120 s retry budget**; otherwise the pane releases its resume and needs a manual reattach | **DEM** for the agent process with a synthetic process (FIND-088/089, ~105 s) and graceful scale with a real agent (FIND-097, ~90 s), both with `sandbox connect` stand-ins, not Herdr. **HYP** for Herdr reattach after a gateway outage, and for forced gateway loss with the Kubernetes driver (on Podman a forced restart replaced the process: FIND-083/084) |
@@ -120,7 +169,8 @@ interface, and a provider owns the inference credential.** Workspace ownership i
 | Sandbox deletion (including any "replace the sandbox" flow) | The default workspace PVC is deleted with it (owner-reference garbage collection; no retain option at the pin). Unpushed work and the transcripts on that volume are lost | **SRC** (#75) and **observed** at Stage B cleanup (n=1, synthetic process; [Stage B README](../../experiments/exp-008/k8s/README.md): per-sandbox PVC, reclaim `Delete`, deleted with the sandbox) and at Stage C cleanup ([Stage C README](../../experiments/exp-008/stage-c/README.md), PV inventory: sandbox PVC→PV recorded and checked gone). Not a numbered FIND; mitigation is push before delete, and stop/start for restarts |
 | External PVC (if ever enabled): label removed or PVC deleted or recreated (new UID) under a **running** sandbox | The gateway's admission re-check (30 s) suspends the sandbox: the agent process ends. A recreated PVC of the same name cannot be reused by an existing sandbox | **SRC** (#75), untested; relevant only if the deferred route is taken |
 | Herdr restart with a plugin-opened pane (if a plugin is ever added) | After a cold restore the pane returns as a shell (persisted `launch_argv` is replayed only for handoff-imported panes). Recovery depends on the resume registration, not the plugin. The `herdr update --handoff` path is untested | **SRC** (`persist/snapshot.rs`, `persist/restore.rs`); **HYP** that a plugin-opened pane registers and restores like a manual one (#77 HYP-1) |
-| Several sandboxes under one Herdr; lifecycle reconciliation; automatic reconnection after sandbox replacement | Unknown | **HYP/FUT**. Proposed next experiment |
+| Several sandboxes under one Herdr | Each pane reattaches to its own sandbox; no cross-wiring | *Corrected 2026-12-12:* **DEM** for N=2 (agent plus counter), workspace `exp008d`, one RUN (EXP-009 RUN 1211-1854). N>2, other workspaces and rates are **HYP** |
+| Lifecycle reconciliation; automatic reconnection after sandbox replacement | Unknown | **HYP/FUT** |
 
 ## Alternatives considered
 
@@ -143,9 +193,8 @@ interface, and a provider owns the inference credential.** Workspace ownership i
 
 ## Security limitations and deferred validation
 
-- **D2 M6 is not demonstrated.**
-  - RUN 1204-0645 stopped at D-T8 (v) on a harness defect. The fix, R1 (EXP-008 Stage D2 Amendment 4), is not yet verified live.
-  - The sandbox-side blocked-destination claim rests on Stage C/C4 runs, not on D2.
+- **D2 M6 was not demonstrated in D2** (RUN 1204-0645 stopped at D-T8 (v) on a harness defect; the sandbox-side blocked-destination claim rested on Stage C/C4 runs).
+  - *Corrected 2026-12-12:* the R1 fix (EXP-008 Stage D2 Amendment 4, with the EXP-009 hardening) was verified live in EXP-009 RUN 1211-1854: R1 passed at r1pre and t8 and S0, S1a, S1b and S2 were clean for both sandboxes (DEM, one RUN, N=2; the accepted pid `(0)` attribution residual risk applies to EXP-009 only).
 - **The credential scans match patterns only.** They detect key prefixes, JWTs and `oidc_token.json`; opaque secrets are not
   detected.
 - **The agent's key form is a launch-time record**, not a live per-process read, and PID 1's environment was unreadable.
@@ -180,19 +229,18 @@ interface, and a provider owns the inference credential.** Workspace ownership i
 
 ## Consequences
 
-- **If accepted:**
-  - REQ-009 and REQ-011 have a candidate architecture with n=1 evidence. Promoting them is a separate owner decision under the
-    traceability rule.
+- **As accepted (2026-12-12):**
+  - REQ-009 and REQ-011 have an accepted target architecture with n=1 evidence (partial: see Acceptance). Their register status is
+    reconciled in [requirements](../requirements.md) and is not a claim of full verification.
   - Herdr upgrades are expected to be decoupled from agents (n=1 per event type).
   - Operations gain a gateway, an Agent Sandbox controller, a Kata RuntimeClass and provider credentials to run, upgrade and audit.
-  - ADR-0001 decision 4 would be superseded, and decision 1 (agents in the Herdr instance), the OpenShell/Kata part of decision 6
-    and decision 3 would be superseded in part. Decision 3 (shared workspace PVC) would no
-    longer apply to agents, which would use per-sandbox PVCs; it would still apply to Herdr-resident use and Herdr's state volume.
-    REQ-004 (Agreed: one shared workspace PVC for the initial trusted implementation) is **unchanged**, pending owner acceptance of
-    this ADR and EXP-009 evidence; whether to amend or supersede it for the agent path remains an open owner question. ADR-0001 itself is unchanged.
+  - ADR-0001 decision 4 is superseded, and decision 1 (agents in the Herdr instance), the OpenShell/Kata part of decision 6
+    and decision 3 are superseded in part. Decision 3 (shared workspace PVC) no
+    longer applies to agents, which use per-sandbox PVCs; it still applies to Herdr-resident use and Herdr's state volume.
+    ADR-0001 is marked superseded in part. REQ-004 (Agreed: one shared workspace PVC for the initial trusted implementation) is clarified, not removed, in [requirements](../requirements.md):
+    it scopes to the Herdr-resident trusted baseline; the amendment for the agent path was approved by the owner on 2026-12-12.
   - A workspace is owned by its sandbox. Unpushed work is lost on sandbox deletion, so operations must verify the push first.
-  - `docs/architecture.md` (its lifecycle-separation paragraph is stale relative to EXP-008) and
-    `docs/experiments/08-openshell-execution.md` would reference this ADR in a follow-up.
+  - `docs/architecture.md` and `docs/experiments/08-openshell-execution.md` reference this ADR (done 2026-12-12 with the acceptance).
 - **Risks:**
   - The small samples.
   - Upstream churn in OpenShell (0.1.x) and Herdr's resume interface.

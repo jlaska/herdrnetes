@@ -1,7 +1,20 @@
 # ADR-0001: Start with a trusted unified Herdr pod and immutable images
 
-- **Status:** Accepted for the experimental baseline (not a final production decision)
+- **Status:** **Superseded in part by [ADR-0002](ADR-0002-openshell-owned-execution.md) (2026-12-12).** Originally: Accepted for the experimental baseline (not a final production decision).
 - **Date:** 2026-11-15
+
+> **Supersession note (2026-12-12, owner acceptance of ADR-0002).** The original text below is unchanged. ADR-0002 is the target MVP architecture.
+>
+> | ADR-0001 decision | Status now |
+> | --- | --- |
+> | 1. One Herdr instance with trusted local shells and agents | **Superseded in part.** One trusted Herdr instance stays. Agent processes no longer run in it; OpenShell owns them as sandbox main processes. Trusted in-pod shells and agents remain the EXP-001/EXP-002 baseline and a valid Herdr-resident use |
+> | 2. Immutable OCI images, pinned Herdr and agent CLI versions | **Remains valid** (also for agent images and the Herdr image) |
+> | 3. Durable Herdr/home/agent state, distinct from a shared workspace PVC | **Superseded in part.** Durable, distinct Herdr state stays. The shared workspace PVC no longer describes where agents work (per-sandbox PVCs plus Git push, ADR-0002 decision 5); it still applies to Herdr-resident use and Herdr's state volume |
+> | 4. Accept agent interruption on Herdr pod replacement temporarily | **Superseded.** Herdr restart, upgrade and forced deletion no longer end agent processes (demonstrated at N=2, one RUN; see ADR-0002 Acceptance) |
+> | 5. Optional integration services in separate pods; namespace choice deferred | **Remains valid** |
+> | 6. Defer agent-runner, OpenShell/Kata, per-repository PVCs | **Superseded in part.** OpenShell/Kata is no longer deferred for agent execution. Agent-runner integration and dynamic per-repository PVCs (REQ-010) stay deferred |
+>
+> The Consequences below that still hold: shared trusted in-pod execution is not a security boundary, and agent resume and image rollback guarantees must be verified, not assumed. The Revisit trigger "uninterrupted execution becomes a near-term requirement" has been met.
 
 ## Context
 

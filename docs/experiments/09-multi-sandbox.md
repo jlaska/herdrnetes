@@ -1,19 +1,19 @@
-# EXP-009: Two OpenShell sandboxes under one disposable Herdr (bounded proposal)
+# EXP-009: Two OpenShell sandboxes under one disposable Herdr (bounded proposal; complete 2026-12-12)
 
-**Status:** **Proposed** (design); live phase complete, results below. Agent-generated for owner review, 2026-12-04 (finalizes the design for
+**Status:** **Complete** (owner, 2026-12-12): the live phase is finished, the [final report](../../experiments/exp-009/reports/final-report.md) is accepted ([#106](https://github.com/jlaska/herdrnetes/pull/106)), and no further E2 RUN is planned. The design below was a proposal and is kept as written with dated amendments. Agent-generated for owner review, 2026-12-04 (finalizes the design for
 [#73](https://github.com/jlaska/herdrnetes/issues/73), part of [#70](https://github.com/jlaska/herdrnetes/issues/70)).
 **Owner decisions of 2026-12-05** ([#74 comment](https://github.com/jlaska/herdrnetes/issues/74#issuecomment-7437920016)) are **decisions for offline implementation** only (section 9);
 the design stays a **proposal for live**. **Nothing live is authorized:** no live run, no cluster or gateway change, no credential, no
 allowlist change in force. Offline implementation is tracked as E1 in [#79](https://github.com/jlaska/herdrnetes/issues/79).
-Builds on the proposed [ADR-0002](../decisions/ADR-0002-openshell-owned-execution.md) (still **Proposed**) and on
+Builds on [ADR-0002](../decisions/ADR-0002-openshell-owned-execution.md) (**Proposed** when this design was written; **Accepted** as the target MVP architecture by the owner on 2026-12-12) and on
 [EXP-008](08-openshell-execution.md) Stage D2. Tracking: [#39](https://github.com/jlaska/herdrnetes/issues/39) and #70; a live issue is
 opened only after the owner reviews E1 ([#79](https://github.com/jlaska/herdrnetes/issues/79)) and gives fresh live authorization.
 
-**Results (2026-12-12, agent-generated; for owner acceptance):** seven live E2 RUNs (1208-1500 to 1211-1854) ran under [#70](https://github.com/jlaska/herdrnetes/issues/70); none produced an overall PASS and six STOPped: five attributed to harness, environment or credential-lifecycle defects (FIND-107 to FIND-113), one (1209-1300, FIND-110) undetermined, none attributable to a product defect on the evidence (OBS).
+**Results (2026-12-12, agent-generated; accepted by the owner 2026-12-12):** seven live E2 RUNs (1208-1500 to 1211-1854) ran under [#70](https://github.com/jlaska/herdrnetes/issues/70); none produced an overall PASS and six STOPped: five attributed to harness, environment or credential-lifecycle defects (FIND-107 to FIND-113), one (1209-1300, FIND-110) undetermined, none attributable to a product defect on the evidence (OBS).
 RUN 1211-1854 completed every live step: two concurrent sandboxes were auto-reattached with no cross-wiring after restart, upgrade and forced deletion (M4/M5 PASS; security PASS); continuity NOT-DEMONSTRATED (M3 window-limited at D-T4a); restoration FAIL (original NOT-CLEAN, structural under carry-over; final-2 `matches-pre`); harness overall FAIL (label per FIND-115).
-This is one RUN at N=2, not a rate. Not demonstrated: rollback, N>2, per-repo PVCs (EXP-009-W1), other workspaces. ADR-0002 stays **Proposed**. Full record: [final report](../../experiments/exp-009/reports/final-report.md). Sections 2 to 9 below remain the proposal as written, with the dated amendments.
+This is one RUN at N=2, not a rate. Not demonstrated: rollback, N>2, per-repo PVCs (EXP-009-W1), other workspaces. The owner accepted this single-RUN, N=2 evidence as sufficient to establish architectural feasibility and accepted ADR-0002 as the target MVP architecture (2026-12-12; see its Acceptance section). Findings are in section 11. Full record: [final report](../../experiments/exp-009/reports/final-report.md). Sections 2 to 9 below remain the proposal as written, with the dated amendments.
 
-**Requirements:** REQ-001 and REQ-006, plus Future REQ-009, REQ-010 and REQ-011 (and proposed Future REQ-014 for the attach/inference context). Nothing is promoted by this proposal; REQ-004 is unchanged.
+**Requirements:** REQ-001 and REQ-006, plus Future REQ-009, REQ-010 and REQ-011 (and proposed Future REQ-014 for the attach/inference context). Nothing is promoted by this proposal; REQ-004 is unchanged. *(At the time; superseded 2026-12-12 by ADR-0002 acceptance: REQ-009 and REQ-011 are now Agreed (MVP target) and REQ-004 scope is clarified, see the requirements register.)*
 **Evidence labels:** ACC accepted, OBS observed (DEM in ADR-0002 and the research documents), SRC source-read, DOC upstream docs only, INF inference, HYP hypothesis, PROP proposal (P in ADR-0002). Everything in sections 2 to 7
 is PROP unless labelled.
 
@@ -41,7 +41,7 @@ avoids a second round of owner credential work. The cost is a larger harness del
 **What it does not try to do.**
 - **Per-repository workspace PVCs (REQ-010).** The offline study (#75, SRC at OpenShell 0.1.9) confirms the only route is a
   pre-existing, labelled PVC mounted through `--driver-config-json`, which needs the gateway-wide `allow_driver_config = true`.
-  EXP-009 does **not** enable it. Consistent with proposed ADR-0002 decision 5 (P): the default per-sandbox PVC plus Git push is the
+  EXP-009 does **not** enable it. Consistent with proposed ADR-0002 decision 5 (P) *(at the time; superseded 2026-12-12 by ADR-0002 acceptance)*: the default per-sandbox PVC plus Git push is the
   proposed default for the integrated MVP; per-repository or externally owned PVCs and retention beyond the sandbox remain
   **open and deferred** (REQ-010), and EXP-009 does not validate repository workflows.
 - **Deferred:** a lifecycle reconciler, sandbox re-creation, hibernation (EXP-007), more than two sandboxes, multiple humans, a Herdr
@@ -295,7 +295,7 @@ only non-PASS is window-limited progress is not demonstrated.
 
 1. **#68 as hardened by #76** merged (R1 attributable denial, strict clock validation, live key-form, CLI timeout), plus the D2 closeout (#72).
    EXP-009 live is blocked until both land and E1 ([#79](https://github.com/jlaska/herdrnetes/issues/79)) is reviewed.
-2. **ADR-0002 owner review.** Live can proceed with the ADR Proposed; the ADR decides how the result is framed.
+2. **ADR-0002 owner review.** Live could proceed with the ADR Proposed; the ADR decided how the result is framed. *(Resolved 2026-12-12: ADR-0002 accepted.)*
 3. **Owner credentials:** Authentik app password for the Herdr client, Console key, provider/profile steps, as in D2.
 4. **Cluster:** Kata capacity for two sandboxes plus Herdr (3.1 capacity stop); a read-only capacity check that the gateway's default PVC size and free Longhorn capacity fit two sandboxes; any change to the gateway default is a new owner proposal (section 7), not part of this one.
 5. **E0 closure** (owner records "not enabled"), independent and first.
@@ -347,8 +347,8 @@ only non-PASS is window-limited progress is not demonstrated.
 
 ## 9. Owner decisions
 
-Recorded 2026-12-05 on [#74](https://github.com/jlaska/herdrnetes/issues/74#issuecomment-7437920016) as **decisions for offline implementation**. They do not authorize any live operation, accept
-ADR-0002 (still Proposed), or change REQ-004. Live use still needs the owner's review of E1 ([#79](https://github.com/jlaska/herdrnetes/issues/79)),
+Recorded 2026-12-05 on [#74](https://github.com/jlaska/herdrnetes/issues/74#issuecomment-7437920016) as **decisions for offline implementation**. They did not authorize any live operation, accept
+ADR-0002 (Proposed at the time; accepted 2026-12-12), or change REQ-004. Live use still needs the owner's review of E1 ([#79](https://github.com/jlaska/herdrnetes/issues/79)),
 live approval of the implemented allowlist, and fresh live authorization (section 7).
 
 | ID | Decision |
@@ -377,3 +377,25 @@ Also decided in the owner's second instruction of 2026-12-05 (offline preparatio
 
 Enabling `allow_driver_config` or attaching any PVC; shared workspace PVC changes; a Herdr plugin; a reconciler; sandbox
 re-creation; gateway upgrades or forced gateway loss; node drain; hibernation; Kata, Talos, GitOps or NetworkPolicy changes.
+
+## 11. Findings (accepted by the owner, 2026-12-12)
+
+Agent-generated from the [final report](../../experiments/exp-009/reports/final-report.md) section 5. **Owner decision, 2026-12-12:** FIND-105 to FIND-115 are accepted and recorded with the classifications below. None is an OpenShell or Herdr product defect on the evidence; FIND-110's cause is undetermined (HYP: supervisor log lag). Acceptance records the finding; it does not close an open issue or change a RUN verdict.
+
+| FIND | Issue / PR | Classification | Observation and status (OBS = observed at run scope) | Requirements (mapping refined 2026-12-12 against REQ-015 to REQ-017) |
+|---|---|---|---|---|
+| FIND-105 | PRs [#82](https://github.com/jlaska/herdrnetes/pull/82), [#83](https://github.com/jlaska/herdrnetes/pull/83) | Validator defect (counter-image tooling) | Validator check E8 flagged Docker's per-container `/etc/mtab` on the pulled digest. Fixed; offline and CI only (revalidation 37/0/0). The first publication run's DO NOT PIN verdict stands | REQ-009 (harness tooling; REQ-015 applies to MVP tooling) |
+| FIND-106 | PR [#85](https://github.com/jlaska/herdrnetes/pull/85) | Runbook defect | The B8 dry run shared the live evidence tree with `pre`. Fixed by an isolated B8 procedure; the unsafe form was never run | REQ-009 (harness runbook; REQ-015 applies to MVP tooling) |
+| FIND-107 | PR [#86](https://github.com/jlaska/herdrnetes/pull/86) | Harness defect (stub fidelity) | Sandbox names of 25 and 23 characters exceeded the gateway limit of 19. Fixed; live-verified (OBS) | REQ-009; REQ-015 (the 19-character name limit constrains operator naming) |
+| FIND-108 | PR #86 | Harness defect | A cleanup read of a never-written file printed a shell error. Fixed; not separately verified live | REQ-009 |
+| FIND-109 | PR [#87](https://github.com/jlaska/herdrnetes/pull/87) | Harness defect (design assumption) | `hn-attach` accepts only `exp008d-` plus `[a-z0-9-]{1,40}`. Fixed; live-verified (OBS, attach passed in three RUNs) | REQ-009; REQ-015 (MVP `hn-attach` and CLI must not keep the experiment name rule) |
+| FIND-110 | [#93](https://github.com/jlaska/herdrnetes/issues/93), PR [#89](https://github.com/jlaska/herdrnetes/pull/89) | Undetermined (HYP: supervisor log lag) | A single logs read lacked the counter's denial records at RUN 1209-1300. Bounded re-read added; first live use at 1211-1854 t8 (`log_reads=2`, one observation consistent with the HYP, not a rate). Issue #93 is closed (criteria met); FIND-110 is referenced by #107 | REQ-009 |
+| FIND-111 | [#96](https://github.com/jlaska/herdrnetes/issues/96), PR [#99](https://github.com/jlaska/herdrnetes/pull/99) | Harness defect (stub fidelity) | Cross-wiring and resume checks read `.workspaces[0]`; the real `session.json` has a default and a named workspace. Fixed; live-verified at every event of 1211-1854 (OBS) | REQ-009 |
+| FIND-112 | [#100](https://github.com/jlaska/herdrnetes/issues/100), PR [#101](https://github.com/jlaska/herdrnetes/pull/101) | Harness or environment race (HYP on cause) | An in-pod scan raced a transient `runc` init process. Bounded re-scan added; not exercised live | REQ-011; REQ-015 (operator verification step) |
+| FIND-113 | [#102](https://github.com/jlaska/herdrnetes/issues/102) | Operational (credential lifecycle) | A carried app password expired between RUNs (`auth_failed` at attach). Resolved operationally; the process rule is **adopted** (owner, 2026-12-12; see the [experiment index](README.md)) | REQ-009; REQ-017 (gateway credential lifecycle, #119) |
+| FIND-114 | [#103](https://github.com/jlaska/herdrnetes/issues/103), PR [#104](https://github.com/jlaska/herdrnetes/pull/104) | Harness defect (stub fidelity) | Final accounting misread the live `profile list` output. Fixed; live-verified by 1211-1854 final-2 `matches-pre` (OBS) | REQ-009; REQ-015 (operator accounting steps) |
+| FIND-115 | [#105](https://github.com/jlaska/herdrnetes/issues/105) | Harness defect (reporting) | The report evaluated the OD-7 wall clock at report time and labelled a completed RUN `stopped: wall-clock-over-21600s`. **Open**; verdict unchanged | REQ-009 |
+
+Lesson accepted with the findings: stub fidelity against live behaviour, not product behaviour, caused three of the six STOPs (names, `hn-attach` rule, `session.json` layout) and a fourth defect at final accounting (FIND-114).
+
+**Owner decisions recorded 2026-12-12.** The single-RUN, N=2 evidence (RUN 1211-1854) establishes architectural feasibility; no further E2 RUN. Credential-expiry rule adopted (#102). Restoration gate redesign (per-RUN cleanup with expected carried resources versus final carry-chain restoration; all historical verdicts preserved) is tracked separately. ADR-0002 accepted as the target MVP architecture. EXP-008 ([#39](https://github.com/jlaska/herdrnetes/issues/39)) is closed as complete after the convergence PR merges, with its historical verdicts preserved; EXP-009 ([#70](https://github.com/jlaska/herdrnetes/issues/70)) likewise.

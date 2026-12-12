@@ -12,7 +12,7 @@ GitHub Issues coordinate work. These Markdown records capture reproducible proce
 | EXP-006 | Independent agent execution / OpenShell/Kata | [06-isolated-execution](06-isolated-execution.md) |
 | EXP-007 | Full-cluster hibernation and recovery | [07-cluster-hibernation](07-cluster-hibernation.md) |
 | EXP-008 | OpenShell-owned execution with Herdr as a disposable client | [08-openshell-execution](08-openshell-execution.md) |
-| EXP-009 | Two OpenShell sandboxes under one disposable Herdr (proposed) | [09-multi-sandbox](09-multi-sandbox.md) |
+| EXP-009 | Two OpenShell sandboxes under one disposable Herdr (**complete**, owner 2026-12-12; one RUN at N=2, no further RUN) | [09-multi-sandbox](09-multi-sandbox.md) |
 
 ## Record for every run
 
@@ -25,3 +25,8 @@ GitHub Issues coordinate work. These Markdown records capture reproducible proce
 - Contradictions, new hypotheses, follow-up tasks and implications.
 
 A disproven hypothesis can still constitute a successful experiment. Never commit credentials or unredacted sensitive logs.
+
+## Live-run rules (adopted)
+
+- **Credential-expiry rule (owner, 2026-12-12; from [#102](https://github.com/jlaska/herdrnetes/issues/102), FIND-113).** Each live-run authorization records the expiry of every carried or reused credential (for example an app password or key reused across RUNs), as a date only, never a value. **No live RUN is authorized within 24 h of any such expiry.** Expiry is recorded privately by the owner; the authorization states the date.
+- **Restoration verdicts under carry-over.** A per-RUN cleanup verdict with expected carried resources is distinct from the final carry-chain restoration. Historical verdicts are preserved and never reclassified. The redesign of the restoration gate is tracked separately in [#108](https://github.com/jlaska/herdrnetes/issues/108) (see the [EXP-009 final report](../../experiments/exp-009/reports/final-report.md), section 11).

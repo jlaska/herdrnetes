@@ -1,5 +1,7 @@
 # EXP-009 final report: two OpenShell sandboxes under one disposable Herdr
 
+**Status note (2026-12-12):** accepted by the owner; ADR-0002 accepted as target MVP architecture in the PR that records this note; statements below about ADR-0002 being Proposed are historical.
+
 **Status: agent-generated (Claude Code), 2026-12-12; for owner acceptance. Not accepted. Grants nothing.** It authorizes no live run, credential action,
 spend, merge or ADR change. The live phase is complete (seven E2 RUNs; no further RUN is planned or authorized). Original verdicts below are quoted as recorded
 and are never upgraded. The result posts for all seven RUNs are owner-approved comments on [#70](https://github.com/jlaska/herdrnetes/issues/70).
