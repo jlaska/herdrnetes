@@ -21,6 +21,16 @@ This is a **living requirements register**. Requirements are not implementation 
 | REQ-013 | Future (proposed 2026-11-25, agent-added for owner review) | Run OpenShell sandboxes under Kata Containers and restore the Talos KSPP default `kernel.yama.ptrace_scope=2`, removing the node-wide `ptrace_scope=1` relaxation (`talos/<cluster>/patches/global/yama-ptrace.yaml`) only after validating OpenShell's task-memory operations in the Kata guest, other workloads' independence from the relaxation, and REQ-011; with an ordered migration and a GitOps rollback. See [EXP-008 Stage C README, section 9](../experiments/exp-008/stage-c/README.md#9-deferred-security-requirement-kata-containers-and-talos-ptrace-restoration-not-part-of-stage-c). |
 | REQ-014 | Future (proposed 2026-12-05; owner-established for review, agent-added) | Least-privilege attachment and constrained inference: the identity a Herdr client uses to attach to agent sandboxes holds only attach authority for the sandboxes it serves (not sandbox create/delete/exec, policy or provider management), and agent inference access is constrained to approved endpoints through a mediated provider with no raw credential inside the sandbox. OpenShell v0.1.9 role `user`, which `CreateSshSession` needs, permits more than attach (source-read; see [ADR-0002](decisions/ADR-0002-openshell-owned-execution.md) and [#74](https://github.com/jlaska/herdrnetes/issues/74#issuecomment-7437920016)). No mechanism is chosen or tested; REQ-004 is unchanged. |
 
+## EXP-009 evidence notes (observed; no requirement status changed)
+
+Agent-generated, 2026-12-12; see the [EXP-009 final report](../experiments/exp-009/reports/final-report.md). One RUN (1211-1854), two sandboxes, workspace `exp008d`; not a rate. The owner decides any status change.
+
+- **REQ-009 (Future):** observed that two concurrent OpenShell sandboxes under one Herdr were auto-reattached with no cross-wiring after a Herdr restart, a 0.9.4 to 0.9.5 upgrade and a forced pod deletion; input usable after restart and upgrade. M3 (progress across the outage) was demonstrated at the upgrade event only; rollback, N>2 and rates are not demonstrated.
+- **REQ-011 (Future):** observed two Kata sandboxes plus Herdr running together; the measured R1 and M6 security gates passed per sandbox in that RUN.
+- **REQ-010 (Future):** not exercised; per-repository PVCs (EXP-009-W1) need `allow_driver_config` and were not run.
+- **REQ-014 (Future, proposed):** the audit of the Herdr identity showed only `CreateSshSession`, `ForwardTcp` and `GetSandbox` calls in that RUN; the identity still holds role `user`. No least-privilege mechanism was tested.
+- **REQ-004 is unchanged**, as is ADR-0001's trusted MVP; ADR-0002 remains Proposed.
+
 ## Initial trusted MVP non-goals
 
 - Transparent process live migration or independent agent process continuity.
