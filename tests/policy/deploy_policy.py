@@ -286,7 +286,7 @@ def check_namespace(docs: list[Doc], expected: str) -> list[str]:
     if ns["metadata"]["name"] != expected:
         out.append(f"Namespace {ns['metadata']['name']} != overlay namespace {expected}")
     if re.search(r"exp|default|kube-", expected) and expected != "default":
-        out.append(f"namespace {expected} looks like an experiment or system name")
+        out.append(f"namespace {expected} looks like a scratch or system name")
     if expected == "default":
         out.append("namespace must not be default")
     for d in docs:

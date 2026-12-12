@@ -63,7 +63,7 @@ def test_every_downloaded_artifact_is_checked_by_sha256() -> None:
 
 def test_containerignore_excludes_private_and_cache_material() -> None:
     lines = (P.ROOT / ".containerignore").read_text().splitlines()
-    for needed in (".git", ".venv", "experiment" "s/**/local", "**/__pycache__"):
+    for needed in (".git", ".venv", "exper" "iments/**/local", "**/__pycache__"):
         assert needed in lines
 
 
