@@ -17,11 +17,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from smokelib import (  # noqa: E402
     CliResult,
-    FixtureEnv,
     LiveEnv,
     Refused,
     SmokeConfig,
     SubprocessHn,
+    fixture_env,
     hn_driver,
     run_smoke,
 )
@@ -58,7 +58,8 @@ def main(argv: list[str] | None = None) -> int:
         rep = run_smoke(SubprocessHn(dict(ev)), env, cfg, authorization=str(env.authorization))
     else:
         tmp = Path(tempfile.mkdtemp(prefix="hn-smoke-"))
-        rep = run_smoke(hn_driver(tmp), FixtureEnv(), SmokeConfig(settle_polls=1, settle_interval_s=0))
+        drv = hn_driver(tmp)
+        rep = run_smoke(drv, fixture_env(drv), SmokeConfig(settle_polls=1, settle_interval_s=0))
     sys.stdout.write(rep.to_json() + "\n" if ns.json else rep.render())
     if rep.ok:
         return 0

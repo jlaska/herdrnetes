@@ -36,13 +36,13 @@ Results are per sandbox (`Report.per_sandbox()`); a blocked step is never a pass
 | `hn` | real CLI, shared replay stubs on PATH | real CLI, real gateway |
 | Env actions | recorded shapes in `fixtures/env.json` | kubectl rollout restart, `openshell sandbox exec`, audit command |
 | Runs by default in pytest | yes | never: needs `HN_SMOKE_MODE=live` and `HN_SMOKE_LIVE_AUTHORIZATION` naming the owner record |
-| Currently | xfail until `hn create/list/status/delete/repo` exist (workstream E) | not run; nothing authorized |
+| Currently | passes offline (stateful stub world, see below) | not run; nothing authorized |
 
 Suite self-tests (`test_smoke_selftest.py`) run the same steps against an in-process simulation with injected faults, one negative control per check.
 
 ## Known gaps to close at integration
 
-- The shared stub serves one fixture per verb and scenario, so `sandbox get` cannot return distinct sandboxes by name; fixture-mode with two sandboxes needs per-name scenarios in `tests/stubs` (workstream A).
+- Fixture mode runs through a stateful stub world (`tests/stubs/_world.py`, `HN_STUB_STATE`; templates in `tests/fixtures/*/*.world*`, rows in `PROVENANCE.md`). Its create, delete, pane and probe output shapes are STUB-DERIVED, not live-captured: a green fixture run proves the CLI and the suite logic against assumed shapes, nothing about the real gateway or Herdr. Negative fixtures (cross-wired pane, missing registration, a probe that hides a dirty tree, wrong principal) prove the matching checks can fail.
 - Out-of-contract calls: egress, commit/push and dirtying use `openshell sandbox exec`; audit uses a configured command. If `hn` gains equivalent verbs, switch to them.
 - `hn create` prints the new sandbox name on stdout; the suite adopts only names it reports.
 - `hn list --json` shape and `hn repo status` exit codes are assumed (see the `smokelib.py` docstring).

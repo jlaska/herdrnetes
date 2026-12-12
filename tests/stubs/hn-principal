@@ -1,0 +1,4 @@
+#!/bin/sh
+# STUB-DERIVED identity-principal command for fixture mode (`identity.principal_argv`): prints the active principal on one line.
+# The real command is not yet captured live (#138 step 4). HN_STUB_PRINCIPAL overrides (negative controls).
+printf "%s\n" "${HN_STUB_PRINCIPAL:-operator}"

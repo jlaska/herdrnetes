@@ -8,6 +8,10 @@ Environment:
   HN_STUB_SCENARIO   default scenario name (default: "default")
   HN_STUB_SCENARIOS  overrides, "sandbox-get=ready,profile-list=empty"; per object `sandbox-get@<name>=error`
   HN_STUB_LOG        file to append one line per invocation to (optional)
+  HN_STUB_STATE      JSON state file (optional): turns on the stateful "world" (tests/stubs/_world.py). The world answers
+                     the lifecycle verbs from <verb>.world[-variant] TEMPLATE fixtures ({{NAME}} placeholders) and
+                     records creates, deletes and Herdr panes in the state file; every other verb falls through to the
+                     static fixtures below. Used by tests/smoke fixture mode (#122, #138).
 
 The verb is the first two non-option tokens after the global options (-g/--gateway,
 -n/--namespace, --workspace, --context, -o ... and their values), joined with "-"
@@ -96,6 +100,16 @@ def main() -> int:
     if not verb or not all(VERB_PART.fullmatch(w) for w in verb.split("-") if w) or ".." in verb:
         return refuse(tool, mut, argv, "no usable verb in argv")
     scen = scenario_for(verb, argv)
+    subs: dict[str, str] = {}
+    commit = None
+    state = os.environ.get("HN_STUB_STATE")
+    if state:  # stateful world: may choose its own fixture (verb, scenario) and substitutions, or refuse
+        import _world
+        w = _world.handle(tool, argv, Path(state), verb)
+        if isinstance(w, str):
+            return refuse(tool, mut, argv, w)
+        if w is not None:
+            verb, scen, subs, commit = w
     if not VERB_PART.fullmatch(scen):
         return refuse(tool, mut, argv, "bad scenario name")
     base = Path(fx) / tool / f"{verb}.{scen}"
@@ -109,9 +123,15 @@ def main() -> int:
     for suffix, stream in ((".out", sys.stdout), (".err", sys.stderr)):
         p = base.with_suffix(base.suffix + suffix)
         if p.is_file():
-            stream.write(p.read_text(encoding="utf-8"))
+            text = p.read_text(encoding="utf-8")
+            for k, v in subs.items():
+                text = text.replace("{{" + k + "}}", v)
+            stream.write(text)
             stream.flush()
-    return int(rc_file.read_text().strip() or "0")
+    code = int(rc_file.read_text().strip() or "0")
+    if commit is not None and code == 0:  # the world records an effect only for a call that was answered successfully
+        commit()
+    return code
 
 
 def args_match(need: list[str], argv: list[str]) -> bool:

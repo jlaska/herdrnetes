@@ -1,0 +1,1 @@
+{"status": {"phase": "Running", "containerStatuses": [{"ready": true, "restartCount": 0, "imageID": "registry.example.invalid/herdr@sha256:1111111111111111111111111111111111111111111111111111111111111111"}]}}
