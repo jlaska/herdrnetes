@@ -1,0 +1,21 @@
+# Optional component: credential-free sshd sidecar for native `herdr --remote` access (REQ-007; design:
+# docs/research/remote-access-options.md, Option A). Adding it replaces the Herdr pod (a StatefulSet template change) and is a
+# live change: it needs explicit owner authorization (docs/runbooks/deploy.md). The Tailscale operator and the tailnet ACL are NOT
+# part of this component; no operator is installed from this repository.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - service.yaml
+  - networkpolicy.yaml
+  - sealedsecret-ssh.yaml
+configMapGenerator:
+  - name: herdr-sshd-config
+    files:
+      - sshd_config
+generatorOptions:
+  disableNameSuffixHash: true
+patches:
+  - path: patch-statefulset.yaml
+    target:
+      kind: StatefulSet
+      name: herdr

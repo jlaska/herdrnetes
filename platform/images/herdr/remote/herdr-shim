@@ -1,0 +1,42 @@
+#!/bin/sh
+# Refusal shim for the `herdr` name inside the remote-access sshd sidecar (REQ-007, docs/research/remote-access-options.md section 3).
+#
+# It matches ARGV ONLY and never evaluates, parses or interpolates client text. It passes through exactly the verbs the stock
+# `herdr --remote` client sends (status client --json, status server --json, remote-client-bridge [--idle-timeout-v1]) to the real
+# binary with a clean environment, and refuses everything else with exit status 255 (a non-255 failure would send the stock client
+# into its install/stop prompt path). This is NOT an authorization boundary: an SSH identity that can run the bridge is equivalent
+# to a shell in the Herdr container (single-operator MVP).
+set -eu
+
+# Fixed paths. Tests rewrite these two marked lines in a COPY of this file; there is no environment override on purpose.
+REAL=/opt/herdr/herdr.real # shim:real-path
+SOCK=/run/herdr-sock/herdr.sock # shim:socket-path
+
+refuse() {
+  printf 'herdr-shim: refused (this remote path only attaches to the running server)\n' >&2
+  exit 255
+}
+
+case $# in
+  3)
+    if [ "$1 $2 $3" = "status client --json" ] || [ "$1 $2 $3" = "status server --json" ]; then :; else refuse; fi
+    ;;
+  1)
+    [ "$1" = "remote-client-bridge" ] || refuse
+    ;;
+  2)
+    [ "$1 $2" = "remote-client-bridge --idle-timeout-v1" ] || refuse
+    ;;
+  *)
+    refuse
+    ;;
+esac
+
+# Clean environment: no inherited variables, unwritable HOME/XDG_CONFIG_HOME, the socket path pinned.
+exec /usr/bin/env -i \
+  PATH=/usr/bin:/bin \
+  HOME=/nonexistent \
+  XDG_CONFIG_HOME=/nonexistent/.config \
+  LANG=C.UTF-8 \
+  HERDR_SOCKET_PATH="$SOCK" \
+  "$REAL" "$@"

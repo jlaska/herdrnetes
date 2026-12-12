@@ -1,0 +1,51 @@
+# PROPOSED workflow. The agent token has no `workflow` scope, so this file lives outside .github/workflows; the OWNER reviews it,
+# pins the third-party actions by commit SHA (marked PIN below) and installs it as .github/workflows/herdr-image.yml.
+# Nothing here has been run. Publishing needs the owner's approval of the `image-publish` environment.
+name: herdr-image
+on:
+  pull_request:
+    paths:
+      - "deploy/**"
+      - "platform/images/**"
+      - "tests/policy/**"
+      - "tools/**"
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  verify:
+    # Rejects mutable tags, the latest tag and unpinned FROM lines; runs the offline manifest policy tests.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4 # PIN: replace with a commit SHA
+      - uses: astral-sh/setup-uv@v5 # PIN: replace with a commit SHA
+      - run: uv sync --frozen
+      - run: uv run python tools/digest_pin_lint.py
+      - run: uv run python tools/coupling_lint.py
+      - run: uv run pytest -q tests/policy
+  publish:
+    # Manual only. Builds both images, pushes them and prints the digests. It never edits the repository: the owner records the
+    # digests in deploy/images.lock.yaml and the overlays in a signed commit.
+    if: github.event_name == 'workflow_dispatch'
+    needs: verify
+    runs-on: ubuntu-24.04
+    environment: image-publish
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4 # PIN: replace with a commit SHA
+      - name: Log in to the registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and push the Herdr image
+        run: |
+          podman build -f platform/images/herdr/Containerfile -t ghcr.io/jlaska/herdrnetes-herdr:build-${{ github.sha }} .
+          podman push --digestfile herdr.digest ghcr.io/jlaska/herdrnetes-herdr:build-${{ github.sha }}
+      - name: Build and push the sshd sidecar image
+        run: |
+          podman build -f platform/images/herdr/remote/Containerfile -t ghcr.io/jlaska/herdrnetes-herdr-sshd:build-${{ github.sha }} .
+          podman push --digestfile sshd.digest ghcr.io/jlaska/herdrnetes-herdr-sshd:build-${{ github.sha }}
+      - name: Print digests for the owner
+        run: |
+          echo "herdr: $(cat herdr.digest)"
+          echo "herdr-sshd: $(cat sshd.digest)"

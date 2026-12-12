@@ -1,0 +1,58 @@
+# Production overlay. Every value marked REPLACE-* or in the documentation address range is an owner-supplied placeholder;
+# tests/policy refuses to treat the overlay as releasable until none remain (HN_REQUIRE_FILLED=1).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: herdrnetes
+resources:
+  - ../../base
+  - namespace.yaml
+  - sealedsecret-credential.yaml
+configMapGenerator:
+  - name: herdr-gateway-config
+    files:
+      - metadata.json=gateway-config/metadata.json
+      - ca.crt=gateway-config/ca.crt
+generatorOptions:
+  disableNameSuffixHash: true
+# Image digests (REQ-002). Kept equal to deploy/images.lock.yaml by tests/policy. No tags.
+images:
+  - name: ghcr.io/jlaska/herdrnetes-herdr
+    newName: ghcr.io/jlaska/herdrnetes-herdr
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000001
+patches:
+  # Egress: gateway Service pods and IdP only (plus DNS in the base).
+  - target:
+      kind: NetworkPolicy
+      name: herdr-egress
+    patch: |-
+      - op: replace
+        path: /spec/egress/1/to/0/namespaceSelector/matchLabels/kubernetes.io~1metadata.name
+        value: REPLACE-gateway-namespace
+      - op: replace
+        path: /spec/egress/1/to/0/podSelector/matchLabels/app.kubernetes.io~1name
+        value: REPLACE-gateway
+      - op: replace
+        path: /spec/egress/1/ports/0/port
+        value: 8080
+      - op: replace
+        path: /spec/egress/2/to/0/ipBlock/cidr
+        value: 192.0.2.10/32
+  - target:
+      kind: StatefulSet
+      name: herdr
+    patch: |-
+      - op: replace
+        path: /spec/volumeClaimTemplates/0/spec/storageClassName
+        value: REPLACE-storage-class
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: HN_ATTACH_MTLS_DIR
+          value: /etc/openshell-gateway/gateways/openshell-gateway/mtls
+      - op: add
+        path: /spec/template/spec/volumes/4/configMap/items
+        value:
+          - key: metadata.json
+            path: gateways/openshell-gateway/metadata.json
+          - key: ca.crt
+            path: gateways/openshell-gateway/mtls/ca.crt

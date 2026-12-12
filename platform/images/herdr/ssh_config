@@ -1,0 +1,4 @@
+# Intentionally empty of directives.
+# hn-attach points the OpenShell CLI's ssh at this file so that no per-user
+# ~/.ssh/config and no inherited `Host *` option applies to any sandbox attachment.
+# Do not add Host, ControlMaster, ProxyCommand or Include lines here.

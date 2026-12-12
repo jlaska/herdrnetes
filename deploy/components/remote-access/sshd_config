@@ -1,0 +1,36 @@
+# sshd for the remote-access sidecar (non-root, port 2222). Policy tests assert every line below.
+Port 2222
+HostKey /run/sshd-keys/keys/ssh_host_ed25519_key
+AuthorizedKeysFile /run/sshd-keys/keys/authorized_keys
+PidFile /run/sshd/sshd.pid
+# The keys live in a 0700 directory copied to tmpfs by the init container; the emptyDir root itself is world-writable, which
+# StrictModes would reject, so it is disabled here.
+StrictModes no
+UsePAM no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PermitRootLogin no
+AllowUsers herdr
+PermitEmptyPasswords no
+# DisableForwarding covers TCP, unix-socket (-L/-R of sockets), agent, X11 and tunnel forwarding. AllowTcpForwarding no alone does not
+# cover AllowStreamLocalForwarding, which defaults to yes.
+DisableForwarding yes
+PermitOpen none
+GatewayPorts no
+PermitTunnel no
+X11Forwarding no
+AllowAgentForwarding no
+PermitUserRC no
+PermitUserEnvironment no
+PermitTTY yes
+# The shim directory comes first on PATH; the real herdr binary is not on PATH. HOME and XDG_CONFIG_HOME are unwritable.
+SetEnv PATH=/opt/herdr-shim:/usr/bin:/bin HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent/.config HERDR_SOCKET_PATH=/run/herdr-sock/herdr.sock
+MaxSessions 4
+MaxStartups 3:50:10
+LoginGraceTime 20
+ClientAliveInterval 30
+ClientAliveCountMax 4
+LogLevel VERBOSE
+PrintMotd no

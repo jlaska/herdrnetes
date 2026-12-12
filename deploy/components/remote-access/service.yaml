@@ -1,0 +1,18 @@
+# ClusterIP Service for the sidecar; port 2222 only. Exposure to a tailnet (annotation of the operator) is added by the
+# overlay that the owner authorizes; no NodePort, no LoadBalancer, no Ingress.
+apiVersion: v1
+kind: Service
+metadata:
+  name: herdr-ssh
+  labels:
+    app.kubernetes.io/name: herdr
+    app.kubernetes.io/component: remote-access
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: herdr
+  ports:
+    - name: ssh
+      port: 2222
+      targetPort: 2222
+      protocol: TCP

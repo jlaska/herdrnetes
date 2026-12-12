@@ -1,0 +1,23 @@
+# Image lock (REQ-002). Digests are the ONLY image identity used by manifests; tests/policy keeps the overlays equal to this file.
+# status: placeholder -> the owner has not published the image yet; the digest is a recognisable all-zero marker.
+# After the owner publishes (docs/runbooks/deploy.md step 2), replace digest and set status: published, in the same commit as the overlay.
+schema: 1
+inputs:
+  herdr_version: 0.9.5
+  herdr_binary_sha256: 14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d
+  openshell_version: 0.1.9
+  openshell_tarball_sha256: 3856ac7b6b2e33d6c8ab72a1036444156516e7303da85a9b13f661a2aa63bd2d
+  openshell_binary_sha256: 2db8e54f63feebe9f994efaf6004bbd45c55bc70ea455eda42fe82a0ea7c7e69
+  base_image: docker.io/library/debian:trixie-slim@sha256:7378260c0a098d27ac206225db5e7d92b8c7c84ea7afccc86eeb513756bbd392
+  apt_snapshot: 20261104T212339Z
+images:
+  herdr:
+    repository: ghcr.io/jlaska/herdrnetes-herdr
+    containerfile: platform/images/herdr/Containerfile
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000001
+    status: placeholder
+  herdr-sshd:
+    repository: ghcr.io/jlaska/herdrnetes-herdr-sshd
+    containerfile: platform/images/herdr/remote/Containerfile
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000002
+    status: placeholder

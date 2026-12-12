@@ -1,0 +1,10 @@
+# Production namespace (a production name, never an experiment name). The kustomize `namespace:` field in kustomization.yaml
+# is the single place the name is set; keep this object's name equal to it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: herdrnetes
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

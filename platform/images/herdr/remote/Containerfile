@@ -1,0 +1,47 @@
+# Remote-access sidecar image: credential-free sshd that runs the SAME pinned Herdr binary as the server image
+# (same HERDR_VERSION and HERDR_SHA256), behind the refusal shim. Build context: the REPOSITORY ROOT.
+#   podman build -f platform/images/herdr/remote/Containerfile -t <registry>/herdrnetes-herdr-sshd .
+# No scp, sftp-server or ssh client is installed. The sshd configuration is NOT in the image (ConfigMap in the component).
+# provenance: base, snapshot and Herdr digests copied from platform/images/herdr/Containerfile (must stay equal; tests enforce it)
+
+ARG APT_SNAPSHOT=20261104T212339Z
+
+FROM docker.io/library/debian:trixie-slim@sha256:7378260c0a098d27ac206225db5e7d92b8c7c84ea7afccc86eeb513756bbd392 AS fetch
+ARG APT_SNAPSHOT
+run set -eu; \
+    printf 'Types: deb\nURIs: http://snapshot.debian.org/archive/debian/%s\nSuites: trixie trixie-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n\nTypes: deb\nURIs: http://snapshot.debian.org/archive/debian-security/%s\nSuites: trixie-security\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n' "$APT_SNAPSHOT" "$APT_SNAPSHOT" >/etc/apt/sources.list.d/debian.sources; \
+    apt-get -o Acquire::Check-Valid-Until=false update; \
+    apt-get install -y --no-install-recommends ca-certificates curl; \
+    rm -rf /var/lib/apt/lists/*
+ARG HERDR_VERSION=0.9.5
+ARG HERDR_SHA256=14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d
+run set -eu; \
+    curl -fsSLo /herdr "https://github.com/herdrdev/herdr/releases/download/v${HERDR_VERSION}/herdr-linux-x86_64"; \
+    echo "${HERDR_SHA256}  /herdr" | sha256sum -c -; \
+    chmod 0755 /herdr
+
+FROM docker.io/library/debian:trixie-slim@sha256:7378260c0a098d27ac206225db5e7d92b8c7c84ea7afccc86eeb513756bbd392
+ARG APT_SNAPSHOT
+ARG HERDR_VERSION=0.9.5
+run set -eu; \
+    printf 'Types: deb\nURIs: http://snapshot.debian.org/archive/debian/%s\nSuites: trixie trixie-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n\nTypes: deb\nURIs: http://snapshot.debian.org/archive/debian-security/%s\nSuites: trixie-security\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n' "$APT_SNAPSHOT" "$APT_SNAPSHOT" >/etc/apt/sources.list.d/debian.sources; \
+    apt-get -o Acquire::Check-Valid-Until=false update; \
+    apt-get install -y --no-install-recommends openssh-server tini; \
+    rm -f /usr/lib/openssh/sftp-server /usr/bin/scp /usr/bin/sftp /usr/bin/ssh /usr/bin/ssh-add /usr/bin/ssh-agent /usr/bin/ssh-keyscan /etc/ssh/ssh_host_*_key* ; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt /var/log/apt /var/log/dpkg.log
+# The real binary is NOT on PATH; only the shim directory is (sshd SetEnv PATH in the component's sshd_config).
+COPY --from=fetch /herdr /opt/herdr/herdr.real
+COPY platform/images/herdr/remote/herdr-shim /opt/herdr-shim/herdr
+run chmod 0755 /opt/herdr-shim/herdr /opt/herdr/herdr.real \
+ && groupadd -g 1000 herdr && useradd -u 1000 -g 1000 -d /nonexistent -s /bin/sh -M herdr \
+ && mkdir -p /run/sshd \
+ && mkdir -p /usr/share/herdrnetes \
+ && { echo "herdr=${HERDR_VERSION}"; echo "herdr_sha256=$(sha256sum /opt/herdr/herdr.real | cut -d' ' -f1)"; \
+      dpkg-query -W -f='deb ${Package}=${Version}\n'; } >/usr/share/herdrnetes/manifest.txt
+
+LABEL org.opencontainers.image.source="https://github.com/jlaska/herdrnetes" \
+      org.opencontainers.image.description="Herdr remote-access sshd sidecar (credential-free)" \
+      io.herdrnetes.herdr.version="${HERDR_VERSION}"
+
+USER 1000:1000
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/sbin/sshd", "-D", "-e", "-f", "/etc/herdr-sshd/sshd_config"]
