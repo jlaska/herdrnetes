@@ -14,17 +14,26 @@ Owned by workstream A; changed only by a PR that names every consumer. Design: [
 | 5 | unknown | State could not be determined (fails closed; refused exactly like 4) |
 | 6 | gateway | Gateway or authentication failure |
 | 7 | partial | Partial failure; the cleanup list is printed |
+| 8 | unhealthy | `hn status` reports one or more unhealthy rows (7 stays partial failure) |
 | 13 | auth-failed | Passed through only from `hn-attach`; `hn` never generates 13 itself |
 
-`hn status` returns non-zero (named row on stdout) for a missing registration, a cross-wired pane or `hn-attach` rc 13.
+`hn status` returns 8 (named row on stdout) for a missing registration, a cross-wired pane or `hn-attach` rc 13.
 
 ## `hn-attach`
 
-| Code | Meaning |
-| --- | --- |
-| 10 | Sandbox did not become attachable within the retry window |
-| 11 | Sandbox identity differs from the registration (restarted or replaced): refuse, do not attach |
-| 12 | Invalid argument or sandbox name (fails `names.tsv`) |
-| 13 | `auth_failed`: gateway login failed; no silent retry |
+Verified against the proven prototype script (header comment and the `finish`/`exit` call sites) and its tests; the sh implementation here is workstream E (pending).
 
-Provenance: copy-then-rework of the stage-d hn-attach contract (exit codes 10/11/12/13) recorded in the design document.
+| Code | Meaning | Herdr resume released |
+| --- | --- | --- |
+| 0 | Detach (normal end of the attach session) | yes |
+| 2 | Usage or validation failure: bad argument count, invalid expected-start value, invalid sandbox name (fails `names.tsv`) or workspace, unusable state directory | no |
+| 3 | Baseline identity unavailable (cannot read `main_process_started_at_ms`), including baseline retries exhausted | no |
+| 10 | Terminal: the sandbox main process has exited or is in a terminal phase | yes |
+| 11 | Identity changed: the main process start time differs from the registered baseline (restarted or replaced); refuse, never attach | yes |
+| 12 | Retries exhausted (the retry budget for an interruption ran out) | yes |
+| 13 | `auth_failed`: gateway login failed or timed out; no silent retry. Orchestrator decision (FIND-113): `Unauthenticated` at `sandbox get` is also 13 | yes |
+| 127 | Internal ssh shim: no `ssh` in PATH | n/a |
+| 129 / 143 | SIGHUP / SIGTERM (128+N): NOT released, the saved Herdr resume survives | no |
+| 130 | SIGINT (user cancel) | yes |
+
+Provenance: carried over from the earlier attach prototype; see the design document.

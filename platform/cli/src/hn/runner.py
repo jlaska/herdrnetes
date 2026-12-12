@@ -12,6 +12,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from .mutation import is_mutating as _is_mutating
+
 DEFAULT_TIMEOUT_S = 120.0
 
 
@@ -33,69 +35,32 @@ class SubprocessRunner:
         self._env = dict(env) if env is not None else None
 
     def run(self, argv: Sequence[str], *, timeout: float | None = None, stdin: str | None = None) -> Result:
+        effective = timeout if timeout is not None else DEFAULT_TIMEOUT_S
         try:
             p = subprocess.run(
                 list(argv),
                 input=stdin,
+                stdin=subprocess.DEVNULL if stdin is None else None,
                 capture_output=True,
                 text=True,
-                timeout=timeout if timeout is not None else DEFAULT_TIMEOUT_S,
+                encoding="utf-8",
+                errors="replace",
+                timeout=effective,
                 env=self._env if self._env is not None else os.environ.copy(),
                 check=False,
             )
         except FileNotFoundError as e:
             return Result(127, "", f"{argv[0]}: {e.strerror}")
         except subprocess.TimeoutExpired:
-            return Result(124, "", f"timeout after {timeout}s: {argv[0]}")
+            return Result(124, "", f"timeout after {effective}s: {argv[0]}")
+        except OSError as e:  # PermissionError, exec format error, ...
+            return Result(126, "", f"{argv[0]}: {e.strerror or e}")
         return Result(p.returncode, p.stdout, p.stderr)
 
 
-# Verbs that change state. Matches the stub's classification (tests/stubs/_stub.py).
-_MUTATING_PAIRS = {
-    ("sandbox", "create"), ("sandbox", "delete"), ("provider", "create"), ("provider", "delete"),
-    ("provider", "update"), ("pane", "create"), ("pane", "close"), ("pane", "report-agent"),
-    ("workspace", "create"), ("workspace", "close"),
-}
-_MUTATING_KUBECTL = {"apply", "create", "delete", "patch", "replace", "scale", "annotate", "label", "edit"}
-_GLOBAL_WITH_VALUE = {"-g", "--gateway", "-n", "--namespace", "--workspace", "--context", "-w"}
-_READONLY_EXEC = {"cat", "ls", "test", "stat", "find", "hn-probe", "head", "wc", "true"}
-_READONLY_GIT = {"status", "rev-list", "for-each-ref", "ls-remote", "log", "rev-parse", "diff", "show", "branch",
-                 "remote"}
-
-
 def is_mutating(argv: Sequence[str]) -> bool:
-    """Classify an argv as state-changing (conservative: unknown exec counts as mutating)."""
-    if not argv:
-        return False
-    tool = os.path.basename(argv[0])
-    words: list[str] = []
-    i = 1
-    while i < len(argv) and len(words) < 2 and argv[i] != "--":
-        a = argv[i]
-        if a in _GLOBAL_WITH_VALUE:
-            i += 2
-            continue
-        if not a.startswith("-"):
-            words.append(a)
-        i += 1
-    if tool == "kubectl":
-        if words and words[0] in _MUTATING_KUBECTL:
-            return True
-        if words and words[0] != "exec":
-            return False
-    elif (len(words) == 2 and (words[0], words[1]) in _MUTATING_PAIRS):
-        return True
-    if "exec" in words:
-        cmd = list(argv[list(argv).index("--") + 1:]) if "--" in argv else []
-        if not cmd:
-            return True
-        if cmd[0] == "git":
-            sub = cmd[1] if len(cmd) > 1 else ""
-            if sub == "stash" and cmd[2:3] == ["list"]:
-                return False
-            return sub not in _READONLY_GIT
-        return os.path.basename(cmd[0]) not in _READONLY_EXEC
-    return False
+    """Allowlist classifier shared with the replay stubs: only known read verbs are non-mutating."""
+    return _is_mutating(argv)
 
 
 @dataclass

@@ -18,7 +18,7 @@ members = ["platform/cli"]
 dev = ["hn", "pytest>=8", "ruff>=0.8", "mypy>=1.13"]
 
 [tool.pytest.ini_options]
-testpaths = ["platform/cli/tests", "tests", "tools/tests"]
+testpaths = ["platform/cli/tests", "platform/attach/tests", "platform/images", "tests", "tools/tests"]
 addopts = "-ra"
 pythonpath = ["tools", "platform/cli/tests"]
 
@@ -34,3 +34,6 @@ ignore = ["E501"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
+files = ["platform/cli/src", "tools", "tests/stubs"]
+mypy_path = ["platform/cli/src", "tools"]
+exclude = ["tools/tests/"]

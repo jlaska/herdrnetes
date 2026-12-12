@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import tomllib
+import urllib.parse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,10 +14,14 @@ from typing import Any
 from .naming import PREFIX
 
 DEFAULT_CONFIG_PATH = "~/.config/herdrnetes/config.toml"
-DIGEST_RE = re.compile(r"[^\s@:]+(?::\d+)?(?:/[^\s@:]+)*@sha256:[0-9a-f]{64}")
+DIGEST_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
+IDENT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+TARGET_RE = re.compile(r"(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9._-]*")
 DEFAULT_ALLOWED_FLAGS = ("--workspace", "--name", "--from", "--provider")
 # refused unless [create] allow_driver_config = true (#121, #112)
 FORBIDDEN_FLAGS = ("--driver-config", "--upload", "--policy", "--expose", "--forward", "--editor")
+# allowed_flags may only name flags from this set (exact match: no abbreviations, no suffix forms)
+KNOWN_CREATE_FLAGS = frozenset(DEFAULT_ALLOWED_FLAGS) | frozenset(FORBIDDEN_FLAGS)
 
 
 class ConfigError(ValueError):
@@ -68,6 +73,24 @@ def _str(t: Mapping[str, Any], key: str, where: str, required: bool = False) -> 
     return v
 
 
+def check_ident(value: str, where: str, pattern: re.Pattern[str] = IDENT_RE) -> str:
+    if pattern.fullmatch(value) is None:
+        raise ConfigError(f"{where}: {value!r} is not a valid identifier ({pattern.pattern})")
+    return value
+
+
+def check_https_url(url: str, where: str) -> str:
+    try:
+        u = urllib.parse.urlsplit(url)
+        host, user, pw = u.hostname, u.username, u.password
+    except ValueError as e:
+        raise ConfigError(f"{where}: not a valid URL: {e}") from e
+    if (u.scheme != "https" or not host or user is not None or pw is not None or "@" in u.netloc
+            or any(c.isspace() or ord(c) < 32 for c in url)):
+        raise ConfigError(f"{where}: must be an https:// URL without credentials, got {url!r}")
+    return url
+
+
 def check_digest(image: str, where: str = "image") -> str:
     if not DIGEST_RE.fullmatch(image):
         raise ConfigError(f"{where}: image must be pinned by digest (name@sha256:<64 hex>), got {image!r}")
@@ -79,8 +102,10 @@ def parse(data: Mapping[str, Any]) -> Config:
     workspace = _str(gw, "workspace", "gateway", True)
     gateway_name = _str(gw, "name", "gateway", True)
     assert workspace is not None and gateway_name is not None
-    if workspace == "default":
+    if workspace.strip().lower() == "default":
         raise ConfigError("gateway.workspace must not be 'default' (the CLI silently falls back to it)")
+    check_ident(workspace, "gateway.workspace")
+    check_ident(gateway_name, "gateway.name")
     naming = _table(data, "naming")
     prefix = _str(naming, "prefix", "naming") or PREFIX
     if prefix != PREFIX:
@@ -102,7 +127,9 @@ def parse(data: Mapping[str, Any]) -> Config:
     if not isinstance(flags_raw, list) or not all(isinstance(f, str) and f.startswith("--") for f in flags_raw):
         raise ConfigError("create.allowed_flags must be a list of long flags")
     for f in flags_raw:
-        if any(f == b or f.startswith(b + "-") or f.startswith(b + "=") for b in FORBIDDEN_FLAGS) and not allow_dc:
+        if f not in KNOWN_CREATE_FLAGS:
+            raise ConfigError(f"create.allowed_flags: unknown create flag {f!r}")
+        if f in FORBIDDEN_FLAGS and not allow_dc:
             raise ConfigError(f"create.allowed_flags: {f} requires create.allow_driver_config = true")
     repos: dict[str, RepoConfig] = {}
     for alias, rt in _table(data, "repos").items():
@@ -110,10 +137,12 @@ def parse(data: Mapping[str, Any]) -> Config:
             raise ConfigError(f"repos.{alias} must be a table")
         url = _str(rt, "url", f"repos.{alias}", True)
         assert url is not None
-        if not url.startswith("https://"):
-            raise ConfigError(f"repos.{alias}.url must be https://")
-        repos[alias] = RepoConfig(url, _str(rt, "default_branch", f"repos.{alias}") or "main",
-                                  _str(rt, "credential", f"repos.{alias}"))
+        check_ident(alias, f"repos.{alias}")
+        check_https_url(url, f"repos.{alias}.url")
+        cred = _str(rt, "credential", f"repos.{alias}")
+        if cred is not None:
+            check_ident(cred, f"repos.{alias}.credential")
+        repos[alias] = RepoConfig(url, _str(rt, "default_branch", f"repos.{alias}") or "main", cred)
     delete = _table(data, "delete")
     roots = delete.get("scan_roots", ["/sandbox"])
     if not isinstance(roots, list) or not all(isinstance(r, str) and r.startswith("/") for r in roots):
@@ -122,11 +151,21 @@ def parse(data: Mapping[str, Any]) -> Config:
     if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0:
         raise ConfigError("delete.probe_timeout_s must be a positive integer")
     ident = _table(data, "identity")
+    h_target, h_ns, h_pod = _str(herdr, "target", "herdr"), _str(herdr, "namespace", "herdr"), _str(herdr, "pod", "herdr")
+    inference = _str(providers, "inference", "providers")
+    if h_target is not None:
+        check_ident(h_target, "herdr.target", TARGET_RE)
+    if h_ns is not None:
+        check_ident(h_ns, "herdr.namespace")
+    if h_pod is not None:
+        check_ident(h_pod, "herdr.pod")
+    if inference is not None:
+        check_ident(inference, "providers.inference")
     return Config(
         gateway_name=gateway_name, workspace=workspace, prefix=prefix, herdr_access=access,
-        herdr_target=_str(herdr, "target", "herdr"), herdr_namespace=_str(herdr, "namespace", "herdr"),
-        herdr_pod=_str(herdr, "pod", "herdr") or "herdr-0", agent_image=agent,
-        inference_provider=_str(providers, "inference", "providers"), repos=repos,
+        herdr_target=h_target, herdr_namespace=h_ns,
+        herdr_pod=h_pod or "herdr-0", agent_image=agent,
+        inference_provider=inference, repos=repos,
         allowed_flags=tuple(flags_raw), allow_driver_config=allow_dc, scan_roots=tuple(roots),
         probe_timeout_s=timeout, operator_principal=_str(ident, "operator_principal", "identity"),
         herdr_principal=_str(ident, "herdr_principal", "identity"),
@@ -147,12 +186,16 @@ def load(path: str | os.PathLike[str] | None = None, env: Mapping[str, str] | No
 
 
 def check_create_argv(cfg: Config, argv: Sequence[str]) -> None:
-    """Refuse any create flag not in cfg.allowed_flags (the create-form guard, design 3.4)."""
+    """Refuse any option token not in cfg.allowed_flags (the create-form guard, design 3.4).
+
+    Every token starting with `-` before `--` must be an allowed long flag (`--flag` or `--flag=value`);
+    short flags and anything unknown are refused. Values that start with `-` are refused too.
+    """
     allowed = set(cfg.allowed_flags)
     for a in argv:
         if a == "--":
             return
-        if a.startswith("--"):
+        if a.startswith("-"):
             flag = a.split("=", 1)[0]
             if flag not in allowed:
                 raise ConfigError(f"create flag {flag} is not allowed by config")

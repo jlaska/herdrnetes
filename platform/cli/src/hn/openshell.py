@@ -6,19 +6,25 @@ import json
 import re
 from dataclasses import dataclass
 
+from .errors import ParseError
+from .naming import ATTACH_RE
 from .runner import Result
 
-
-class ParseError(ValueError):
-    """Output did not have the expected live shape; callers treat this as 'unknown' and fail closed."""
+__all__ = ["ParseError"]  # re-exported: the historical import location
 
 
 @dataclass(frozen=True)
 class SandboxInfo:
-    name: str
+    """Only phase, exit_code and main_process_started_at_ms are live-proven keys; name may be absent.
+
+    `main_process_started_at_ms` is None (unknown) while the sandbox is not Ready; for a Ready
+    sandbox it is required.
+    """
+
+    name: str | None
     phase: str
     exit_code: int | None
-    main_process_started_at_ms: int
+    main_process_started_at_ms: int | None
 
 
 @dataclass(frozen=True)
@@ -54,25 +60,47 @@ def parse_sandbox_get(text: str) -> SandboxInfo:
     if not isinstance(d, dict):
         raise ParseError("sandbox get: expected a JSON object")
     name, phase, ms, code = d.get("name"), d.get("phase"), d.get("main_process_started_at_ms"), d.get("exit_code")
-    if not isinstance(name, str) or not isinstance(phase, str) or not phase:
-        raise ParseError("sandbox get: missing name/phase")
-    if not isinstance(ms, int) or isinstance(ms, bool):
-        raise ParseError("sandbox get: main_process_started_at_ms missing or not an integer")
-    if code is not None and (not isinstance(code, int) or isinstance(code, bool)):
+    if not isinstance(phase, str) or not phase:
+        raise ParseError("sandbox get: missing phase")
+    if name is not None and not isinstance(name, str):
+        raise ParseError("sandbox get: name must be a string")
+    if ms is None:
+        if phase == "Ready":
+            raise ParseError("sandbox get: a Ready sandbox must report main_process_started_at_ms")
+    elif type(ms) is not int:
+        raise ParseError("sandbox get: main_process_started_at_ms must be an integer")
+    if code is not None and type(code) is not int:
         raise ParseError("sandbox get: exit_code must be an integer or null")
     return SandboxInfo(name, phase, code, ms)
 
 
+KNOWN_PHASES = frozenset({"Ready", "Provisioning", "Pending", "Error", "Terminating", "Deleting", "Unknown", "Starting"})
+_NAME_ANY = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
+_PHASE_ANY = re.compile(r"[A-Z][A-Za-z]*")
+
+
 def parse_sandbox_list(text: str) -> list[SandboxRow]:
-    """Optional `NAME [PHASE]` header, then one row per sandbox, first field the name."""
-    rows: list[SandboxRow] = []
+    """A `NAME PHASE` table (header required unless every row is `<hn name> <known phase>`), or no output.
+
+    Any other line (Error:, Warning:, free text) is rejected: a listing that cannot be recognised as a
+    table must not be read as "no sandboxes".
+    """
     lines = [ln.split() for ln in text.splitlines() if ln.strip()]
-    if lines and lines[0][0] == "NAME":
+    header = bool(lines) and lines[0][:2] == ["NAME", "PHASE"]
+    if header:
         lines = lines[1:]
+    rows: list[SandboxRow] = []
     for f in lines:
-        if f[0].lower().startswith(("error", "warning")) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", f[0]):
+        if len(f) < 2:
             raise ParseError(f"sandbox list: unexpected line {' '.join(f)!r}")
-        rows.append(SandboxRow(f[0], f[1] if len(f) > 1 else None))
+        name, phase = f[0], f[1]
+        if header:
+            ok = _NAME_ANY.fullmatch(name) is not None and _PHASE_ANY.fullmatch(phase) is not None
+        else:
+            ok = len(f) == 2 and ATTACH_RE.fullmatch(name) is not None and phase in KNOWN_PHASES
+        if not ok:
+            raise ParseError(f"sandbox list: unexpected line {' '.join(f)!r}")
+        rows.append(SandboxRow(name, phase))
     return rows
 
 

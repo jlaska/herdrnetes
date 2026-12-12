@@ -1,1 +1,1 @@
--o json
+-o json re:hn-[a-z0-9-]{1,16}

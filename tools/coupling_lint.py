@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Experiment-coupling lint: product code must not depend on, or carry names from, experiments/.
 
-Scans platform/, deploy/ and tests/ under ROOT (default: repository root). Forbidden:
-a path reference to `experiments/`, and the tokens exp00[0-9], exp008d, E1_*, and the word RUN.
-Exempt: tests/fixtures/PROVENANCE.md, and lines that are provenance comments, i.e. a comment
-marker followed by `provenance:` (`# provenance: copied from <source> @ <commit>`).
+Scans platform/, deploy/ and tests/ under ROOT (default: repository root). Forbidden (case-insensitive):
+exp[-_ ]?0<digits>[letter] (exp008d, exp-009, EXP 006 ...), the words experiment(s), stage-d; and
+(case-sensitive) E1_ and the word RUN. Exempt: tests/fixtures/PROVENANCE.md; comment-only lines of the
+form `<comment marker> provenance: ...`; and, in Containerfile*/Dockerfile*, line-leading `RUN ` instructions.
 Exit 0 clean, 1 findings, 2 usage.
 """
 from __future__ import annotations
@@ -16,8 +16,10 @@ from pathlib import Path
 SCAN_DIRS = ("platform", "deploy", "tests")
 EXEMPT_FILES = {"tests/fixtures/PROVENANCE.md"}
 SKIP_PARTS = {".venv", "__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", "node_modules"}
-FORBIDDEN = re.compile(r"experiments/|exp00[0-9]|exp008d|E1_|\bRUN\b")
-PROVENANCE = re.compile(r"(?:#|//|<!--|;)\s*provenance:", re.IGNORECASE)
+FORBIDDEN_CI = re.compile(r"exp[-_ ]?0\d+[a-z]?|\bexperiments?\b|stage-d", re.IGNORECASE)
+FORBIDDEN_CS = re.compile(r"\bE1_|\bRUN\b")
+PROVENANCE = re.compile(r"\s*(?:#|//|<!--|;)\s*provenance:", re.IGNORECASE)
+CONTAINER_RUN = re.compile(r"\s*RUN\s")
 
 
 def scan(root: Path) -> list[str]:
@@ -36,9 +38,12 @@ def scan(root: Path) -> list[str]:
                 text = p.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
                 continue
+            container = p.name.startswith(("Containerfile", "Dockerfile"))
             for n, line in enumerate(text.splitlines(), 1):
-                m = FORBIDDEN.search(line)
-                if m and not PROVENANCE.search(line):
+                if PROVENANCE.match(line):
+                    continue
+                m = FORBIDDEN_CI.search(line) or (None if container and CONTAINER_RUN.match(line) else FORBIDDEN_CS.search(line))
+                if m:
                     findings.append(f"{rel}:{n}: forbidden reference {m.group(0)!r}")
     return findings
 

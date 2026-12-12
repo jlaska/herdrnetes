@@ -97,7 +97,7 @@ be determined (fail closed). Herdr's role-`user` identity is accepted residual r
 ### 3.1 Sandbox naming (P)
 Gateway limit 19 (FIND-107); `hn-attach` rule is generalized to `^<prefix>-[a-z0-9-]{1,<19-len(prefix)-1>}$` read from config/`contract/names.tsv`. Scheme: **`hn-<slug>-<id>`**, slug =
 alias lowercased, `[a-z0-9]` only, truncated to 8; id = 5 chars from `[a-z0-9]` (random, retried against `sandbox list` on collision) -> max 3+8+1+5 = 17 chars (2 spare). The name carries no run id;
-role/repo metadata lives in Herdr workspace/pane titles and in a labels file in the sandbox, not in the name. `contract/names.tsv` is the single list of valid/invalid names; hn (Python) and hn-attach (sh) both pass it.
+role/repo metadata lives in Herdr workspace/pane titles and in a labels file in the sandbox, not in the name. `contract/names.tsv` is the single list of valid/invalid names; hn (Python) passes it now, and the hn-attach (sh) consumer is pending workstream E.
 
 ### 3.2 Commands and mapping
 | Command | Behaviour | OpenShell/K8s/Herdr calls |
@@ -112,6 +112,8 @@ role/repo metadata lives in Herdr workspace/pane titles and in a labels file in 
 Exit codes (contract/exit-codes.md): 0 ok; 2 usage/config; 3 identity/guard refusal; 4 deletion protection refused (work at risk); 5 unknown state (fail closed); 6 gateway/auth failure; 7 partial failure (cleanup list printed); 13 passthrough only for hn-attach.
 
 ### 3.3 Deletion-protection algorithm (P; fails closed)
+Provenance of the rules: refusing on dirty tree, untracked files, unpushed commits and unknown state, and the `--discard-unpushed-work` override, are owner-specified (REQ-015); stash and in-progress merge/rebase refusal and the `--confirm <name>` requirement are orchestrator defaults. Untracked files count as at risk (the probe reports `untracked`; any non-zero value refuses). A detached HEAD's unique commits count as unpushed.
+
 Probe `hn-probe` (POSIX sh + git, in the agent image, run by `sandbox exec`, read-only, emits one JSON document matching `contract/probe-schema.json`, `schema_version` first):
 1. Discover repos: `find <scan_roots> -maxdepth 4 -name .git` (dir or file for worktrees), plus the hydrated repo recorded in `/sandbox/.hn/repos`. Missing recorded repo path = `unknown`.
 2. Per repo: `git status --porcelain=v2 --branch --untracked-files=all` (dirty = any staged/unstaged/untracked line; ignored files excluded, listed by count only); `git stash list` (non-empty = at risk); in-progress merge/rebase/cherry-pick markers (at risk).
@@ -192,7 +194,7 @@ Orchestrator defaults (2026-12-12) are adopted for implementation; each is rever
 | 3 | Name prefix `hn`; scheme `hn-<slug8>-<id5>`. Gateway workspace and Kubernetes namespace are configuration or overlay values with **no default baked into code**; examples use the placeholder `herdrnetes`. Never `exp008d`, never `default`. | orchestrator default 2026-12-12, reversible, owner may override |
 | 4 | Retention path: per-sandbox PVC plus Git push plus push-before-delete (Option A, ADR-0002 decision 5); no `allow_driver_config` in the MVP (#112). | orchestrator default 2026-12-12, reversible, owner may override |
 | 5 | Git credential mechanism: default (a), a per-sandbox provider holding a single-repo fine-grained token with an expiry recorded per #102. Pending one owner-authorized live spike proving proxy substitution for git; fallback is credential-helper delivery with the exposure documented. Alternatives: GitHub App issuer (EXP-004), agent-readable env token. | **owner decision** (default (a) pending a live spike) |
-| 6 | Delete override: `--discard-unpushed-work --confirm <exact name>`; unknown or unprobeable state is refused unless the same override; a local audit line is sufficient. | orchestrator default 2026-12-12, reversible, owner may override |
+| 6 | Delete override. **Owner-specified (REQ-015):** deletion is refused for uncommitted changes, untracked files, unpushed commits and undeterminable state (fail closed), and discarding requires the explicit `--discard-unpushed-work` flag. **Orchestrator defaults (for owner confirmation):** stashes and in-progress merge/rebase also refuse; the override additionally needs `--confirm <exact name>`; unknown or unprobeable state is refused unless the same override; a local audit line is sufficient. | owner-specified core; orchestrator default 2026-12-12 for the rest, reversible, owner may override |
 | 7 | Remote access transport (#25): evaluate Tailscale SSH to a sidecar first with a `herdr` PATH shim; the live stage changes the StatefulSet and tailnet routing. | **owner decision** (live stage) |
 | 8 | Herdr identity stays role `user` and node-wide `ptrace_scope=1` stays for the MVP. | already in the Definition of MVP done; **owner confirms** |
 | 9 | Workflow files from `deploy/ci-proposed/` and image publication are installed and performed by the owner (the agent token has no `workflow` scope); Argo sync is manual for the first deployment. | **owner decision** |

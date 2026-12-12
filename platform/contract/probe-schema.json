@@ -2,33 +2,34 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.invalid/herdrnetes/probe-schema.json",
   "title": "hn-probe output (deletion protection probe)",
+  "description": "Strict: every key below is required unless marked optional; unknown keys are refused. A missing or mistyped key makes the probe result unusable (hn.repo.parse_probe raises ParseError) and deletion is refused (unknown).",
   "type": "object",
-  "required": ["schema_version", "complete", "repos"],
+  "required": ["schema_version", "complete", "git_available", "recorded_repos", "unmanaged_files", "repos"],
   "additionalProperties": false,
   "properties": {
     "schema_version": { "const": 1 },
     "complete": { "type": "boolean", "description": "true only if the probe ran to the end" },
     "git_available": { "type": "boolean" },
-    "recorded_repos": { "type": "array", "items": { "type": "string" }, "description": "paths listed in /sandbox/.hn/repos" },
+    "recorded_repos": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "paths listed in /sandbox/.hn/repos; each must also appear in repos (trailing slashes ignored)" },
     "unmanaged_files": { "type": "integer", "minimum": 0 },
     "repos": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["path", "dirty", "unpushed", "stash", "in_progress"],
+        "required": ["path", "branch", "dirty", "untracked", "ignored", "unpushed", "has_remote", "remote_verified", "stash", "in_progress"],
         "additionalProperties": false,
         "properties": {
-          "path": { "type": "string" },
+          "path": { "type": "string", "minLength": 1 },
           "branch": { "type": ["string", "null"], "description": "null for a detached HEAD" },
-          "dirty": { "type": "boolean" },
-          "untracked": { "type": "integer", "minimum": 0 },
+          "dirty": { "type": "boolean", "description": "any staged or unstaged change" },
+          "untracked": { "type": "integer", "minimum": 0, "description": "untracked files (not ignored); any is at risk" },
           "ignored": { "type": "integer", "minimum": 0 },
-          "unpushed": { "type": "integer", "minimum": 0, "description": "commits not reachable from any remote-tracking ref" },
+          "unpushed": { "type": ["integer", "null"], "minimum": 0, "description": "commits not reachable from any remote-tracking ref, counting HEAD when detached; null = unknown (never clean)" },
           "has_remote": { "type": "boolean" },
-          "remote_verified": { "type": "boolean" },
+          "remote_verified": { "type": "boolean", "description": "true only if the remote was contacted; informational, never a reason to treat unpushed work as safe" },
           "stash": { "type": "integer", "minimum": 0 },
           "in_progress": { "type": "boolean", "description": "merge, rebase or cherry-pick in progress" },
-          "error": { "type": ["string", "null"] }
+          "error": { "type": ["string", "null"], "description": "optional; any non-null value is at risk" }
         }
       }
     }

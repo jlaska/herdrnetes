@@ -74,3 +74,55 @@ def test_session_fixture_has_default_and_named_workspace() -> None:
     names = [w["custom_name"] for w in d["workspaces"]]
     assert names[0] is None and names[1] == "herdrnetes"
     assert "agent_resume" not in json.dumps(d["workspaces"][0])  # FIND-111: registrations are not in workspaces[0]
+
+
+def test_unknown_verb_logged_as_unknown_mutating(tmp_path: Path) -> None:
+    log = tmp_path / "l"
+    run("openshell", "sandbox", "frobnicate", log=log)
+    run("openshell", "gateway", "login", scenario="rejected", log=log)
+    run("kubectl", "rollout", "restart", "sts/x", log=log)
+    lines = log.read_text().splitlines()
+    assert [ln.split()[1] for ln in lines] == ["MUTATING=?", "MUTATING=1", "MUTATING=1"]
+    assert run("openshell", "gateway", "login", scenario="rejected").returncode == 1
+
+
+@pytest.mark.parametrize("argv", [("..", "x"), ("sandbox", "../../etc"), ("a/b", "c"), ("SANDBOX", "get"), ("../evil", "x")])
+def test_verb_path_parts_sanitised(argv: tuple[str, ...], tmp_path: Path) -> None:
+    # fixtures that a path-forming verb WOULD reach if it were not sanitised
+    for rel in ("openshell/a/b-c.default.rc", "evil-x.default.rc", "openshell/../evil-x.default.rc",
+                "openshell/sandbox-../../etc.default.rc"):
+        q = tmp_path / rel
+        q.parent.mkdir(parents=True, exist_ok=True)
+        q.write_text("0")
+    assert run("openshell", *argv, fixtures=tmp_path).returncode == 97
+
+
+def test_bad_scenario_name_refused(tmp_path: Path) -> None:
+    d = tmp_path / "openshell" / "profile-list..."
+    d.mkdir(parents=True)
+    (d / "x.rc").write_text("0")
+    assert run("openshell", "profile", "list", scenario="../x", fixtures=tmp_path).returncode == 97
+
+
+def test_args_pins_name_pattern() -> None:
+    ok = run("openshell", "sandbox", "get", "-o", "json", "hn-repo-ab12c", scenario="ready")
+    assert ok.returncode == 0
+    for name in ("exp-bad-name", "hn-repo-ab12c-too-long-name", "HN-x"):
+        r = run("openshell", "sandbox", "get", "-o", "json", name, scenario="ready")
+        assert r.returncode == 97, name
+
+
+def test_per_sandbox_scenarios_for_same_verb() -> None:
+    sc = "sandbox-get@hn-repo-ab12c=ready,sandbox-get@hn-docs-q7r8s=error"
+    a = run("openshell", "sandbox", "get", "-o", "json", "hn-repo-ab12c", scenarios=sc)
+    b = run("openshell", "sandbox", "get", "-o", "json", "hn-docs-q7r8s", scenarios=sc)
+    assert '"Ready"' in a.stdout and '"Error"' in b.stdout
+    c = run("openshell", "sandbox", "get", "-o", "json", "hn-other-zzzzz", scenarios=sc)  # no entry: default scenario
+    assert c.returncode == 97
+
+
+def test_unauthenticated_and_login_rejected_fixtures() -> None:
+    r = run("openshell", "sandbox", "get", "-o", "json", "hn-repo-ab12c", scenario="unauthenticated")
+    assert r.returncode == 1 and "Unauthenticated" in r.stderr and r.stdout == ""
+    r = run("openshell", "gateway", "login", scenario="rejected")
+    assert r.returncode == 1 and "authentication failed" in r.stderr
