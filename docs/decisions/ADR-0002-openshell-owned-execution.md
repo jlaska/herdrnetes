@@ -238,7 +238,7 @@ interface, and a provider owns the inference credential.** Workspace ownership i
     and decision 3 are superseded in part. Decision 3 (shared workspace PVC) no
     longer applies to agents, which use per-sandbox PVCs; it still applies to Herdr-resident use and Herdr's state volume.
     ADR-0001 is marked superseded in part. REQ-004 (Agreed: one shared workspace PVC for the initial trusted implementation) is clarified, not removed, in [requirements](../requirements.md):
-    it scopes to the Herdr-resident trusted baseline; the amendment for the agent path is proposed there for owner review in this PR.
+    it scopes to the Herdr-resident trusted baseline; the amendment for the agent path was approved by the owner on 2026-12-12.
   - A workspace is owned by its sandbox. Unpushed work is lost on sandbox deletion, so operations must verify the push first.
   - `docs/architecture.md` and `docs/experiments/08-openshell-execution.md` reference this ADR (done 2026-12-12 with the acceptance).
 - **Risks:**

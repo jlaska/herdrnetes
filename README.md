@@ -6,7 +6,7 @@ Kubernetes-native Herdr workspaces with persistent sessions, GitOps lifecycle ma
 
 ## Objectives
 
-Host one unified Herdr server in Kubernetes, independent of any particular workstation. Preserve repository files, Herdr session state, and agent conversation history across application restarts and Argo CD image updates. The experiments began with trusted in-pod agents and a shared workspace PVC (ADR-0001). The target MVP runs each agent in its own OpenShell Kata sandbox that survives Herdr restarts and upgrades, with per-sandbox workspaces and Git push for durability (ADR-0002). Dynamic per-repository storage, least-privilege attachment and full-cluster recovery remain later work.
+Host one unified Herdr server in Kubernetes, independent of any particular workstation. Preserve repository files, Herdr session state, and agent conversation history across application restarts and Argo CD image updates. The experiments began with trusted in-pod agents and a shared workspace PVC (ADR-0001). The target MVP runs each agent in its own OpenShell Kata sandbox that survives Herdr restarts and upgrades, with per-sandbox workspaces and Git push for durability (ADR-0002). MVP completion (owner-approved definition, [roadmap](docs/roadmap.md)) also requires native remote Herdr access, scoped repository credential delivery, a platform CLI that hydrates repositories and refuses to delete unpushed work, and recovery of committed work in a fresh sandbox. Dynamic per-repository storage, least-privilege attachment and full-cluster recovery remain later work.
 
 ## Project navigation
 

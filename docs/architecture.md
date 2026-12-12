@@ -24,7 +24,7 @@ Herdr desktop/SSH clients
 
 Optional mobile/integration services: separate pods (namespace decision open)
 GitOps: Argo CD drives Herdr image and declarative configuration changes
-Operator path (today harness-driven; MVP tooling not designed): creates and deletes sandboxes
+Operator path (REQ-015): a reusable platform CLI (outside experiments/) creates, hydrates, lists, attaches and deletes sandboxes, refusing deletion of unpushed work; today experiments use harness-driven steps
 ```
 
 Ownership (DECIDED, ADR-0002): OpenShell owns the process, the agent owns the conversation, Herdr owns a disposable attachment and the user interface, a provider owns the inference credential, each sandbox owns its workspace. Herdr never creates, stops or deletes sandboxes; this holds by convention, not enforcement (OpenShell v0.1.9 role `user`; REQ-014 is Future, proposed).
@@ -65,7 +65,13 @@ One Herdr StatefulSet runs trusted shells and Claude/Codex agents in-pod, with p
 ## Scope: MVP, later hardening, research
 
 - **MVP build (DECIDED):** ADR-0002 as above. Herdr reattaching OpenShell Kata sandboxes with default PVCs plus Git push.
-- **Needed for a usable MVP but not yet designed or validated:** sandbox lifecycle tooling, repository hydration and Git credential delivery, gateway operations, push-before-delete discipline (see [requirements](requirements.md), "MVP scope").
+- **Required for MVP completion (owner-approved Definition of MVP done, 2026-12-12; not yet designed or validated), see [roadmap](roadmap.md):**
+  - Platform CLI as a reusable product component with no experiment-specific names, schemes, namespaces or harness imports (REQ-015; #121).
+  - Repository hydration, commit, push and recovery in a fresh sandbox after delete and recreate (REQ-016, REQ-003; #112).
+  - Deletion protection: `delete` refuses uncommitted changes, unpushed commits, untracked files or an undeterminable state (fail closed); discarding needs an explicit override flag such as `--discard-unpushed-work`; refusals are tested (REQ-016, REQ-015; #121).
+  - Scoped repository credential delivery per sandbox or repository, least privilege, never in images or Git (REQ-008; #26).
+  - Native remote Herdr access with no user-visible `kubectl` (REQ-007; #25).
+  - Gateway operations minimum: upgrade procedure and credential lifecycle (REQ-017; #123, #119). Standing audit and backup are hardening (#124).
 - **Later hardening (Future):** attach-only credential or broker (REQ-014, Alternative F; first an offline source study), Kata plus `ptrace_scope` restoration (REQ-013), optional thin Herdr plugin for UX.
 - **Later capability and research:** per-repository PVCs (REQ-010), hibernation and backup (EXP-007, REQ-012), rollback and larger N, remote and mobile access (EXP-003), reconciler. Plugin-owned lifecycle and a Herdr fork are rejected (ADR-0002).
 
