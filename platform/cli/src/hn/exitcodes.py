@@ -25,7 +25,8 @@ def sanitize(text: str) -> str:
 class HnError(Exception):
     """An expected refusal or failure: carries the exit code and the message shown to the operator."""
 
-    def __init__(self, rc: int, message: str) -> None:
+    def __init__(self, rc: int, message: str, leftovers: list[str] | None = None) -> None:
         super().__init__(message)
+        self.leftovers = leftovers or []
         self.rc = rc
         self.message = message

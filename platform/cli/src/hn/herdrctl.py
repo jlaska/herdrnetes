@@ -106,6 +106,14 @@ def parse_workspaces(text: str) -> list[Workspace]:
     return out
 
 
+class HalfPane(ParseError):
+    """A pane was created but a later step failed: the pane id is carried so the caller can list it for cleanup."""
+
+    def __init__(self, pane: str, message: str) -> None:
+        super().__init__(message)
+        self.pane = pane
+
+
 class Herdr:
     """Argv builder + thin client for the Herdr CLI, reached via `herdr.access` (remote: ssh, kubectl: exec).
 
@@ -174,13 +182,12 @@ class Herdr:
         else:
             pane = self._pane_id(self.cli("workspace", "create", "--label", label, "--no-focus"),
                                  ("result", "root_pane", "pane_id"))
-        r0 = self.cli("pane", "rename", pane, name)  # pane label = sandbox name; the alias is the workspace title
-        if r0.rc != 0:
-            raise ParseError(f"herdr pane rename failed: rc={r0.rc}: {r0.stderr.strip()[:160]}")
-        for step in (("send-text", pane, f"hn-attach {name} {int(started_ms)}"), ("send-keys", pane, "Enter")):
+        steps = (("rename", pane, name),  # pane label = sandbox name; the alias is the workspace title
+                 ("send-text", pane, f"hn-attach {name} {int(started_ms)}"), ("send-keys", pane, "Enter"))
+        for step in steps:
             r = self.cli("pane", *step)
             if r.rc != 0:
-                raise ParseError(f"herdr pane {step[0]} failed: rc={r.rc}: {r.stderr.strip()[:160]}")
+                raise HalfPane(pane, f"herdr pane {step[0]} failed: rc={r.rc}: {r.stderr.strip()[:160]}")
         return pane
 
     def close_pane(self, ref: str) -> None:

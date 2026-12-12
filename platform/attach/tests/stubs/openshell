@@ -9,6 +9,7 @@ echo "$*" >>"$SIM/os-calls"
 case "$1 $2" in
 "sandbox get")
   n=$(cat "$SIM/get-n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$SIM/get-n"
+  cat "$HOME"/../*.json >>"$SIM/state-at-get" 2>/dev/null
   if [ -s "$SIM/get-states" ]; then st=$(sed -n "${n}p" "$SIM/get-states"); [ -n "$st" ] || st=$(tail -n 1 "$SIM/get-states")
   else st=$(cat "$SIM/state-now"); fi
   [ "$st" = fail ] && { echo "Error: transport error" >&2; exit 1; }

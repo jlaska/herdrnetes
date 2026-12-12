@@ -60,6 +60,7 @@ class Config:
     ready_timeout_s: int = 300
     ready_poll_s: int = 2
     audit_log: str = DEFAULT_AUDIT_LOG
+    credential_file: str | None = None  # optional: the hn-attach credential file, if visible to hn (workspace cross-check)
 
 
 def _table(d: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -192,7 +193,7 @@ def parse(data: Mapping[str, Any]) -> Config:
         allowed_flags=tuple(flags_raw), allow_driver_config=allow_dc, scan_roots=tuple(roots),
         probe_timeout_s=timeout, operator_principal=_str(ident, "operator_principal", "identity"),
         herdr_principal=_str(ident, "herdr_principal", "identity"),
-        principal_argv=tuple(pargv), herdr_session_path=sess, ready_timeout_s=rt, ready_poll_s=rp, audit_log=audit,
+        credential_file=_str(gw, "credential_file", "gateway"), principal_argv=tuple(pargv), herdr_session_path=sess, ready_timeout_s=rt, ready_poll_s=rp, audit_log=audit,
     )
 
 

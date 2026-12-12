@@ -194,3 +194,77 @@ def test_external_handler_hook_is_the_only_wiring_point() -> None:
         assert main(["status"], ctx=ctx, repo=BranchFakeRepo()) == 0
     finally:
         del EXTERNAL_HANDLERS["status"]
+
+
+# ---- round 2: N1 not-found fast path must name this sandbox AND be confirmed absent from a successful list
+@pytest.mark.parametrize("text", [
+    "Error: workspace not found",
+    "Error: gateway gw not found",
+    'Error: status: NotFound, message: workspace "x" not found',
+    "Error: certificate not found",
+    "openshell: command not found",
+    'Error: status: NotFound, message: sandbox "hn-other-aaaaa" not found',  # a different sandbox
+])
+def test_other_not_found_texts_never_take_the_stale_path(text: str) -> None:
+    w = World(get_err=text)
+    w.register("repo", NAME, 1000)  # box absent -> get fails with `text`
+    ctx, _, rr = make_ctx(w)
+    assert delete(ctx, FakeRepo(), NAME) == UNKNOWN
+    assert rr.mutating_count == 0 and w.workspaces["repo"]
+
+
+def test_not_found_but_still_listed_is_refused() -> None:
+    w = World(list_text=f"NAME PHASE\n{NAME} Ready\n")
+    w.register("repo", NAME, 1000)
+    ctx, _, rr = make_ctx(w)
+    assert delete(ctx, FakeRepo(), NAME) == UNKNOWN and rr.mutating_count == 0
+
+
+def test_not_found_with_failed_or_garbled_list_is_refused() -> None:
+    for kw in ({"list_rc": 1}, {"list_text": "Error: boom\n"}):
+        w = World(**kw)  # type: ignore[arg-type]
+        w.register("repo", NAME, 1000)
+        ctx, _, rr = make_ctx(w)
+        assert delete(ctx, FakeRepo(), NAME) == UNKNOWN and rr.mutating_count == 0
+
+
+def test_confirmed_missing_sandbox_still_cleans_up() -> None:
+    w = World()
+    w.register("repo", NAME, 1000)
+    ctx, _, rr = make_ctx(w)
+    assert delete(ctx, FakeRepo(), NAME) == 0
+    assert any(c[1:4] == ("sandbox", "list", "--workspace") for c in rr.calls)  # absence confirmed in the same workspace
+
+
+# ---- probe causes
+def test_untracked_files_block_and_unknown_unpushed_is_unknown() -> None:
+    w = world_with_box()
+    ctx, _, rr = make_ctx(w)
+    p = ProbeResult(recorded_repos=("/r",), repos=(RepoState("/r", untracked=2),))
+    assert delete(ctx, FakeRepo(results={NAME: LyingClean(recorded_repos=p.recorded_repos, repos=p.repos)}), NAME) == AT_RISK
+    q = LyingClean(recorded_repos=("/r",), repos=(RepoState("/r", unpushed=None),))  # type: ignore[arg-type]
+    assert delete(ctx, FakeRepo(results={NAME: q}), NAME) == UNKNOWN
+    assert NAME in w.boxes and rr.mutating_count == 0
+
+
+# ---- pane rename failure
+def test_pane_rename_failure_lists_the_half_created_pane(capsys: pytest.CaptureFixture[str]) -> None:
+    ctx, w, rr = make_ctx(World(herdr_fail={"pane rename"}))
+    assert create(ctx, BranchFakeRepo(), "repo") == 7
+    err = capsys.readouterr().err
+    assert "herdr pane close w2:p1" in err and "hn delete hn-repo-" in err
+
+
+# ---- NB11
+def test_workspace_mismatch_with_visible_credential_file_warns(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    cred = tmp_path / "env"
+    cred.write_text("OPENSHELL_WORKSPACE=other\n")
+    ctx, w, rr = make_ctx(gateway={"name": "gw", "workspace": "herdrnetes", "credential_file": str(cred)})
+    assert create(ctx, BranchFakeRepo(), "repo") == 0
+    assert "WARNING" in capsys.readouterr().err
+    cred.write_text("OPENSHELL_WORKSPACE=herdrnetes\n")
+    create(ctx, BranchFakeRepo(), "repo")
+    assert "WARNING" not in capsys.readouterr().err
+    ctx2, _, _ = make_ctx(gateway={"name": "gw", "workspace": "herdrnetes", "credential_file": str(tmp_path / "absent")})
+    create(ctx2, BranchFakeRepo(), "repo")  # invisible file: silently skipped
+    assert "WARNING" not in capsys.readouterr().err

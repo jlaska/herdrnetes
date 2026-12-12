@@ -21,7 +21,7 @@ from typing import Any, Protocol
 from . import exitcodes as rc
 from .config import Config, ConfigError, check_create_argv, check_ident
 from .exitcodes import HnError, sanitize
-from .herdrctl import Herdr, Registration
+from .herdrctl import HalfPane, Herdr, Registration
 from .naming import NamingError, generate, is_scheme_name, is_valid_attach_name, slugify, validate
 from .errors import ParseError
 from .openshell import (
@@ -138,6 +138,21 @@ def identity_guard(ctx: Context) -> str:
     return who
 
 
+def warn_workspace_mismatch(ctx: Context) -> None:
+    """Warn if the credential file (when hn can see it) names a different workspace than gateway.workspace."""
+    path = ctx.cfg.credential_file
+    if not path:
+        return
+    try:
+        lines = Path(os.path.expanduser(path)).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    vals = [ln.split("=", 1)[1].strip() for ln in lines if ln.startswith("OPENSHELL_WORKSPACE=")]
+    if len(vals) == 1 and vals[0] != ctx.cfg.workspace:
+        err(f"hn: WARNING gateway.workspace is {ctx.cfg.workspace!r} but the hn-attach credential file names "
+            f"{vals[0]!r}; hn and the panes would act on different workspaces")
+
+
 def _registrations(herdr: Herdr) -> list[Registration]:
     try:
         return herdr.registrations()
@@ -163,6 +178,7 @@ def create(ctx: Context, repo: RepoApi, alias: str, branch: str | None = None, n
     providers = [cfg.inference_provider] if cfg.inference_provider else []
     herdr = _herdr(ctx)
     identity_guard(ctx)
+    warn_workspace_mismatch(ctx)
     name = ""
     for attempt in range(3):  # collision retry: regenerate against a fresh list if the gateway reports a clash
         existing = {r.name for r in sandbox_list(ctx)}
@@ -193,7 +209,7 @@ def create(ctx: Context, repo: RepoApi, alias: str, branch: str | None = None, n
         pane = _register_pane(ctx, herdr, alias, name, info.main_process_started_at_ms)
     except HnError as e:
         err(f"hn create: {e.message}")
-        return _cleanup(left)
+        return _cleanup(left + e.leftovers)
     except Exception as e:  # hydrate (workstream G) or an unexpected failure
         err(f"hn create: {type(e).__name__}: {e}")
         return _cleanup(left)
@@ -237,6 +253,9 @@ def _register_pane(ctx: Context, herdr: Herdr, alias: str, name: str, ms: int) -
         wss = herdr.workspaces()
         existing = next((w for w in wss if w.name == alias), None)
         return herdr.open_pane(alias, name, ms, existing)
+    except HalfPane as e:
+        raise HnError(rc.PARTIAL, f"Herdr pane registration failed: {e}",
+                      [f"Herdr pane {e.pane} was created but not set up; close it: herdr pane close {e.pane}"]) from e
     except ParseError as e:
         raise HnError(rc.PARTIAL, f"Herdr pane registration failed: {e}") from e
 
@@ -319,9 +338,13 @@ def _probe_causes(p: Any) -> tuple[bool, list[str]]:
     for r in p.repos:
         if r.error is not None:
             unknown.append(f"{r.path}: probe error: {r.error}")
+        if r.untracked:
+            risk.append(f"{r.path}: {r.untracked} untracked file(s)")
+        if r.unpushed is None:
+            unknown.append(f"{r.path}: unpushed commit count is unknown")
         if r.dirty:
             risk.append(f"{r.path}: uncommitted or untracked changes")
-        if r.unpushed:
+        if r.unpushed:  # None was handled as unknown above
             risk.append(f"{r.path}: {r.unpushed} unpushed commit(s)")
         if r.stash:
             risk.append(f"{r.path}: {r.stash} stash entr{'y' if r.stash == 1 else 'ies'}")
@@ -355,6 +378,7 @@ def delete(ctx: Context, repo: RepoApi, name: str, discard: bool = False, confir
         raise HnError(rc.GUARD, "--confirm does not match the sandbox name exactly; nothing was changed")
     herdr = _herdr(ctx)
     identity_guard(ctx)
+    warn_workspace_mismatch(ctx)
 
     verdict = "clean"
     evidence = ""
@@ -366,7 +390,7 @@ def delete(ctx: Context, repo: RepoApi, name: str, discard: bool = False, confir
     try:
         state = parse_sandbox_get(checked(res, "sandbox get"))
     except ParseError as e:
-        if res.rc != 0 and _gone(res.stderr):
+        if res.rc != 0 and _confirmed_gone(ctx, name, res.stderr):
             return _delete_stale(ctx, herdr, name)
         causes, rcode, verdict = [f"sandbox state could not be read: {e}"], rc.UNKNOWN, "unknown"
     if state is not None and state.phase != "Ready":
@@ -419,9 +443,30 @@ def _canon(probe: Any) -> str:
     return json.dumps(data, sort_keys=True, separators=(",", ":"), default=str)
 
 
-def _gone(stderr: str) -> bool:
-    """The gateway says the sandbox does not exist (shape STUB-DERIVED: not live-captured)."""
-    return re.search(r"not ?found", stderr, re.IGNORECASE) is not None
+def _names_missing_sandbox(stderr: str, name: str) -> bool:
+    """The gateway text says THIS sandbox is not found (NotFound shape STUB-DERIVED, not live-captured).
+
+    "workspace not found", "gateway X not found", "certificate not found" or "command not found" never match: the
+    line must mention a sandbox, the exact name and a not-found phrase.
+    """
+    n = rf"(?<![\w-]){re.escape(name)}(?![\w-])"
+    for line in stderr.splitlines():
+        if re.search(rf"sandbox\b[^\n]*{n}[^\n]*not ?found|not ?found[^\n]*sandbox\b[^\n]*{n}", line, re.IGNORECASE):
+            return True
+    return False
+
+
+def _confirmed_gone(ctx: Context, name: str, stderr: str) -> bool:
+    """Absent only if the error names this sandbox AND a successful `sandbox list` in the same workspace lacks it."""
+    if not _names_missing_sandbox(stderr, name):
+        return False
+    res = ctx.runner.run(_os(ctx.cfg, "sandbox", "list"), timeout=60)
+    if res.rc != 0:
+        return False
+    try:
+        return name not in {r.name for r in parse_sandbox_list(res.stdout)}
+    except ParseError:
+        return False
 
 
 def _delete_stale(ctx: Context, herdr: Herdr, name: str) -> int:

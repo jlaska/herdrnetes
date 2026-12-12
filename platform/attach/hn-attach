@@ -76,8 +76,10 @@ register() { # REG=1 only if Herdr accepted it; one retry with a bumped seq, the
 # Status file for `hn status`: $STATE/<sandbox>.json = {"last_rc": <int|null>, "input_ready": <bool>}, replaced atomically
 # (temp + mv, tmpfs). input_ready is true while a `sandbox connect` launched under a confirmed identity is running and
 # false before the first connect, after it exits and at exit; last_rc is null until hn-attach exits, then its exit code.
+# pid (hn-attach's) and updated_at (epoch s) let a reader see a stale input_ready=true after a SIGKILL: no live pid, or an
+# old updated_at, means the flag cannot be trusted.
 st_write() { # st_write <last_rc|null> <true|false>
-  printf '{"last_rc": %s, "input_ready": %s}\n' "$1" "$2" >"$STATE/.$S.json.$$" 2>/dev/null && mv -f "$STATE/.$S.json.$$" "$STATE/$S.json" 2>/dev/null || :
+  printf '{"last_rc": %s, "input_ready": %s, "pid": %s, "updated_at": %s}\n' "$1" "$2" "$$" "$(date +%s)" >"$STATE/.$S.json.$$" 2>/dev/null && mv -f "$STATE/.$S.json.$$" "$STATE/$S.json" 2>/dev/null || :
 }
 finish() { log done rc="$1"; st_write "$1" false; exit "$1"; }
 tmo() { t=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout -k 2 "$t" "$@"; else "$@"; fi; }

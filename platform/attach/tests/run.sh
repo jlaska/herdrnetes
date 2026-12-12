@@ -234,15 +234,18 @@ scenarios() {
 
   # ---- status file for `hn status`
   setup stfile; modes "rc 0"; runha $S
-  chk "status file: valid, last_rc 0 and input_ready false after a clean detach" '[ "$(cat "$T/state/$S.json")" = "{\"last_rc\": 0, \"input_ready\": false}" ]'
-  chk "status file: input_ready true and last_rc null while connect runs" '[ "$(cat "$SIM/state-at-connect")" = "{\"last_rc\": null, \"input_ready\": true}" ]'
+  chk "status file: valid, last_rc 0 and input_ready false after a clean detach" '[ "$(sed "s/, \"pid\".*/}/" "$T/state/$S.json")" = "{\"last_rc\": 0, \"input_ready\": false}" ]'
+  chk "status file: input_ready true and last_rc null while connect runs" '[ "$(sed "s/, \"pid\".*/}/" "$SIM/state-at-connect")" = "{\"last_rc\": null, \"input_ready\": true}" ]'
   chk "status file: replaced atomically (no temp files left)" '[ -z "$(ls -A "$T/state" | grep "^\\.")" ]'
+  chk "status file: pid and updated_at (epoch s) present" 'grep -Eq "\"pid\": [0-9]+, \"updated_at\": [0-9]{10}\}\$" "$T/state/$S.json"'
+  setup stfile-reset; modes "rc 255" "rc 0"; runha $S
+  chk "status file: input_ready is false whenever hn-attach is not in connect (every get after a connect sees false)" '[ -s "$SIM/state-at-get" ] && [ "$(cat $SIM/conn-n)" = 2 ] && ! grep -q "\"input_ready\": true" "$SIM/state-at-get"'
   setup stfile-term; modes "rc 0"; states "1000 Ready null" "1000 Ready null" "1000 Completed 0"; runha $S
-  chk "status file: last_rc 10 after a terminal exit" '[ $RC -eq 10 ] && [ "$(cat "$T/state/$S.json")" = "{\"last_rc\": 10, \"input_ready\": false}" ]'
+  chk "status file: last_rc 10 after a terminal exit" '[ $RC -eq 10 ] && [ "$(sed "s/, \"pid\".*/}/" "$T/state/$S.json")" = "{\"last_rc\": 10, \"input_ready\": false}" ]'
   setup stfile-auth; states unauth; runha $S
-  chk "status file: last_rc 13 surfaced for auth_failed" '[ "$(cat "$T/state/$S.json")" = "{\"last_rc\": 13, \"input_ready\": false}" ]'
+  chk "status file: last_rc 13 surfaced for auth_failed" '[ "$(sed "s/, \"pid\".*/}/" "$T/state/$S.json")" = "{\"last_rc\": 13, \"input_ready\": false}" ]'
   setup stfile-id; modes "rc 0"; runha $S 999
-  chk "status file: last_rc 11 after an identity mismatch" '[ "$(cat "$T/state/$S.json")" = "{\"last_rc\": 11, \"input_ready\": false}" ]'
+  chk "status file: last_rc 11 after an identity mismatch" '[ "$(sed "s/, \"pid\".*/}/" "$T/state/$S.json")" = "{\"last_rc\": 11, \"input_ready\": false}" ]'
 
   # ---- generalization: workspace is whatever the validated credential file says; prefix configurable; names.tsv contract
   setup ws-other; modes "rc 0"; printf 'OPENSHELL_GATEWAY=gw-test\nOPENSHELL_WORKSPACE=team-a\n' >"$T/cred"; runha $S

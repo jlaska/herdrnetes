@@ -76,6 +76,7 @@ class World:
     created_not_ready: int = 0
     pending: dict[str, str] = field(default_factory=dict)
     labels: dict[str, str] = field(default_factory=dict)
+    get_err: str | None = None
     n_ws: int = 1
 
     def session(self) -> str:
@@ -126,7 +127,7 @@ class World:
             name = a[-1]
             b = self.boxes.get(name)
             if b is None:
-                return Result(1, "", "Error: status: NotFound, message: sandbox not found")
+                return Result(1, "", self.get_err or f'Error: status: NotFound, message: sandbox "{name}" not found')
             if b.get_fails:
                 return Result(1, "", "Error: transport error")
             phase = b.phase
