@@ -1,0 +1,9 @@
+# System git config baked into the agent image (/etc/gitconfig). No credential material, no identity (hn-hydrate sets the
+# noreply identity per repository), no signing.
+[credential]
+	helper = /usr/local/bin/hn-git-credential
+	useHttpPath = false
+[commit]
+	gpgsign = false
+[core]
+	askPass =

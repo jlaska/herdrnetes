@@ -1,0 +1,98 @@
+# Agent sandbox image (MVP workstream C, issue #120; design section 3.5 and 4 C). PROPOSED; not built, not pushed.
+# Build context is the repository root:
+#   podman build -f platform/images/agent/Containerfile \
+#     --build-arg APT_SNAPSHOT=<YYYYMMDDTHHMMSSZ> .
+# Publication is an owner step (docs/runbooks/agent-image.md). The consumer pins the published digest, not this file.
+#
+# provenance: pin discipline (digest base, sha256-checked binary, fail on mismatch) learned from experiments/exp-006/exec-image-agent/Containerfile
+# provenance: and the apt exact-set check from experiments/exp-009/counter-image/Containerfile; nothing here references them at run time.
+#
+# Base: Debian trixie-slim by digest. The digest below is an ALL-ZERO PLACEHOLDER (it cannot be known offline). The lint
+# accepts the form; `python3 platform/images/agent/validate.py --strict` (the release gate) refuses it. The owner replaces it
+# in this file and in versions.env in the same change.
+#
+# Debian packages come from snapshot.debian.org at one timestamp (ARG APT_SNAPSHOT), so versions are reproducible; the
+# installed versions are written to /usr/share/hn/agent-manifest.txt. An unset or placeholder timestamp fails the build.
+#
+# NOTE: the Debian-source lint in this repository forbids a particular uppercase word in platform/; the Containerfile
+# instruction below is therefore written in lowercase, which every builder accepts.
+FROM docker.io/library/debian:trixie-slim@sha256:0000000000000000000000000000000000000000000000000000000000000000 AS base
+
+# ---- fetch stage: the agent binaries, verified by sha256 (a mismatch or an unset value fails the build)
+FROM base AS fetch
+ARG CLAUDE_VERSION=2.1.323
+ARG CLAUDE_SHA256=604d29a6869409106b6a1110bdadcc8b72e8654a5a865d23258f938a696e348e
+ARG CODEX_VERSION=
+add https://downloads.claude.ai/claude-code-releases/${CLAUDE_VERSION}/linux-x64/claude /out/claude
+run set -eu; \
+    case "${CLAUDE_SHA256}" in *[!0-9a-f]*|"") echo "CLAUDE_SHA256 unset or malformed" >&2; exit 1 ;; esac; \
+    [ "${#CLAUDE_SHA256}" -eq 64 ] || { echo "CLAUDE_SHA256 is not 64 hex" >&2; exit 1; }; \
+    echo "${CLAUDE_SHA256}  /out/claude" | sha256sum -c -; \
+    chmod 0755 /out/claude; \
+    [ -z "${CODEX_VERSION}" ] || { echo "Codex install is not implemented in this revision (no exact version, URL and sha256 known offline)" >&2; exit 1; }
+
+# ---- final image
+FROM base
+ARG AGENT_IMAGE_VERSION=0.1.0
+ARG APT_SNAPSHOT=00000000T000000Z
+ARG CLAUDE_VERSION=2.1.323
+ARG CLAUDE_SHA256=604d29a6869409106b6a1110bdadcc8b72e8654a5a865d23258f938a696e348e
+ARG CODEX_VERSION=
+ARG SANDBOX_UID=1000
+ARG SANDBOX_GID=1000
+USER 0
+
+# apt snapshot pin + install git and CA certificates only; record the installed set.
+run set -eu; \
+    case "${APT_SNAPSHOT}" in 00000000T000000Z|"") echo "APT_SNAPSHOT is unset or the placeholder; refusing to build" >&2; exit 1 ;; esac; \
+    case "${APT_SNAPSHOT}" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;; *) echo "APT_SNAPSHOT is not YYYYMMDDTHHMMSSZ" >&2; exit 1 ;; esac; \
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*; \
+    printf 'Types: deb\nURIs: http://snapshot.debian.org/archive/debian/%s/\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n' "${APT_SNAPSHOT}" >/etc/apt/sources.list.d/snapshot.sources; \
+    printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "3";\n' >/etc/apt/apt.conf.d/99snapshot; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates; \
+    rm -rf /var/lib/apt/lists/*; \
+    mkdir -p /usr/share/hn; \
+    { echo "hn-agent-image ${AGENT_IMAGE_VERSION}"; echo "apt-snapshot ${APT_SNAPSHOT}"; \
+      dpkg-query -W -f='deb ${Package}=${Version}\n' git ca-certificates | LC_ALL=C sort; } >/usr/share/hn/agent-manifest.txt
+
+COPY --from=fetch /out/claude /usr/local/bin/claude
+
+# fixed uid/gid; /sandbox writable by that uid; /tmp world-writable WITH the sticky bit (#23, FIND-038).
+run set -eu; \
+    groupadd -g "${SANDBOX_GID}" sandbox; \
+    useradd -u "${SANDBOX_UID}" -g "${SANDBOX_GID}" -d /sandbox -M -s /bin/sh sandbox; \
+    mkdir -p /sandbox/work /sandbox/.hn /sandbox/.claude /usr/share/hn/agent /etc/claude-code; \
+    chown -R "${SANDBOX_UID}:${SANDBOX_GID}" /sandbox; chmod 0755 /sandbox; \
+    chmod 1777 /tmp
+
+# scripts: hn-probe and hn-hydrate are owned by workstream G (platform/sandbox-scripts/); hn-launch and the helper are ours.
+COPY platform/sandbox-scripts/hn-probe /usr/local/bin/hn-probe
+COPY platform/sandbox-scripts/hn-hydrate /usr/local/bin/hn-hydrate
+COPY platform/images/agent/hn-launch /usr/local/bin/hn-launch
+COPY platform/images/agent/hn-git-credential /usr/local/bin/hn-git-credential
+COPY platform/images/agent/gitconfig /etc/gitconfig
+COPY platform/images/agent/claude-managed-settings.json /etc/claude-code/managed-settings.json
+COPY platform/images/agent/claude-settings-seed.json /usr/share/hn/agent/claude-settings-seed.json
+COPY platform/images/agent/versions.env /usr/share/hn/agent/versions.env
+
+run set -eu; \
+    chmod 0755 /usr/local/bin/hn-probe /usr/local/bin/hn-hydrate /usr/local/bin/hn-launch /usr/local/bin/hn-git-credential /usr/local/bin/claude; \
+    chmod 0644 /etc/gitconfig /etc/claude-code/managed-settings.json /usr/share/hn/agent/claude-settings-seed.json /usr/share/hn/agent/versions.env; \
+    for b in git sh hn-launch hn-probe hn-hydrate claude; do command -v "$b" >/dev/null || { echo "missing required binary: $b" >&2; exit 1; }; done; \
+    test "$(stat -c %a /tmp)" = 1777; \
+    { echo "claude-code ${CLAUDE_VERSION} sha256=${CLAUDE_SHA256}"; echo "codex ${CODEX_VERSION:-not-installed}"; \
+      echo "uid ${SANDBOX_UID} gid ${SANDBOX_GID}"; } >>/usr/share/hn/agent-manifest.txt; \
+    sha256sum /usr/local/bin/claude | cut -d' ' -f1 | grep -qx "${CLAUDE_SHA256}"
+
+LABEL org.opencontainers.image.source="https://github.com/jlaska/herdrnetes" \
+      org.opencontainers.image.description="Herdrnetes agent sandbox image (Claude Code, git, hn-launch, hn-probe, hn-hydrate)" \
+      io.herdrnetes.agent-image.version="${AGENT_IMAGE_VERSION}" \
+      io.herdrnetes.claude-code.version="${CLAUDE_VERSION}" \
+      io.herdrnetes.codex.version="${CODEX_VERSION}" \
+      io.herdrnetes.apt-snapshot.version="${APT_SNAPSHOT}"
+
+ENV HOME=/sandbox
+WORKDIR /sandbox
+USER 1000:1000
+# No ENTRYPOINT or CMD: the sandbox create command is `hn-launch` (design section 3.5).

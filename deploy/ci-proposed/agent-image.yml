@@ -1,0 +1,141 @@
+# Proposed for owner review; not authorized to run. Agent-generated. INACTIVE COPY: the owner installs it as
+# .github/workflows/agent-image.yml in an owner-operated commit. The agent token has no `workflow` scope, so an agent
+# cannot install, change or dispatch it. The installed copy must equal this file.
+#
+# Agent sandbox image (issue #120; docs/runbooks/agent-image.md). Jobs:
+#   validate  pull_request on the image paths, and manual: offline static validation only (no build, no registry, no secret).
+#   build     manual only: `validate.py --strict` (refuses placeholder digests), build twice from the same inputs, require the
+#             two image ids to be equal (reproducibility), run the image checks. Publishes NOTHING; read-only token.
+#   publish   manual only AND input publish=true AND the protected environment `agent-image-publish` (owner approval): pushes
+#             the validated build to GHCR by digest. Tags are never overwritten. The job summary names the digest; the owner
+#             then records it in deploy/images.lock.yaml.
+name: agent-image
+
+on:
+  pull_request:
+    paths:
+      - platform/images/agent/**
+      - platform/profiles/inference-*.yaml
+      - tests/policy/test_agent_image_*.py
+  workflow_dispatch:
+    inputs:
+      apt_snapshot:
+        description: snapshot.debian.org timestamp (YYYYMMDDTHHMMSSZ) chosen and verified by the owner
+        required: true
+        type: string
+      publish:
+        description: push to GHCR after a successful build (needs environment approval)
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/jlaska/herdrnetes-agent
+  CONTAINERFILE: platform/images/agent/Containerfile
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # actions/checkout v7.0.1; SHA is the commit the tag points to (same pin as the other workflows in this repository).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Static validation (placeholders allowed here)
+        run: |
+          set -eu
+          python3 -I platform/images/agent/validate.py
+          python3 tools/digest_pin_lint.py
+          python3 tools/coupling_lint.py
+
+  build:
+    if: github.event_name == 'workflow_dispatch'
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      image_id: ${{ steps.build.outputs.image_id }}
+    steps:
+      - name: Refuse a dispatch from any ref but main
+        run: |
+          set -eu
+          [ "${GITHUB_REF:-}" = refs/heads/main ] || { echo "only refs/heads/main may build" >&2; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Release-gate validation (placeholders refused)
+        run: |
+          set -eu
+          python3 -I platform/images/agent/validate.py --strict
+          test -f platform/sandbox-scripts/hn-probe && test -f platform/sandbox-scripts/hn-hydrate
+      - name: Build twice and compare
+        id: build
+        env:
+          APT_SNAPSHOT: ${{ inputs.apt_snapshot }}
+        run: |
+          set -eu
+          printf '%s' "$APT_SNAPSHOT" | grep -Eq '^[0-9]{8}T[0-9]{6}Z$' || { echo "bad apt snapshot" >&2; exit 1; }
+          for n in 1 2; do
+            podman build --no-cache --timestamp 0 --build-arg "APT_SNAPSHOT=$APT_SNAPSHOT" \
+              -f "$CONTAINERFILE" -t "localhost/agent-image:build$n" .
+          done
+          a=$(podman image inspect --format '{{.Id}}' localhost/agent-image:build1)
+          b=$(podman image inspect --format '{{.Id}}' localhost/agent-image:build2)
+          [ "$a" = "$b" ] || { echo "builds are not reproducible: $a != $b" >&2; exit 1; }
+          echo "image_id=$a" >>"$GITHUB_OUTPUT"
+      - name: Image checks (no network, no credential)
+        run: |
+          set -eu
+          i=localhost/agent-image:build1
+          podman run --rm --network=none "$i" /bin/sh -c '
+            set -eu
+            for b in git sh hn-launch hn-probe hn-hydrate claude; do command -v "$b" >/dev/null; done
+            [ "$(id -u):$(id -g)" = 1000:1000 ]
+            [ "$(stat -c %a /tmp)" = 1777 ]
+            [ -w /sandbox ]
+            cat /usr/share/hn/agent-manifest.txt'
+          podman image inspect --format '{{json .Config.Labels}}' "$i" | grep -q 'io.herdrnetes.claude-code.version'
+          ! podman image inspect --format '{{json .Config.Env}}' "$i" | grep -Eqi 'KEY|TOKEN|SECRET|PASSWORD'
+      - name: Build summary
+        run: |
+          echo "Built and validated; NOT published. image id ${{ steps.build.outputs.image_id }}" >>"$GITHUB_STEP_SUMMARY"
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: agent-image-publish
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rebuild, compare with the validated id, push by digest
+        env:
+          APT_SNAPSHOT: ${{ inputs.apt_snapshot }}
+          WANT_ID: ${{ needs.build.outputs.image_id }}
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          podman build --no-cache --timestamp 0 --build-arg "APT_SNAPSHOT=$APT_SNAPSHOT" \
+            -f "$CONTAINERFILE" -t localhost/agent-image:publish .
+          got=$(podman image inspect --format '{{.Id}}' localhost/agent-image:publish)
+          [ "$got" = "$WANT_ID" ] || { echo "rebuild differs from the validated build" >&2; exit 1; }
+          tag="agent-$(date -u +%Y%m%d)-${GITHUB_SHA%"${GITHUB_SHA#???????}"}"
+          if podman manifest inspect "$IMAGE:$tag" >/dev/null 2>&1; then echo "tag exists; never overwritten" >&2; exit 1; fi
+          printf '%s' "$GH_TOKEN" | podman login ghcr.io -u "$GH_ACTOR" --password-stdin
+          podman push --digestfile /tmp/digest localhost/agent-image:publish "docker://$IMAGE:$tag"
+          podman logout ghcr.io
+          echo "DIGEST $IMAGE@$(cat /tmp/digest) (record in deploy/images.lock.yaml; consumers pin the digest, never the tag)" >>"$GITHUB_STEP_SUMMARY"

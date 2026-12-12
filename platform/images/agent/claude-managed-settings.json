@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "defaultMode": "default",
+    "disableBypassPermissionsMode": "disable",
+    "deny": [
+      "Bash(git credential:*)",
+      "Bash(git credential *)",
+      "Bash(*GIT_TRACE*)",
+      "Bash(*GIT_CURL_VERBOSE*)",
+      "Bash(*hn-git-credential*)",
+      "Read(~/.git-credentials)",
+      "Read(~/.netrc)",
+      "Read(~/.config/git/credentials)",
+      "Read(//var/run/secrets/**)",
+      "Read(//run/secrets/**)"
+    ]
+  },
+  "env": {
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "DISABLE_AUTOUPDATER": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+  },
+  "cleanupPeriodDays": 30,
+  "strictKnownMarketplaces": []
+}

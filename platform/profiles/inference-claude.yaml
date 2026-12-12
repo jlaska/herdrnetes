@@ -1,0 +1,36 @@
+# Provider profile for Claude Code inference (MVP workstream C, issue #120). One credential, one endpoint, one binary.
+# provenance: shape, field names and narrowing taken from experiments/exp-008/stage-c/task/profile-claude-code-exp008c.yaml,
+# provenance: itself a reviewed, narrowed copy of the upstream OpenShell providers/claude-code.yaml.
+#
+# Import (owner; needs authorization):  openshell provider profile lint -f platform/profiles/inference-claude.yaml
+# The credential VALUE is never in this file or in the sandbox. The sandbox receives a placeholder in ANTHROPIC_API_KEY
+# and the gateway substitutes the real key, endpoint-scoped, into the x-api-key header only (the pinned-source review
+# of Stage C showed a placeholder in a request body is refused with 403).
+#
+# Narrowed from upstream on purpose:
+#   - one credential env var (ANTHROPIC_API_KEY); no CLAUDE_API_KEY, no Bearer or OAuth sources (hn-launch unsets them);
+#   - one endpoint, api.anthropic.com:443; the telemetry and error-reporting hosts upstream lists are dropped (#17), and
+#     the image also sets DISABLE_TELEMETRY, DISABLE_ERROR_REPORTING and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC;
+#   - one binary, /usr/local/bin/claude (the path in the agent image). Upstream binary matching also admits processes
+#     started by a listed binary, so the agent's own shell children reach the endpoint: same trust as the agent (ADR-0001).
+id: hn-inference-claude
+display_name: Claude Code inference (Herdrnetes)
+description: Claude Code CLI inference, api.anthropic.com only
+category: agent
+inference_capable: true
+credentials:
+  - name: api_key
+    description: Dedicated, spend-capped Anthropic API key
+    env_vars: [ANTHROPIC_API_KEY]
+    required: true
+    auth_style: header
+    header_name: x-api-key
+discovery:
+  credentials: [api_key]
+endpoints:
+  - host: api.anthropic.com
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+binaries: [/usr/local/bin/claude]
