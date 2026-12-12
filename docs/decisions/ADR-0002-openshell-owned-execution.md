@@ -45,7 +45,8 @@ live experiments, mutate the cluster or gateway, or handle credentials.
   Observed: both sandboxes auto-reattached (M4) with identity unchanged and no cross-wiring at every event; usable input (M5) after the restart and the upgrade; progress through the roughly 12 s upgrade
   outage; R1 and M6 security gates passed per sandbox (security PASS); the Herdr identity's audited calls were `CreateSshSession`, `ForwardTcp` and `GetSandbox` only.
   The RUN's harness overall verdict was FAIL (continuity NOT-DEMONSTRATED, restoration FAIL under carry-over); those verdicts are preserved and are not reclassified by this acceptance.
-- Not separately owner-approved: the D2 closeout (RUN 1204-0645; no FIND ID assigned) is recorded as not yet owner-approved, and D2 ended in a security STOP at D-T8 (v), so it is not an unqualified PASS. FIND-099 to FIND-101 were accepted by the owner on 2026-11-27 at evidence-limited scopes (#39); FIND-099 and FIND-100 are n=1.
+- Not separately owner-approved: the D2 closeout (RUN 1204-0645; no FIND ID assigned) is recorded as not yet owner-approved, and D2 ended in a security STOP at D-T8 (v), so it is not an unqualified PASS.
+- Owner-accepted at limited scope: FIND-099 to FIND-101 were accepted by the owner on 2026-11-27 at evidence-limited scopes (#39); FIND-099 and FIND-100 are n=1.
 - Six earlier RUNs STOPped on harness, environment or credential-lifecycle defects, none attributable to a product defect on the evidence (final report section 5).
 
 **What is NOT validated (HYPOTHESIS / MVP validation items).** Acceptance does not convert any of these into evidence:
