@@ -1,0 +1,124 @@
+# Strategic-merge patch applied to the base StatefulSet.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: herdr
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+        # Copies the Secret host key and authorized_keys to tmpfs with mode 0600 (non-root sshd rejects a Secret mount's mode/owner).
+        - name: sshd-keys
+          image: ghcr.io/jlaska/herdrnetes-herdr-sshd@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          command:
+            - /bin/sh
+            - -c
+            - >-
+              umask 077 && mkdir -p /run/sshd-keys/keys && chmod 0700 /run/sshd-keys/keys &&
+              cp /secrets-in/ssh_host_ed25519_key /secrets-in/authorized_keys /run/sshd-keys/keys/ &&
+              chmod 0600 /run/sshd-keys/keys/ssh_host_ed25519_key /run/sshd-keys/keys/authorized_keys
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: sshd-secrets
+              mountPath: /secrets-in
+              readOnly: true
+            - name: sshd-keys
+              mountPath: /run/sshd-keys
+      containers:
+        - name: herdr
+          env:
+            # Required in EVERY shell of the Herdr container (and passed to panes by the entrypoint); without it a bare herdr
+            # does not find the moved socket and would start a second server.
+            - name: HERDR_SOCKET_PATH
+              value: /run/herdr-sock/herdr.sock
+          volumeMounts:
+            - name: herdr-sock
+              mountPath: /run/herdr-sock
+        - name: sshd
+          image: ghcr.io/jlaska/herdrnetes-herdr-sshd@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: ssh
+              containerPort: 2222
+              protocol: TCP
+          env:
+            - name: HOME
+              value: /nonexistent
+            - name: XDG_CONFIG_HOME
+              value: /nonexistent/.config
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          readinessProbe:
+            tcpSocket:
+              port: 2222
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+              ephemeral-storage: 16Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+              ephemeral-storage: 64Mi
+          volumeMounts:
+            # Read-only: no server can be started or bound from the sidecar.
+            - name: herdr-sock
+              mountPath: /run/herdr-sock
+              readOnly: true
+            - name: sshd-config
+              mountPath: /etc/herdr-sshd
+              readOnly: true
+            - name: sshd-keys
+              mountPath: /run/sshd-keys
+            - name: sshd-run
+              mountPath: /run/sshd
+            - name: sshd-tmp
+              mountPath: /tmp
+      volumes:
+        - name: herdr-sock
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: sshd-config
+          configMap:
+            name: herdr-sshd-config
+            defaultMode: 0444
+        - name: sshd-secrets
+          secret:
+            secretName: herdr-ssh
+            defaultMode: 0400
+        - name: sshd-keys
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: sshd-run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: sshd-tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Mi

@@ -1,0 +1,141 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: herdr
+  labels:
+    app.kubernetes.io/name: herdr
+spec:
+  # Exactly one replica: one Herdr server owns the home PVC (session metadata, pane registrations).
+  replicas: 1
+  serviceName: herdr
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+  # The home PVC is never deleted by scale-down or by deleting the StatefulSet.
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: herdr
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: herdr
+        herdrnetes.io/egress-profile: herdr
+    spec:
+      serviceAccountName: herdr
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: herdr
+          # Placeholder digest; the overlay sets the published digest through kustomize images:.
+          image: ghcr.io/jlaska/herdrnetes-herdr@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: HOME
+              value: /home/herdr
+            - name: XDG_CONFIG_HOME
+              value: /home/herdr/.config
+            - name: XDG_STATE_HOME
+              value: /home/herdr/.local/state
+            - name: XDG_CACHE_HOME
+              value: /home/herdr/.cache
+            - name: TMPDIR
+              value: /tmp
+            # Non-secret: the PATH of the read-only credential file (contract: platform/contract/cred-file.md), never its content.
+            - name: HN_ATTACH_CRED_FILE
+              value: /var/run/hn-attach/credential/env
+            - name: HN_ATTACH_STATE_DIR
+              value: /run/hn-attach/state
+            # Non-secret gateway registry (metadata and public CA) mounted read-only; the overlay supplies the gateway name path.
+            - name: OPENSHELL_SYSTEM_GATEWAY_DIR
+              value: /etc/openshell-gateway
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+          # Readiness means the Herdr server answers on its socket; it is not evidence of session recovery.
+          startupProbe:
+            exec:
+              command: ["herdr", "status", "server"]
+            periodSeconds: 1
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: ["herdr", "status", "server"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+              ephemeral-storage: 64Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+              ephemeral-storage: 512Mi
+          volumeMounts:
+            - name: home
+              mountPath: /home/herdr
+            - name: run
+              mountPath: /run/herdr
+            # tmpfs: hn-attach state never reaches persistent storage.
+            - name: hn-attach-run
+              mountPath: /run/hn-attach
+            - name: tmp
+              mountPath: /tmp
+            # Read-only credential Secret (created from a SealedSecret by the overlay). Path per the cred-file contract.
+            - name: gateway-credential
+              mountPath: /var/run/hn-attach/credential
+              readOnly: true
+            - name: gateway-config
+              mountPath: /etc/openshell-gateway
+              readOnly: true
+      volumes:
+        - name: run
+          emptyDir:
+            sizeLimit: 32Mi
+        - name: hn-attach-run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: gateway-credential
+          secret:
+            secretName: hn-attach-credential
+            defaultMode: 0400
+        - name: gateway-config
+          configMap:
+            name: herdr-gateway-config
+            optional: false
+            defaultMode: 0444
+  volumeClaimTemplates:
+    - metadata:
+        name: home
+        labels:
+          app.kubernetes.io/name: herdr
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        # The StorageClass is chosen by the overlay; its reclaimPolicy must be Retain (docs/runbooks/deploy.md).
+        storageClassName: REPLACE-storage-class
+        resources:
+          requests:
+            storage: 10Gi

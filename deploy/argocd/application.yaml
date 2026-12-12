@@ -1,0 +1,20 @@
+# MANUAL sync only: no `syncPolicy.automated` until the owner decides (design decision 9). The first sync, drift checks and any
+# switch to the prod-remote overlay are owner actions.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: herdrnetes
+  namespace: argocd
+spec:
+  project: herdrnetes
+  source:
+    repoURL: https://github.com/jlaska/herdrnetes.git
+    targetRevision: main
+    path: deploy/overlays/prod
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: herdrnetes
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=false
+      - PruneLast=true

@@ -1,0 +1,13 @@
+# Base for the Herdr deployment (ADR-0002). Namespace, image digests, gateway/IdP egress values and the
+# credential SealedSecret are supplied by an overlay; the base is not deployable on its own.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - serviceaccount.yaml
+  - service.yaml
+  - statefulset.yaml
+  - networkpolicy.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: herdrnetes
+    includeSelectors: false

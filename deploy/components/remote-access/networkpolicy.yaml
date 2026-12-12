@@ -1,0 +1,23 @@
+# The only ingress to the Herdr pod: TCP/2222 from the proxy pods. The base default-deny (ingress) stays in force.
+# Namespace and pod labels of the proxy are placeholders (documented values of the operator the owner installs).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: herdr-remote-access-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: herdr
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: REPLACE-proxy-namespace
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: REPLACE-proxy
+      ports:
+        - protocol: TCP
+          port: 2222

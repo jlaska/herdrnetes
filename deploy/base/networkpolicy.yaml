@@ -1,0 +1,55 @@
+# Default deny for every pod in the namespace, then the Herdr pod gets: DNS, the gateway Service pods and the IdP token endpoint.
+# NetworkPolicy applies after Service DNAT, so the gateway rule selects the gateway PODS (namespace and label), not the ClusterIP.
+# The values below are placeholders (documentation-range address); the overlay replaces them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: herdr-egress
+spec:
+  podSelector:
+    matchLabels:
+      herdrnetes.io/egress-profile: herdr
+  policyTypes:
+    - Egress
+  egress:
+    # DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Gateway
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: REPLACE-gateway-namespace
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: REPLACE-gateway
+      ports:
+        - protocol: TCP
+          port: 8080
+    # IdP token endpoint (credential option (a): client-credentials)
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.10/32
+      ports:
+        - protocol: TCP
+          port: 443
