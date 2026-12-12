@@ -40,6 +40,11 @@ Results are per sandbox (`Report.per_sandbox()`); a blocked step is never a pass
 
 Suite self-tests (`test_smoke_selftest.py`) run the same steps against an in-process simulation with injected faults, one negative control per check.
 
+## Fixture-mode limits
+
+- The stub world never returns a transient phase (Provisioning, Pending), a failed create or a slow call: no latency, retry or `ready_timeout_s` behaviour is exercised.
+- Egress, audit counts, the image upgrade, Git commit/push and the marker check replay `fixtures/env.json` (`FixtureEnv`): those steps pass by construction in fixture mode and prove only the suite logic. Only live mode produces evidence for them.
+
 ## Known gaps to close at integration
 
 - Fixture mode runs through a stateful stub world (`tests/stubs/_world.py`, `HN_STUB_STATE`; templates in `tests/fixtures/*/*.world*`, rows in `PROVENANCE.md`). Its create, delete, pane and probe output shapes are STUB-DERIVED, not live-captured: a green fixture run proves the CLI and the suite logic against assumed shapes, nothing about the real gateway or Herdr. Negative fixtures (cross-wired pane, missing registration, a probe that hides a dirty tree, wrong principal) prove the matching checks can fail.

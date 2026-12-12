@@ -83,7 +83,7 @@ def test_all_ok_exits_zero_and_makes_no_mutating_call(tmp_path: Path) -> None:
                                                       "gateway": "ok", "herdr": "ok"}, got
     assert code == 0
     assert runner.calls and runner.mutating_count == 0
-    assert len(local.calls) == 1 and local.calls[0][2] == "meta"  # the one local subprocess: credcheck meta
+    assert len(local.calls) == 1 and local.calls[0][3] == "meta"  # the one local subprocess: credcheck meta
 
 
 def test_workspace_mismatch_between_config_and_credential_file_is_a_problem(tmp_path: Path) -> None:
@@ -176,3 +176,22 @@ def test_main_doctor_json_and_text_through_the_cli_entry(tmp_path: Path, capsys:
         "config", "workspace", "credential", "image", "gateway", "herdr"]  # warn: config lacks [git]; skip: no credential file
     assert main(["doctor", "--repo-root", str(tmp_path / "x")], ctx=ctx) == 5  # no lock, no credcheck: unknown wins
     assert "doctor:" in capsys.readouterr().out and rc.UNKNOWN == 5 and sys.version_info >= (3, 11)
+
+
+def test_image_check_is_unknown_for_a_non_utf8_lock_or_an_entry_without_recognised_fields(tmp_path: Path) -> None:
+    a = tmp_path / "a"
+    a.mkdir()
+    r = repo_root(a)
+    (r / "deploy" / "images.lock.yaml").write_bytes(b"images:\n  agent:\n    repository: \xff\xfe\n")
+    assert by(run(tmp_path, root=r)[0])["image"].status == "unknown"
+    b = tmp_path / "b"
+    b.mkdir()
+    r2 = repo_root(b, lock="images:\n  agent:\n    note: x\n")
+    assert by(run(tmp_path, root=r2)[0])["image"].status == "unknown"
+
+
+def test_credcheck_is_run_isolated(tmp_path: Path) -> None:
+    _, _, _, local = run(tmp_path)
+    assert local.calls[0][1] == "-I"
+    env = doctor._minimal_env()
+    assert set(env) <= {"PATH", "LANG"}

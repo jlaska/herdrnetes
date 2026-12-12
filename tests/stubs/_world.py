@@ -28,6 +28,10 @@ HERE = Path(__file__).resolve().parent
 # provenance: tests/fixtures/herdr/session.default-and-named.json (FIND-111) supplies the default workspace; named workspaces are built here
 BASE_FIXTURE = HERE.parent / "fixtures" / "herdr" / "session.default-and-named.json"
 
+SESSION_PATH = "/home/herdr/.config/herdr/session.json"  # the configured defaults hn uses (config.DEFAULT_SESSION_PATH, status.py)
+SERVER_LOG_PATH = "/home/herdr/.config/herdr/herdr-server.log"
+ATTACH_STATE = re.compile(r"/run/hn-attach/(hn-[a-z0-9-]{1,16})\.json")
+
 Handled = tuple[str, str, dict[str, str], Callable[[], None] | None]
 
 
@@ -154,11 +158,15 @@ def _kubectl_exec(st: dict[str, Any], argv: list[str], commit: Any) -> Handled |
     remote = _remote(argv)
     faults: list[str] = st["faults"]
     if remote[:1] == ["cat"] and len(remote) == 2:
-        if remote[1].endswith("session.json"):
+        if remote[1] == SESSION_PATH:
             return "exec-herdr-0-session", "world", {"SESSION": _session(st)}, None
-        if remote[1].startswith("/run/hn-attach/") and remote[1].endswith(".json"):
-            return "exec-herdr-0-attach-state", "world", {}, None
-        if remote[1].endswith(".log"):
+        m = ATTACH_STATE.fullmatch(remote[1])
+        if m:  # keyed by sandbox: only a sandbox that exists and is registered has a state file (written by hn-attach)
+            reg = any(p["agent"] and p["agent"][0] == m.group(1) for w in st["workspaces"] for p in w["panes"].values())
+            if reg:
+                return "exec-herdr-0-attach-state", "world", {}, None
+            return "exec-herdr-0-no-file", "world", {}, None
+        if remote[1] == SERVER_LOG_PATH:
             return "exec-herdr-0-server-log", "world", {}, None
         return None
     if remote[:2] == ["herdr", "workspace"] and remote[2:3] == ["create"] and "--label" in remote:

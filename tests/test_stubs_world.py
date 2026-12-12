@@ -27,10 +27,9 @@ def create(env: dict[str, str], name: str) -> subprocess.CompletedProcess[str]:
     return call(env, "openshell", "sandbox", "create", "--workspace", "ws", "--name", name, "--from", "img@sha256:" + "0" * 64, "--", "hn-launch")
 
 
-def test_default_sandbox_list_scenario_replays_without_a_state_file() -> None:
+def test_negative_plain_list_without_state_or_scenario_is_still_refused() -> None:
     env = {"PATH": os.environ["PATH"], "HN_STUB_FIXTURES": str(FIXTURES), "HN_STUB_SCENARIO": "default"}
-    r = call(env, "openshell", "sandbox", "list", "--workspace", "ws")
-    assert r.returncode == 0 and r.stdout.split() == ["NAME", "PHASE", "hn-repo-ab12c", "Ready", "hn-docs-q7r8s", "Ready"]
+    assert call(env, "openshell", "sandbox", "list", "--workspace", "ws").returncode == 97
 
 
 def test_create_get_list_delete_are_remembered(tmp_path: Path) -> None:
@@ -80,3 +79,16 @@ def test_herdr_panes_build_a_session_with_registrations(tmp_path: Path) -> None:
     (p,) = named["tabs"][0]["panes"].values()
     assert p["label"] == A and p["agent_resume"]["argv"] == ["hn-attach", A, "1796952701000"]
     assert call(env, *k, "herdr", "pane", "rename", "w9:p9", "x").returncode == 1  # unknown pane
+
+
+def test_attach_state_is_keyed_by_registered_sandbox_and_paths_are_exact(tmp_path: Path) -> None:
+    env, _ = world(tmp_path)
+    k = ["kubectl", "-n", "hns", "exec", "herdr-0", "-c", "herdr", "--"]
+    st = f"/run/hn-attach/{A}.json"
+    assert call(env, *k, "cat", st).returncode == 1  # not registered: no file
+    pane = json.loads(call(env, *k, "herdr", "workspace", "create", "--label", "s", "--no-focus").stdout)["result"]["root_pane"]["pane_id"]
+    create(env, A)
+    call(env, *k, "herdr", "pane", "send-text", pane, f"hn-attach {A} 5")
+    assert call(env, *k, "cat", st).returncode == 0
+    assert call(env, *k, "cat", f"/run/hn-attach/{B}.json").returncode == 1
+    assert call(env, *k, "cat", "/tmp/other.log").returncode == 97 and call(env, *k, "cat", "/x/session.json").returncode == 97

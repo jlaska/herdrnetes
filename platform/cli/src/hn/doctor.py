@@ -117,7 +117,8 @@ def _credential_check(local: Runner, root: Path) -> Check:
     script, meta = root / "platform" / "attach" / "credcheck", root / "deploy" / "credential-meta.yaml"
     if not script.is_file() or not meta.is_file():
         return Check("credential", UNKNOWN, f"credcheck or credential-meta.yaml not found under {root} (use --repo-root)")
-    res = local.run([sys.executable, str(script), "meta", str(meta)], timeout=30)
+    # -I: no user site, no PYTHON* environment, no cwd on sys.path. NOTE: this still EXECUTES the checkout's credcheck.
+    res = local.run([sys.executable, "-I", str(script), "meta", str(meta)], timeout=30)
     status, meaning = CREDCHECK_MEANING.get(res.rc, (UNKNOWN, f"credcheck exited {res.rc}"))
     return Check("credential", status, f"credcheck meta rc={res.rc}: {meaning}")  # its output is never echoed
 
@@ -128,14 +129,17 @@ def _image_check(cfg: Config, root: Path) -> Check:
     lock = root / "deploy" / "images.lock.yaml"
     try:
         entries = parse_images_lock(lock.read_text(encoding="utf-8"))
-    except OSError:
-        return Check("image", UNKNOWN, f"{lock} not readable (use --repo-root)")
+    except (OSError, UnicodeDecodeError):
+        return Check("image", UNKNOWN, f"{lock} not readable as UTF-8 text (use --repo-root)")
+    empty = sorted(k for k, e in entries.items() if not e)
+    if not entries or empty:
+        return Check("image", UNKNOWN, f"{lock}: " + (f"entry {', '.join(empty)} has no recognised fields" if empty else "no image entries found"))
     repo, _, digest = cfg.agent_image.partition("@")
     match = [(k, e) for k, e in entries.items() if e.get("repository") == repo or e.get("digest") == digest]
     if not match:
         return Check("image", WARN, f"images.agent ({digest[:19]}...) is not recorded in images.lock.yaml; the lock and the config can drift")
     key, e = match[0]
-    if not _DIGEST.fullmatch(e.get("digest", "")):
+    if not e.get("repository") or not _DIGEST.fullmatch(e.get("digest", "")):
         return Check("image", UNKNOWN, f"the lock entry {key} has no readable digest")
     if e.get("digest") != digest:
         return Check("image", PROBLEM, f"images.agent digest {digest[:19]}... differs from the lock entry {key} ({e['digest'][:19]}...)")
@@ -184,6 +188,11 @@ def render(checks: Sequence[Check], code: int) -> str:
     return "\n".join(sanitize(ln) for ln in lines) + "\n"
 
 
+def _minimal_env() -> dict[str, str]:
+    import os
+    return {k: v for k, v in os.environ.items() if k in ("PATH", "LANG")}
+
+
 def run_doctor(config_path: str | None, ctx: Context | None, *, as_json: bool, repo_root: str = ".",
                local: Runner | None = None, out: TextIO | None = None) -> int:
     """Print the report and return the exit code. A config that does not load is itself a reported problem."""
@@ -196,7 +205,7 @@ def run_doctor(config_path: str | None, ctx: Context | None, *, as_json: bool, r
         checks = [Check("config", PROBLEM, f"configuration error: {e}")]
         code = EXIT_UNHEALTHY
     else:
-        checks = run_checks(ctx, root, local or SubprocessRunner())
+        checks = run_checks(ctx, root, local or SubprocessRunner(_minimal_env()))
         code = exit_code(checks)
     if as_json:
         doc: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "ok": code == EXIT_OK, "checks": [c.__dict__ for c in checks]}
