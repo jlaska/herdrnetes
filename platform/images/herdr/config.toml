@@ -1,0 +1,25 @@
+# Herdr configuration baked into the image. In the pod HERDR_CONFIG_PATH may point
+# at a read-only ConfigMap with the same content.
+# provenance: keys re-derived from experiments/exp-008/stage-d/image/config.toml (verified against Herdr 0.9.5 src/config/model.rs)
+onboarding = false
+
+[update]
+version_check = false
+manifest_check = false
+
+[terminal]
+default_shell = "/usr/local/bin/pane-shell"
+shell_mode = "non_login"
+
+[session]
+# Explicit so that a future default change cannot silently disable restore of the
+# hn-attach resume (REQ-016 / ADR-0002).
+resume_agents_on_restore = true
+
+[server]
+# Virtual terminal size used while no client is attached.
+headless_cols = 120
+headless_rows = 40
+
+[experimental]
+pane_history = false

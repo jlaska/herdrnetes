@@ -1,0 +1,11 @@
+{
+  "name": "openshell-gateway",
+  "gateway_endpoint": "https://REPLACE-gateway-service.REPLACE-gateway-namespace.svc.cluster.local:8080",
+  "is_remote": false,
+  "gateway_port": 8080,
+  "auth_mode": "oidc",
+  "oidc_issuer": "https://REPLACE-idp.invalid/",
+  "oidc_client_id": "REPLACE-client-id",
+  "oidc_audience": "REPLACE-audience",
+  "oidc_scopes": "openid groups"
+}

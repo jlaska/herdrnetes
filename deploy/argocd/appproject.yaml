@@ -1,0 +1,30 @@
+# Argo CD AppProject for Herdr. Apply by the owner into the Argo CD namespace (live; docs/runbooks/deploy.md).
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: herdrnetes
+  namespace: argocd
+spec:
+  description: Herdr terminal host (ADR-0002)
+  sourceRepos:
+    - https://github.com/jlaska/herdrnetes.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: herdrnetes
+  # Cluster-scoped kinds: only the Namespace this project owns.
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+  namespaceResourceWhitelist:
+    - group: ""
+      kind: ServiceAccount
+    - group: ""
+      kind: Service
+    - group: ""
+      kind: ConfigMap
+    - group: apps
+      kind: StatefulSet
+    - group: networking.k8s.io
+      kind: NetworkPolicy
+    - group: bitnami.com
+      kind: SealedSecret

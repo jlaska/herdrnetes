@@ -1,0 +1,77 @@
+# Herdr pod image (REQ-002): Herdr 0.9.5 and the OpenShell CLI by SHA-256, Debian packages from a snapshot.
+# Build context: the REPOSITORY ROOT (the image copies platform/attach/hn-attach, owned by the CLI workstream):
+#   podman build -f platform/images/herdr/Containerfile -t <registry>/herdrnetes-herdr .
+# The owner publishes the image and records its digest in deploy/images.lock.yaml (docs/runbooks/deploy.md).
+# provenance: re-derived from experiments/exp-008/stage-d/image/Containerfile (same pinned base, snapshot and binary digests)
+
+ARG APT_SNAPSHOT=20261104T212339Z
+
+FROM docker.io/library/debian:trixie-slim@sha256:7378260c0a098d27ac206225db5e7d92b8c7c84ea7afccc86eeb513756bbd392 AS fetch
+ARG APT_SNAPSHOT
+run set -eu; \
+    printf 'Types: deb\nURIs: http://snapshot.debian.org/archive/debian/%s\nSuites: trixie trixie-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n\nTypes: deb\nURIs: http://snapshot.debian.org/archive/debian-security/%s\nSuites: trixie-security\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n' "$APT_SNAPSHOT" "$APT_SNAPSHOT" >/etc/apt/sources.list.d/debian.sources; \
+    apt-get -o Acquire::Check-Valid-Until=false update; \
+    apt-get install -y --no-install-recommends ca-certificates curl; \
+    rm -rf /var/lib/apt/lists/*
+ARG HERDR_VERSION=0.9.5
+ARG HERDR_SHA256=14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d
+ARG OPENSHELL_VERSION=0.1.9
+ARG OPENSHELL_TARBALL_SHA256=3856ac7b6b2e33d6c8ab72a1036444156516e7303da85a9b13f661a2aa63bd2d
+ARG OPENSHELL_SHA256=2db8e54f63feebe9f994efaf6004bbd45c55bc70ea455eda42fe82a0ea7c7e69
+run set -eu; \
+    curl -fsSLo /herdr "https://github.com/herdrdev/herdr/releases/download/v${HERDR_VERSION}/herdr-linux-x86_64"; \
+    echo "${HERDR_SHA256}  /herdr" | sha256sum -c -; \
+    chmod 0755 /herdr; \
+    curl -fsSLo /openshell.tgz "https://github.com/NVIDIA/OpenShell/releases/download/v${OPENSHELL_VERSION}/openshell-x86_64-unknown-linux-musl.tar.gz"; \
+    echo "${OPENSHELL_TARBALL_SHA256}  /openshell.tgz" | sha256sum -c -; \
+    mkdir /os && tar -C /os -xzf /openshell.tgz openshell; \
+    echo "${OPENSHELL_SHA256}  /os/openshell" | sha256sum -c -; \
+    chmod 0755 /os/openshell
+
+FROM docker.io/library/debian:trixie-slim@sha256:7378260c0a098d27ac206225db5e7d92b8c7c84ea7afccc86eeb513756bbd392
+ARG APT_SNAPSHOT
+ARG HERDR_VERSION=0.9.5
+ARG OPENSHELL_VERSION=0.1.9
+# tini: PID 1 that reaps orphaned pane descendants and forwards SIGTERM to Herdr only (no -g).
+# openssh-client: the OpenShell CLI runs ssh as its ProxyCommand transport.
+# procps: ps/pgrep for diagnostics. No python3/git/node: nothing in this pod needs them.
+run set -eu; \
+    printf 'Types: deb\nURIs: http://snapshot.debian.org/archive/debian/%s\nSuites: trixie trixie-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n\nTypes: deb\nURIs: http://snapshot.debian.org/archive/debian-security/%s\nSuites: trixie-security\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n' "$APT_SNAPSHOT" "$APT_SNAPSHOT" >/etc/apt/sources.list.d/debian.sources; \
+    apt-get -o Acquire::Check-Valid-Until=false update; \
+    apt-get install -y --no-install-recommends bash ca-certificates less openssh-client procps tini; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt /var/cache/ldconfig/aux-cache \
+           /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/log/bootstrap.log
+COPY --from=fetch /herdr /usr/local/bin/herdr
+COPY --from=fetch /os/openshell /usr/local/bin/openshell
+run herdr --version && openshell --version
+
+# Non-root runtime user (uid 1000). HOME is a persistent volume mount in the pod; the
+# image never writes into it at build time (it would be hidden by the mount).
+run groupadd -g 1000 herdr && useradd -u 1000 -g 1000 -d /home/herdr -s /bin/bash -M herdr \
+ && mkdir -p /home/herdr /workspace /run/herdr /run/hn-attach /etc/hn-attach \
+ && chown 1000:1000 /home/herdr /workspace /run/herdr \
+ && install -d -m 0700 -o 1000 -g 1000 /run/hn-attach
+
+COPY platform/images/herdr/ssh_config /etc/hn-attach/ssh_config
+COPY platform/images/herdr/bashrc /etc/herdrnetes/bashrc
+COPY platform/images/herdr/pane-shell /usr/local/bin/pane-shell
+COPY platform/images/herdr/entrypoint.sh /usr/local/bin/herdr-entrypoint
+COPY platform/images/herdr/config.toml /etc/herdrnetes/config.toml
+COPY platform/attach/hn-attach /usr/local/bin/hn-attach
+run chmod 0755 /usr/local/bin/pane-shell /usr/local/bin/herdr-entrypoint /usr/local/bin/hn-attach \
+ && chmod 0644 /etc/hn-attach/ssh_config \
+ && mkdir -p /usr/share/herdrnetes \
+ && { echo "herdr=${HERDR_VERSION}"; echo "openshell=${OPENSHELL_VERSION}"; echo "apt_snapshot=${APT_SNAPSHOT}"; \
+      echo "herdr_sha256=$(sha256sum /usr/local/bin/herdr | cut -d' ' -f1)"; \
+      echo "openshell_sha256=$(sha256sum /usr/local/bin/openshell | cut -d' ' -f1)"; \
+      echo "hn_attach_sha256=$(sha256sum /usr/local/bin/hn-attach | cut -d' ' -f1)"; \
+      dpkg-query -W -f='deb ${Package}=${Version}\n'; } >/usr/share/herdrnetes/manifest.txt
+
+LABEL org.opencontainers.image.source="https://github.com/jlaska/herdrnetes" \
+      org.opencontainers.image.description="Herdr pod image (Herdr, OpenShell CLI, hn-attach)" \
+      io.herdrnetes.herdr.version="${HERDR_VERSION}" \
+      io.herdrnetes.openshell.version="${OPENSHELL_VERSION}"
+
+USER 1000:1000
+WORKDIR /workspace
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/herdr-entrypoint"]
