@@ -14,6 +14,7 @@ Host one unified Herdr server in Kubernetes, independent of any particular works
 - [Requirements](docs/requirements.md) — agreed and candidate capabilities, with traceable IDs
 - [Architecture](docs/architecture.md) — target MVP (ADR-0002), lifecycle, execution and storage boundaries; demonstrated vs decided vs unvalidated
 - Architecture decisions: [ADR-0002](docs/decisions/ADR-0002-openshell-owned-execution.md) (accepted target MVP, 2026-12-12) and [ADR-0001](docs/decisions/ADR-0001-trusted-mvp.md) (trusted experimental baseline, superseded in part)
+- [MVP roadmap](docs/roadmap.md) — issue-driven milestones R0–R4, hardening, process and research; tracking epic [#126](https://github.com/jlaska/herdrnetes/issues/126)
 - [Experiment index](docs/experiments/README.md) — test plans, findings and evidence format
 - [Experiment issue template](.github/ISSUE_TEMPLATE/experiment.md)
 
