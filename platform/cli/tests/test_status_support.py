@@ -122,7 +122,7 @@ class World:
 
 
 def clean_probe() -> ProbeResult:
-    return ProbeResult(recorded_repos=("/sandbox/r",), repos=(RepoState("/sandbox/r"),))
+    return ProbeResult.ok(recorded_repos=("/sandbox/r",), repos=(RepoState.pristine("/sandbox/r"),))
 
 
 def make(world: World | None = None, probes: dict[str, ProbeResult] | None = None) -> tuple[Context, RecordingRunner, FakeRepo]:

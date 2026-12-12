@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+from dataclasses import replace
 
 import pytest
 from hn import status
@@ -152,19 +153,19 @@ def test_get_returning_another_sandbox_is_rejected() -> None:
 
 def test_dirty_and_unpushed_summary_is_reported_but_not_unhealthy() -> None:
     ctx, _, repo = make(healthy_world(), probes={
-        A: ProbeResult(recorded_repos=("/r",), repos=(RepoState("/r", dirty=True, unpushed=3),)), B: clean_probe()})
+        A: ProbeResult.ok(recorded_repos=("/r",), repos=(RepoState.pristine("/r", dirty=True, unpushed=3),)), B: clean_probe()})
     doc = status.collect(ctx, repo=repo)
     assert (rows(doc)[A]["dirty"], rows(doc)[A]["unpushed"]) == (True, 3) and doc["healthy"]
 
 
 def test_never_pushed_repo_counts_as_unpushed() -> None:
     ctx, _, repo = make(healthy_world(), probes={
-        A: ProbeResult(recorded_repos=("/r",), repos=(RepoState("/r", has_remote=False),)), B: clean_probe()})
+        A: ProbeResult.ok(recorded_repos=("/r",), repos=(RepoState.pristine("/r", has_remote=False),)), B: clean_probe()})
     assert rows(status.collect(ctx, repo=repo))[A]["unpushed"] == 1
 
 
 def test_probe_failure_and_incomplete_probe_fail_closed() -> None:
-    ctx, _, repo = make(healthy_world(), probes={A: ProbeResult(complete=False)})  # B has no entry -> KeyError
+    ctx, _, repo = make(healthy_world(), probes={A: replace(ProbeResult.ok(), complete=False)})  # B has no entry -> KeyError
     doc = status.collect(ctx, repo=repo)
     for n in (A, B):
         assert rows(doc)[n]["dirty"] is None and not rows(doc)[n]["healthy"]
@@ -254,7 +255,11 @@ def test_remote_access_uses_ssh_and_kubectl_failure_is_informational() -> None:
     runner = RecordingRunner(handler=h)
     _, _, repo = make(w)
     assert status.collect(Context(cfg, runner), repo=repo)["healthy"]
-    assert runner.mutating_count == 0
+    # The foundation classifier does not know `ssh` (unknown verb = mutating, fail closed), so the remote reads are
+    # counted; every counted call must be exactly the bounded `ssh <target> cat <path>` read and nothing else.
+    # Follow-up: classify `ssh <target> cat <path>` as read-only in hn.mutation.
+    assert runner.mutating_calls
+    assert all(c[:3] == ("ssh", "herdr-host", "cat") and len(c) == 4 for c in runner.mutating_calls)
 
 
 def test_gateway_failure_raises_and_exit_6() -> None:
@@ -320,7 +325,7 @@ def test_exit_codes_do_not_reuse_partial_failure_7() -> None:
 def test_unknown_class_problem_returns_5_even_with_a_determined_bad_row() -> None:
     w = healthy_world()
     w.session_json = session([(A, MS[A], A)])  # B: missing registration (determined, bad)
-    ctx, _, repo = make(w, probes={A: ProbeResult(complete=False)})  # A: work state unknown
+    ctx, _, repo = make(w, probes={A: replace(ProbeResult.ok(), complete=False)})  # A: work state unknown
     out = io.StringIO()
     assert status.run_status(ctx, True, repo=repo, out=out, err=io.StringIO()) == 5
 

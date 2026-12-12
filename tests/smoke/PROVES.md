@@ -1,4 +1,4 @@
-# What the smoke suite proves, versus EXP-009
+# What the smoke suite proves, versus the recorded live trial
 
 Agent-generated; offline. Issue #122. Steps: `tests/smoke/smokelib.py`. Operating procedure: `docs/runbooks/smoke.md`.
 
@@ -21,11 +21,11 @@ Per sandbox (two independent sandboxes, each with its own pane and registration)
 
 Results are per sandbox (`Report.per_sandbox()`); a blocked step is never a pass; an empty report is not ok.
 
-## What it does NOT prove (versus EXP-009)
+## What it does NOT prove (versus the recorded live trial)
 
-- No rates. EXP-009 measured reliability over repeated attempts; the smoke suite runs each step once. A pass is not a reliability claim (#107 may add that).
-- No write-once evidence, approval records, STOP rules or independent scoring. The suite is a repeatable regression check, not an experiment verdict, and cannot revise or replace EXP-009's recorded results.
-- EXP-009 measurements M4 (identity unchanged after restart) and M5 (input usable) are approximated by `hn status` rows, not re-derived from raw Herdr state by an independent reader.
+- No rates. The recorded live trial measured reliability over repeated attempts; the smoke suite runs each step once. A pass is not a reliability claim (#107 may add that).
+- No write-once evidence, approval records, STOP rules or independent scoring. The suite is a repeatable regression check, not a trial verdict, and cannot revise or replace the trial's recorded results.
+- The trial measurements M4 (identity unchanged after restart) and M5 (input usable) are approximated by `hn status` rows, not re-derived from raw Herdr state by an independent reader.
 - Forced restart, node loss, rollback and credential expiry are out of scope (rollback: `docs/runbooks/rollback.md`, #110).
 - Fixture mode proves the CLI contract and the suite logic offline. It proves nothing about a real gateway, Herdr or cluster. Only live mode (needs an owner authorization record) produces deployment evidence.
 
