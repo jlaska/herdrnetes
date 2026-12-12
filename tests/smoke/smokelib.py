@@ -23,6 +23,7 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -42,26 +43,47 @@ class Blocked(RuntimeError):
 
 OWNER_LOGIN = "jlaska"
 REPO_SLUG = "jlaska/herdrnetes"
-_COMMENT_URL = re.compile(r"https://github\.com/jlaska/herdrnetes/(?:issues|pull)/(\d+)#issuecomment-(\d+)")
+GH_BIN_ENV = "HN_SMOKE_GH_BIN"
+MAX_AGE_ENV = "HN_SMOKE_AUTH_MAX_AGE_HOURS"
+DEFAULT_MAX_AGE_HOURS = 72.0
+_COMMENT_URL = re.compile(r"https://github\.com/jlaska/herdrnetes/(?:issues|pull)/([0-9]+)#issuecomment-([0-9]+)")
+_AGENT_FOOTERS = ("generated with [claude code]", "agent-generated")
+_GH_ENV_SCRUB = ("GH_HOST", "GH_ENTERPRISE_TOKEN", "GH_REPO")
 
 
 @dataclass(frozen=True)
 class AuthRecord:
     url: str
+    created_at: str
     updated_at: str
 
     def __str__(self) -> str:
-        return f"{self.url} (updated_at {self.updated_at})"
+        return f"{self.url} (created_at {self.created_at}, updated_at {self.updated_at})"
 
 
-def require_live_authorization(run: Callable[[Sequence[str]], CliResult], namespace: str,
-                               env: dict[str, str] | None = None) -> AuthRecord:
+def _parse_ts(text: str) -> datetime | None:
+    try:
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def require_live_authorization(run: Callable[[Sequence[str]], CliResult], namespace: str, gateway: str,
+                               workspace: str, env: dict[str, str] | None = None, *,
+                               now: datetime | None = None) -> AuthRecord:
     """Live mode refuses unless HN_SMOKE_LIVE_AUTHORIZATION is an owner comment that authorizes THIS run.
 
-    Accepted ONLY: https://github.com/jlaska/herdrnetes/(issues|pull)/<n>#issuecomment-<id>. It is fetched with
-    `gh api` through the Runner seam and must be: authored by the owner login, mention the word `smoke`, and
-    contain the exact target namespace (binds the authorization to its scope). Any error (gh missing, offline,
-    unparseable) refuses: fail closed. Nothing here grants authority; the owner's comment is the authority.
+    Accepted ONLY: https://github.com/jlaska/herdrnetes/(issues|pull)/<n>#issuecomment-<id> (ASCII digits).
+    Fetched with an absolute `gh` (HN_SMOKE_GH_BIN), `--hostname github.com`, GH_HOST/GH_ENTERPRISE_TOKEN/GH_REPO
+    scrubbed, through the Runner seam. The comment must be: authored by the owner login; on the referenced
+    issue; unedited (created_at == updated_at); younger than HN_SMOKE_AUTH_MAX_AGE_HOURS (default 72); free of
+    the agent attribution footer; and contain a line exactly
+    `AUTHORIZE smoke namespace=<ns> gateway=<gw> workspace=<ws>` matching this run's values.
+    Any error refuses (fail closed).
+
+    RESIDUAL RISK (owner-accepted, pending the dedicated agent identity): agents share the owner's GitHub
+    account today, so an agent holding the owner's token could post such a comment. This check proves a
+    specific, fresh, unedited owner-account comment exists; it cannot prove a human wrote it.
     """
     e = os.environ if env is None else env
     ref = (e.get(AUTH_ENV) or "").strip()
@@ -70,9 +92,17 @@ def require_live_authorization(run: Callable[[Sequence[str]], CliResult], namesp
     m = _COMMENT_URL.fullmatch(ref)
     if not m:
         raise Refused(f"{AUTH_ENV} must be a https://github.com/{REPO_SLUG}/(issues|pull)/<n>#issuecomment-<id> URL")
-    if not namespace:
-        raise Refused("HN_SMOKE_NAMESPACE must be set: the authorization must name the target namespace")
-    r = run(["gh", "api", f"repos/{REPO_SLUG}/issues/comments/{m.group(2)}"])
+    if not (namespace and gateway and workspace):
+        raise Refused("namespace, gateway and workspace must all be set: the authorization names them")
+    gh = (e.get(GH_BIN_ENV) or "").strip()
+    if not gh.startswith("/"):
+        raise Refused(f"{GH_BIN_ENV} must be an absolute path to gh")
+    try:
+        max_age = float(e.get(MAX_AGE_ENV, DEFAULT_MAX_AGE_HOURS))
+    except ValueError as ex:
+        raise Refused(f"{MAX_AGE_ENV} is not a number") from ex
+    scrub = [x for v in _GH_ENV_SCRUB for x in ("-u", v)]
+    r = run(["env", *scrub, gh, "api", "--hostname", "github.com", f"repos/{REPO_SLUG}/issues/comments/{m.group(2)}"])
     if r.rc != 0:
         raise Refused(f"cannot verify the authorization comment (gh api rc={r.rc}); refusing")
     d = _json_or_none(r.out)
@@ -82,12 +112,20 @@ def require_live_authorization(run: Callable[[Sequence[str]], CliResult], namesp
         raise Refused(f"authorization comment is not authored by the owner ({OWNER_LOGIN})")
     if not str(d.get("issue_url", "")).endswith(f"/issues/{m.group(1)}"):
         raise Refused("authorization comment does not belong to the referenced issue or pull request")
+    created, updated = str(d.get("created_at", "")), str(d.get("updated_at", ""))
+    t0 = _parse_ts(created)
+    if t0 is None or created != updated:
+        raise Refused("authorization comment is missing timestamps or was edited after posting")
+    age_h = ((now or datetime.now(UTC)) - t0).total_seconds() / 3600
+    if age_h < 0 or age_h > max_age:
+        raise Refused(f"authorization comment is {age_h:.1f} h old; limit {max_age:g} h")
     body = str(d.get("body", ""))
-    if not re.search(r"\bsmoke\b", body, re.IGNORECASE):
-        raise Refused("authorization comment does not mention the smoke run")
-    if not re.search(rf"(?<![\w.-]){re.escape(namespace)}(?![\w.-])", body):
-        raise Refused(f"authorization comment does not name the target namespace {namespace!r}")
-    return AuthRecord(ref, str(d.get("updated_at", "unknown")))
+    if any(f in body.lower() for f in _AGENT_FOOTERS):
+        raise Refused("authorization comment carries an agent attribution footer; it must come from the owner")
+    want = f"AUTHORIZE smoke namespace={namespace} gateway={gateway} workspace={workspace}"
+    if not any(line.rstrip() == want for line in body.splitlines()):
+        raise Refused(f"authorization comment lacks the exact line: {want}")
+    return AuthRecord(ref, created, updated)
 
 
 @dataclass(frozen=True)
@@ -303,23 +341,27 @@ def run_smoke(hn: HnDriver, env: Env, cfg: SmokeConfig = SmokeConfig(), *, autho
     return rep
 
 
-def _create(rep: Report, hn: HnDriver, env: Env, *args: str) -> str | None:
+def _create(rep: Report, hn: HnDriver, env: Env, *args: str) -> str:
+    """Create one sandbox. Adopt the reported name only if rc == 0 AND it was not listed before the call;
+    anything else is Blocked (a name that is new is still listed for cleanup, never adopted)."""
+    before = set(list_names(hn))
     r = _hn(hn, "create", *args)
     name = created_name(r)
-    ok = r.rc == 0 and name is not None
-    rep.add("create", name, ok, f"hn create {' '.join(args)}: rc={r.rc} reported={name}")
-    if name is not None:
-        rep.sandboxes.append(name)  # recorded even when rc != 0 so cleanup lists it
-        env.adopt(name)
-    return name if ok else None
+    fresh = name is not None and name not in before
+    if name is not None and fresh:
+        rep.sandboxes.append(name)
+    rep.add("create", name, r.rc == 0 and fresh, f"hn create {' '.join(args)}: rc={r.rc} reported={name} new={fresh}")
+    if r.rc != 0 or name is None or not fresh:
+        raise Blocked(f"hn create did not yield a new sandbox (rc={r.rc}, reported={name}, new={fresh}); nothing adopted")
+    env.adopt(name)
+    return name
 
 
 def _steps(rep: Report, hn: HnDriver, env: Env, cfg: SmokeConfig, sleep: Callable[[float], None]) -> str:
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     branch = f"{cfg.branch_prefix}/pending"
     # 1. two sandboxes created by THIS run (names come from `hn create`, not from a list diff)
-    made = [_create(rep, hn, env, cfg.alias, "--name-hint", h) for h in ("a", "b")]
-    names = [n for n in made if n]
+    names = [_create(rep, hn, env, cfg.alias, "--name-hint", h) for h in ("a", "b")]
     if not rep.add("two_sandboxes", None, len(names) == 2 and len(set(names)) == 2, f"created: {names}"):
         return branch
     branch = f"{cfg.branch_prefix}/{names[0].removeprefix('hn-')}"  # unique per run
@@ -363,7 +405,7 @@ def _steps(rep: Report, hn: HnDriver, env: Env, cfg: SmokeConfig, sleep: Callabl
     rep.add("git:commit_push", a, pushed, f"commit and push to {branch}")
     if pushed:
         fresh = _create(rep, hn, env, cfg.alias, "--branch", branch, "--name-hint", "r")
-        rep.add("git:fresh_create", None, fresh is not None, f"fresh sandbox {fresh}")
+        rep.add("git:fresh_create", None, True, f"fresh sandbox {fresh}")
         if fresh:
             rep.add("git:fresh_recovers", fresh, env.marker_present(fresh, cfg.marker),
                     "the pushed commit is present in the fresh sandbox")
@@ -393,9 +435,10 @@ class LiveEnv:
     mode = "live"
 
     def __init__(self, run: Callable[[Sequence[str]], CliResult], *, namespace: str, sts: str, pod: str,
-                 gateway: str, workspace: str, repo_dir: str = "/sandbox/work", environ: dict[str, str] | None = None) -> None:
+                 gateway: str, workspace: str, repo_dir: str = "/sandbox/work", environ: dict[str, str] | None = None,
+                 now: datetime | None = None) -> None:
         self.environ = dict(os.environ if environ is None else environ)
-        self.authorization = require_live_authorization(run, namespace, self.environ)
+        self.authorization = require_live_authorization(run, namespace, gateway, workspace, self.environ, now=now)
         self._run, self.ns, self.sts, self.pod = run, namespace, sts, pod
         self.gw, self.ws, self.repo_dir = gateway, workspace, repo_dir
         self.owned: set[str] = set()

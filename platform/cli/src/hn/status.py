@@ -345,7 +345,7 @@ def is_unknown(problem: str) -> bool:
 
 def run_status(ctx: Context, json: bool, *, repo: Any | None = None, paths: StatusPaths = StatusPaths(),
                out: TextIO | None = None, err: TextIO | None = None) -> int:
-    """Print the status and return the exit code: 0 healthy; 5 unknown Herdr state; 6 gateway; 7 unhealthy row(s)."""
+    """Print the status and return the exit code: 0 healthy; 5 any unknown-class problem; 6 gateway; 8 named unhealthy row(s)."""
     out, err = out or sys.stdout, err or sys.stderr
     try:
         doc, hs = _collect(ctx, repo, paths)

@@ -28,6 +28,8 @@ class Faults:
     egress_control_broken: bool = False  # the allowed endpoint is unreachable too (broken network)
     operator_create_unaudited: bool = False
     status_rc_nonzero_but_healthy: bool = False
+    audit_only_foreign: bool = False  # the audit source returns only other sandboxes' events
+    list_omits_created: bool = False
     foreign_audit_events: bool = False  # herdr creates on someone else's sandbox (out of scope; must be ignored)
 
 
@@ -63,7 +65,8 @@ class Sim:
                 self.audit.append(AuditEvent("herdr", "create", "hn-other-zzzzz"))
             return CliResult(0, name + "\n", "")
         if cmd == "list":
-            return CliResult(0, json.dumps([{"name": s} for s in self.sandboxes]), "")
+            shown = self.sandboxes[1:] if (self.faults.list_omits_created and len(self.sandboxes) >= 2) else self.sandboxes
+            return CliResult(0, json.dumps([{"name": s} for s in shown]), "")
         if cmd == "status":
             return self._status()
         if cmd == "delete":
@@ -113,6 +116,8 @@ class Sim:
         return Egress(self.faults.egress, "simulated")
 
     def audit_events(self, since: str, sandboxes: Sequence[str]) -> list[AuditEvent]:
+        if self.faults.audit_only_foreign:
+            return [AuditEvent(e.principal, e.verb, "hn-other-zzzzz") for e in self.audit]
         return list(self.audit)
 
     def commit_and_push(self, sandbox: str, marker: str, branch: str) -> bool:

@@ -3,6 +3,7 @@ per check. Proves the suite DETECTS each failure; says nothing about the real hn
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 from simulation import Faults, Sim
@@ -47,6 +48,8 @@ def test_positive_all_pass_with_per_sandbox_results() -> None:
     (Faults(egress="unknown"), "egress_denied"),
     (Faults(herdr_creates=True), "audit_counts"),
     (Faults(operator_create_unaudited=True), "audit_counts"),
+    (Faults(audit_only_foreign=True), "audit_scope"),
+    (Faults(list_omits_created=True), "created_are_listed"),
     (Faults(no_restart=True), "restart_happened"),
     (Faults(egress_control_broken=True), "egress_control"),
     (Faults(status_rc_nonzero_but_healthy=True), "baseline:status_exit"),
@@ -88,7 +91,7 @@ def test_two_sandboxes_required() -> None:
             return super().run(*args)
     sim = One()
     rep = run_smoke(sim, sim, CFG, sleep=lambda s: None)
-    assert not rep.ok and any(r.step == "two_sandboxes" and r.status == "fail" for r in rep.results)
+    assert not rep.ok and any(r.step == "create" and r.status == "fail" for r in rep.results)
 
 
 def test_audit_events_for_other_sandboxes_are_out_of_scope() -> None:
@@ -137,11 +140,15 @@ def test_only_names_reported_by_create_are_adopted() -> None:
 
 URL = "https://github.com/jlaska/herdrnetes/issues/122#issuecomment-99"
 NS = "smk-ns"
+LINE = f"AUTHORIZE smoke namespace={NS} gateway=gw workspace=ws"
+GH = "/usr/bin/gh"
+NOW = datetime(2026, 12, 12, 12, 0, 0, tzinfo=UTC)
+ENV0 = {AUTH_ENV: URL, "HN_SMOKE_GH_BIN": GH}
 
 
-def comment(login: str = "jlaska", body: str = "Authorized: smoke run in namespace smk-ns today.",
-            issue: str = "122") -> str:
-    return json.dumps({"user": {"login": login}, "body": body, "updated_at": "2026-12-12T10:00:00Z",
+def comment(login: str = "jlaska", body: str = f"Approved.\n{LINE}\n", issue: str = "122",
+            created: str = "2026-12-12T10:00:00Z", updated: str = "2026-12-12T10:00:00Z") -> str:
+    return json.dumps({"user": {"login": login}, "body": body, "created_at": created, "updated_at": updated,
                        "issue_url": f"https://api.github.com/repos/jlaska/herdrnetes/issues/{issue}"})
 
 
@@ -153,50 +160,74 @@ def gh(out: str, rc: int = 0, calls: list[list[str]] | None = None):  # type: ig
     return run
 
 
-def test_authorization_accepted_and_records_updated_at() -> None:
+def auth(run, environ=None, ns: str = NS):  # type: ignore[no-untyped-def]
+    return require_live_authorization(run, ns, "gw", "ws", ENV0 if environ is None else environ, now=NOW)
+
+
+def test_authorization_accepted_records_timestamps_and_scrubs_gh_call() -> None:
     calls: list[list[str]] = []
-    rec = require_live_authorization(gh(comment(), calls=calls), NS, {AUTH_ENV: URL})
-    assert rec.url == URL and rec.updated_at == "2026-12-12T10:00:00Z" and "updated_at 2026-12-12" in str(rec)
-    assert calls == [["gh", "api", "repos/jlaska/herdrnetes/issues/comments/99"]]
+    rec = auth(gh(comment(), calls=calls))
+    assert rec.url == URL and rec.created_at == rec.updated_at == "2026-12-12T10:00:00Z" and "created_at" in str(rec)
+    assert calls == [["env", "-u", "GH_HOST", "-u", "GH_ENTERPRISE_TOKEN", "-u", "GH_REPO", GH, "api", "--hostname",
+                      "github.com", "repos/jlaska/herdrnetes/issues/comments/99"]]
+
+
+def test_authorization_freshness_window_is_configurable() -> None:
+    old = comment(created="2026-12-08T10:00:00Z", updated="2026-12-08T10:00:00Z")  # 98 h before NOW
+    with pytest.raises(Refused):
+        auth(gh(old))
+    assert auth(gh(old), {**ENV0, "HN_SMOKE_AUTH_MAX_AGE_HOURS": "120"})
 
 
 @pytest.mark.parametrize(("environ", "run", "ns"), [
     ({}, gh(comment()), NS),                                                    # unset
-    ({AUTH_ENV: "yes"}, gh(comment()), NS),                                     # not a URL
-    ({AUTH_ENV: "/etc/hostname"}, gh(comment()), NS),                           # file form dropped
-    ({AUTH_ENV: "https://github.com/jlaska/herdrnetes/issues/122"}, gh(comment()), NS),   # issue, not a comment
-    ({AUTH_ENV: "https://github.com/evil/repo/issues/1#issuecomment-1"}, gh(comment()), NS),  # other repo
-    ({AUTH_ENV: URL}, gh(comment(login="mallory")), NS),                        # not the owner
-    ({AUTH_ENV: URL}, gh(comment(body="Authorized in namespace smk-ns")), NS),  # no smoke word
-    ({AUTH_ENV: URL}, gh(comment(body="smoke run approved")), NS),              # no namespace
-    ({AUTH_ENV: URL}, gh(comment(body="smoke run in namespace smk-ns-2")), NS),  # namespace prefix only
-    ({AUTH_ENV: URL}, gh(comment()), ""),                                       # no target namespace
-    ({AUTH_ENV: URL}, gh(comment(issue="7")), NS),                              # comment on another issue
-    ({AUTH_ENV: URL}, gh("", rc=1), NS),                                        # gh missing/offline/error
-    ({AUTH_ENV: URL}, gh("not json"), NS),                                      # garbage
+    ({AUTH_ENV: "yes", "HN_SMOKE_GH_BIN": GH}, gh(comment()), NS),              # not a URL
+    ({AUTH_ENV: "/etc/hostname", "HN_SMOKE_GH_BIN": GH}, gh(comment()), NS),    # file form dropped
+    ({AUTH_ENV: "https://github.com/jlaska/herdrnetes/issues/122", "HN_SMOKE_GH_BIN": GH}, gh(comment()), NS),
+    ({AUTH_ENV: "https://github.com/evil/repo/issues/1#issuecomment-1", "HN_SMOKE_GH_BIN": GH}, gh(comment()), NS),
+    ({AUTH_ENV: "https://github.com/jlaska/herdrnetes/issues/12\u0663#issuecomment-99", "HN_SMOKE_GH_BIN": GH}, gh(comment()), NS),  # non-ASCII digit
+    ({AUTH_ENV: "https://github.com/jlaska/herdrnetes/issues/122#issuecomment-9\u0669", "HN_SMOKE_GH_BIN": GH}, gh(comment()), NS),
+    ({AUTH_ENV: URL}, gh(comment()), NS),                                       # gh path missing
+    ({AUTH_ENV: URL, "HN_SMOKE_GH_BIN": "gh"}, gh(comment()), NS),              # gh path not absolute
+    (ENV0, gh(comment(login="mallory")), NS),                                   # not the owner
+    (ENV0, gh(comment(body="smoke run approved in smk-ns")), NS),               # no exact line
+    (ENV0, gh(comment(body=LINE.replace("gw", "other"))), NS),                  # wrong gateway
+    (ENV0, gh(comment(body=LINE.replace("ws", "other"))), NS),                  # wrong workspace
+    (ENV0, gh(comment(body=LINE + "-2")), NS),                                  # namespace prefix only
+    (ENV0, gh(comment(body="x " + LINE)), NS),                                  # not a whole line
+    (ENV0, gh(comment()), ""),                                                  # no target namespace
+    (ENV0, gh(comment(issue="7")), NS),                                         # comment on another issue
+    (ENV0, gh(comment(updated="2026-12-12T11:00:00Z")), NS),                    # edited after posting
+    (ENV0, gh(comment(created="", updated="")), NS),                            # no timestamps
+    (ENV0, gh(comment(body=LINE + "\n\U0001F916 Generated with [Claude Code](https://claude.com/claude-code)")), NS),
+    (ENV0, gh(comment(body=LINE + "\nAgent-generated through the shared account")), NS),
+    (ENV0, gh(comment(created="2026-12-12T13:00:00Z", updated="2026-12-12T13:00:00Z")), NS),  # from the future
+    ({**ENV0, "HN_SMOKE_AUTH_MAX_AGE_HOURS": "soon"}, gh(comment()), NS),
+    (ENV0, gh("", rc=1), NS),                                                   # gh missing/offline/error
+    (ENV0, gh("not json"), NS),                                                 # garbage
 ])
 def test_authorization_rejection_paths(environ, run, ns) -> None:  # type: ignore[no-untyped-def]
     with pytest.raises(Refused):
-        require_live_authorization(run, ns, environ)
+        require_live_authorization(run, ns, "gw", "ws", environ, now=NOW)
 
 
 def mk_live(run, extra: dict[str, str] | None = None) -> LiveEnv:  # type: ignore[no-untyped-def]
-    env = {AUTH_ENV: URL, **(extra or {})}
-    return LiveEnv(run, namespace=NS, sts="herdr", pod="herdr-0", gateway="g", workspace="w", environ=env)
+    return LiveEnv(run, namespace=NS, sts="herdr", pod="herdr-0", gateway="gw", workspace="ws",
+                   environ={**ENV0, **(extra or {})}, now=NOW)
 
 
 def gh_then(calls: list[list[str]], other: CliResult | None = None):  # type: ignore[no-untyped-def]
     def run(argv):  # type: ignore[no-untyped-def]
         calls.append(list(argv))
-        return CliResult(0, comment(), "") if argv[0] == "gh" else (other or CliResult(0, "200", ""))
+        return CliResult(0, comment(), "") if "api" in argv else (other or CliResult(0, "200", ""))
     return run
 
 
 def test_liveenv_refuses_before_any_other_command() -> None:
     calls: list[list[str]] = []
     with pytest.raises(Refused):
-        LiveEnv(gh("", rc=1, calls=calls), namespace=NS, sts="s", pod="p", gateway="g", workspace="w", environ={AUTH_ENV: URL})
-    assert [c[0] for c in calls] == ["gh"]
+        LiveEnv(gh("", rc=1, calls=calls), namespace=NS, sts="s", pod="p", gateway="gw", workspace="ws", environ=ENV0, now=NOW)
+    assert len(calls) == 1 and "api" in calls[0]
 
 
 def test_liveenv_exec_only_on_adopted_sandboxes_and_commands_are_asserted() -> None:
@@ -206,7 +237,7 @@ def test_liveenv_exec_only_on_adopted_sandboxes_and_commands_are_asserted() -> N
         live.egress_attempt("hn-other-zzzzz")
     live.adopt("hn-x-aaaaa")
     assert live.egress_attempt("hn-x-aaaaa").state == "allowed"  # http 200 must never count as denied
-    assert calls[-1][:7] == ["openshell", "-g", "g", "sandbox", "exec", "--workspace", "w"]
+    assert calls[-1][:7] == ["openshell", "-g", "gw", "sandbox", "exec", "--workspace", "ws"]
     live.restart_herdr()
     assert ["kubectl", "-n", NS, "rollout", "restart", "statefulset/herdr"] in calls
 
@@ -217,13 +248,13 @@ def test_egress_classification_control_never_denied_and_empty_output_unknown() -
     it = iter(seq)
 
     def run(argv):  # type: ignore[no-untyped-def]
-        return CliResult(0, comment(), "") if argv[0] == "gh" else next(it)
+        return CliResult(0, comment(), "") if "api" in argv else next(it)
 
     live = mk_live(run, {"HN_SMOKE_EGRESS_URL": "https://x.example.invalid/", "HN_SMOKE_EGRESS_ALLOWED_URL": "https://y.example.invalid/"})
     live.adopt("x")
     assert [live.egress_attempt("x").state for _ in range(3)] == ["denied", "unknown", "unknown"]
     it2 = iter([CliResult(7, "000", ""), CliResult(0, "", "")])
-    live2 = mk_live(lambda a: CliResult(0, comment(), "") if a[0] == "gh" else next(it2),
+    live2 = mk_live(lambda a: CliResult(0, comment(), "") if "api" in a else next(it2),
                     {"HN_SMOKE_EGRESS_URL": "https://x.example.invalid/", "HN_SMOKE_EGRESS_ALLOWED_URL": "https://y.example.invalid/"})
     live2.adopt("x")
     assert live2.egress_attempt("x", control=True).state == "unknown"  # a refused connection is not an allowed control
@@ -235,7 +266,7 @@ def test_upgrade_previous_digest_is_explicit_and_can_pass_when_running_equals_ex
     old, new = "sha256:" + "a" * 64, "sha256:" + "b" * 64
 
     def run(argv):  # type: ignore[no-untyped-def]
-        if argv[0] == "gh":
+        if "api" in argv:
             return CliResult(0, comment(), "")
         return CliResult(0, f"r.example.invalid/herdr@{new}", "")  # the bump already rolled out
 
@@ -264,3 +295,24 @@ def test_audit_command_gets_since_and_requires_sandbox_field() -> None:
     evs = live.audit_events("2026-12-12T00:00:00Z", ["x"])
     assert calls[-1] == ["audit-tool", "--json", "--since", "2026-12-12T00:00:00Z"]
     assert evs == [AuditEvent("operator", "create", "x")]  # the event without a sandbox is dropped
+
+
+def test_adoption_requires_rc0_and_a_new_name() -> None:
+    class Reuse(Sim):  # `hn create` reports a sandbox that already existed
+        def run(self, *args: str) -> CliResult:
+            if args[0] == "create":
+                return CliResult(0, "hn-preexist-00000\n", "")
+            return super().run(*args)
+    sim = Reuse()
+    sim.sandboxes.append("hn-preexist-00000")
+    rep = run_smoke(sim, sim, CFG, sleep=lambda s: None)
+    assert not rep.ok and sim.adopted == set() and rep.sandboxes == [] and rep.cleanup == []
+    assert any(r.status == "blocked" for r in rep.results)
+
+    class Fail(Sim):  # rc != 0 but a new name was reported: listed for cleanup, never adopted
+        def run(self, *args: str) -> CliResult:
+            r = super().run(*args)
+            return CliResult(1, r.out, "boom") if args[0] == "create" else r
+    sim2 = Fail()
+    rep2 = run_smoke(sim2, sim2, CFG, sleep=lambda s: None)
+    assert not rep2.ok and sim2.adopted == set() and len(rep2.sandboxes) == 1 and len(rep2.cleanup) == 2

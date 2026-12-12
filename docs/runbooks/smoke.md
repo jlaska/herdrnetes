@@ -17,7 +17,7 @@ Run after every change to the Herdr image digest, agent image digest, or OpenShe
 
 1. [ ] Digest pins and lints pass in CI (`tools/digest_pin_lint.py`, `tools/coupling_lint.py`).
 2. [ ] Fixture-mode smoke passes in CI.
-3. [ ] (live; needs owner authorization) The owner posts an authorization comment on the issue naming the word `smoke` and the exact target namespace; record its URL (the report records its `updated_at`) and the credential expiry (no run within 24 h of expiry).
+3. [ ] (live; needs owner authorization) The owner posts, unedited, a comment containing the exact line `AUTHORIZE smoke namespace=<ns> gateway=<gw> workspace=<ws>` (matching the run's values; no agent attribution footer; younger than `HN_SMOKE_AUTH_MAX_AGE_HOURS`, default 72); record its URL (the report records its `updated_at`) and the credential expiry (no run within 24 h of expiry).
 4. [ ] (live) With two sandboxes attached, run the suite; both sandboxes pass every per-sandbox check.
 5. [ ] (live) For a Herdr image bump follow `upgrade.md`; the suite's upgrade step needs `HN_SMOKE_EXPECT_HERDR_DIGEST`.
 6. [ ] (live) Attach the per-sandbox result JSON (sanitized; no hostnames or principals beyond role names) to the PR or issue.
@@ -28,7 +28,8 @@ Run after every change to the Herdr image digest, agent image digest, or OpenShe
 (live; needs owner authorization)
 
 ```text
-export HN_SMOKE_LIVE_AUTHORIZATION=https://github.com/jlaska/herdrnetes/issues/<n>#issuecomment-<id>   # verified with `gh api`: owner author, word smoke, the namespace below
+export HN_SMOKE_LIVE_AUTHORIZATION=https://github.com/jlaska/herdrnetes/issues/<n>#issuecomment-<id>   # verified with `gh api`: owner author, exact AUTHORIZE line, unedited, fresh
+export HN_SMOKE_GH_BIN=/absolute/path/to/gh   # required; called with --hostname github.com and GH_HOST/GH_ENTERPRISE_TOKEN/GH_REPO unset
 export HN_SMOKE_NAMESPACE=... HN_SMOKE_GATEWAY=... HN_SMOKE_WORKSPACE=... HN_SMOKE_ALIAS=...
 export HN_SMOKE_OPERATOR_PRINCIPAL=... HN_SMOKE_HERDR_PRINCIPAL=...
 export HN_SMOKE_EGRESS_URL=<https URL the policy must deny>
@@ -39,6 +40,8 @@ export HN_SMOKE_EXPECT_HERDR_DIGEST=sha256:<new Herdr digest>   # after the owne
 uv run python tests/smoke/run_smoke.py --mode live --json
 # or: HN_SMOKE_MODE=live uv run pytest -q tests/smoke/test_smoke_live.py -s
 ```
+
+**Residual risk (owner-accepted, pending the dedicated agent identity):** agents share the owner's GitHub account, so an agent holding the owner's token could post a conforming comment. The check proves a specific, fresh, unedited owner-account comment exists, not that a human wrote it. Review the comment history before a live run.
 
 Refused (exit 3) unless the authorization comment verifies; gh missing, offline or erroring also refuses. `hn create` is assumed to print the new sandbox name on stdout; the suite acts only on names that `hn create` reported in this run. Smoke sandboxes are real and are never deleted automatically. The report ends with a cleanup list: for each sandbox created by the run, `hn delete <name> --discard-unpushed-work --confirm <name>`, and `git push origin --delete smoke/<id>` for the branch unique to this run. The operator or owner runs these and records them in the evidence; the deletion-protection step deliberately leaves one dirty sandbox.
 
