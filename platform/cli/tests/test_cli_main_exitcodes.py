@@ -6,8 +6,10 @@ from pathlib import Path
 
 import pytest
 from cli_world import Box, World, make_ctx
+from cli_world import BranchFakeRepo as FakeRepo
 from hn.main import main
-from hn.repo import FakeRepo, ProbeResult, RepoState
+from hn.repo import FakeRepo as PlainRepo
+from hn.repo import ProbeResult, RepoState
 
 NAME = "hn-repo-ab12c"
 
@@ -51,7 +53,7 @@ def test_delete_exit_codes_through_main() -> None:
     w = World()
     w.boxes[NAME] = Box()
     ctx, _, rr = make_ctx(w)
-    repo = FakeRepo(results={NAME: risky})
+    repo = PlainRepo(results={NAME: risky})
     assert main(["delete", NAME], ctx=ctx, repo=repo) == 4
     assert main(["delete", NAME, "--discard-unpushed-work"], ctx=ctx, repo=repo) == 2
     assert main(["delete", NAME, "--discard-unpushed-work", "--confirm", "hn-x"], ctx=ctx, repo=repo) == 3

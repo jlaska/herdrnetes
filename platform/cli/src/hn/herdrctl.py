@@ -115,6 +115,10 @@ class Herdr:
 
     def __init__(self, cfg: Config, runner: Runner) -> None:
         self.cfg, self.runner = cfg, runner
+        if cfg.herdr_access == "kubectl":
+            for what, v in (("herdr.pod", cfg.herdr_pod), ("herdr.namespace", cfg.herdr_namespace)):
+                if v is not None and not re.fullmatch(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?", v):
+                    raise ParseError(f"{what} {v!r} is not a valid Kubernetes name")
         if cfg.herdr_access == "remote":
             t = cfg.herdr_target
             if not t or t.startswith("-") or not re.fullmatch(r"[A-Za-z0-9_.@:-]+", t):
@@ -170,6 +174,9 @@ class Herdr:
         else:
             pane = self._pane_id(self.cli("workspace", "create", "--label", label, "--no-focus"),
                                  ("result", "root_pane", "pane_id"))
+        r0 = self.cli("pane", "rename", pane, name)  # pane label = sandbox name; the alias is the workspace title
+        if r0.rc != 0:
+            raise ParseError(f"herdr pane rename failed: rc={r0.rc}: {r0.stderr.strip()[:160]}")
         for step in (("send-text", pane, f"hn-attach {name} {int(started_ms)}"), ("send-keys", pane, "Enter")):
             r = self.cli("pane", *step)
             if r.rc != 0:

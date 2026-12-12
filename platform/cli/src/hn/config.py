@@ -168,6 +168,10 @@ def parse(data: Mapping[str, Any]) -> Config:
         check_ident(h_pod, "herdr.pod")
     if inference is not None:
         check_ident(inference, "providers.inference")
+    if ident and not _str(ident, "operator_principal", "identity"):
+        raise ConfigError("identity.operator_principal is required when [identity] is present (positive allowlist)")
+    if ident.get("operator_principal") and ident.get("operator_principal") == ident.get("herdr_principal"):
+        raise ConfigError("identity.operator_principal must differ from identity.herdr_principal")
     pargv = ident.get("principal_argv", [])
     if not isinstance(pargv, list) or not all(isinstance(a, str) and a for a in pargv):
         raise ConfigError("identity.principal_argv must be a list of non-empty strings")

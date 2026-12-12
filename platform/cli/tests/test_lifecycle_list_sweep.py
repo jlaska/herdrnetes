@@ -30,7 +30,9 @@ def test_list_joins_sandboxes_and_registrations(capsys: pytest.CaptureFixture[st
     ctx, w, rr = make_ctx(world_two())
     assert list_sandboxes(ctx, as_json=True) == 0
     d = json.loads(capsys.readouterr().out)
-    by = {e["name"]: e for e in d["sandboxes"]}
+    assert isinstance(d, list)
+    by = {e["name"]: e for e in d}
+    assert all({"name", "phase", "registered", "pane"} <= set(e) for e in d)
     assert by["hn-repo-ab12c"]["pane"] == "w2:p1" and by["hn-docs-q7r8s"]["pane"] == "w2:p2"
     assert by["hn-repo-ab12c"]["workspace"] == "repo" and rr.mutating_count == 0
 

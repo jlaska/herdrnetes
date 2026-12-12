@@ -219,6 +219,31 @@ scenarios() {
     setup "ws-bad-${c%%|*}"; modes "rc 0"; printf "OPENSHELL_OIDC_CLIENT_SECRET=%s\n${c#*|}\n" "$SECRET" >"$T/cred"; runha $S
     chk "ws: ${c%%|*} workspace refused: exit 2, no openshell call, no Herdr registration" '[ $RC -eq 2 ] && [ ! -e "$SIM/os-calls" ] && [ ! -s "$SIM/herdr-calls" ] && grep -q "OPENSHELL_WORKSPACE must appear exactly once in the credential file, a DNS label other than .default." "$T/err"'
   done
+  # ---- auth classification (FIND-113: a rejected cached token is auth_failed, not a transport error; shapes STUB-DERIVED)
+  for a in unauth nocreds; do
+    setup "auth-$a"; modes "rc 0"; states "$a"; runha $S
+    chk "auth $a at baseline: exit 13, one get (no retry), nothing registered, no connect" '[ $RC -eq 13 ] && [ "$(cat $SIM/get-n)" = 1 ] && [ ! -s "$SIM/herdr-calls" ] && [ ! -e "$SIM/conn-n" ] && grep -q "result=auth_failed" "$T/err"'
+    setup "auth-$a-restored"; modes "rc 0"; states "$a"; HN_ATTACH_RETRY_TOTAL_S=3 runha $S 1000
+    chk "auth $a on a restored run: exit 13 at once, not retried within the budget" '[ $RC -eq 13 ] && [ "$(cat $SIM/get-n)" = 1 ]'
+  done
+  setup auth-mid; modes "rc 0"; states "1000 Ready null" "1000 Ready null" unauth; runha $S
+  chk "auth failure while classifying after a connect: exit 13, released, one connect" '[ $RC -eq 13 ] && released && [ "$(cat $SIM/conn-n)" = 1 ]'
+  setup auth-other; modes "rc 0"; states fail fail "1000 Ready null"; HN_ATTACH_RETRY_TOTAL_S=8 runha $S 1000
+  chk "negative control: an ordinary transport error is still retried (not 13)" '[ $RC -eq 0 ] && grep -q "event=baseline_retry" "$T/err"'
+  chk "auth: the stderr text is not echoed to the log or terminal" '! grep -qi "token rejected" "$T/err" "$T/state/hn-attach.log"'
+
+  # ---- status file for `hn status`
+  setup stfile; modes "rc 0"; runha $S
+  chk "status file: valid, last_rc 0 and input_ready false after a clean detach" '[ "$(cat "$T/state/$S.json")" = "{\"last_rc\": 0, \"input_ready\": false}" ]'
+  chk "status file: input_ready true and last_rc null while connect runs" '[ "$(cat "$SIM/state-at-connect")" = "{\"last_rc\": null, \"input_ready\": true}" ]'
+  chk "status file: replaced atomically (no temp files left)" '[ -z "$(ls -A "$T/state" | grep "^\\.")" ]'
+  setup stfile-term; modes "rc 0"; states "1000 Ready null" "1000 Ready null" "1000 Completed 0"; runha $S
+  chk "status file: last_rc 10 after a terminal exit" '[ $RC -eq 10 ] && [ "$(cat "$T/state/$S.json")" = "{\"last_rc\": 10, \"input_ready\": false}" ]'
+  setup stfile-auth; states unauth; runha $S
+  chk "status file: last_rc 13 surfaced for auth_failed" '[ "$(cat "$T/state/$S.json")" = "{\"last_rc\": 13, \"input_ready\": false}" ]'
+  setup stfile-id; modes "rc 0"; runha $S 999
+  chk "status file: last_rc 11 after an identity mismatch" '[ "$(cat "$T/state/$S.json")" = "{\"last_rc\": 11, \"input_ready\": false}" ]'
+
   # ---- generalization: workspace is whatever the validated credential file says; prefix configurable; names.tsv contract
   setup ws-other; modes "rc 0"; printf 'OPENSHELL_GATEWAY=gw-test\nOPENSHELL_WORKSPACE=team-a\n' >"$T/cred"; runha $S
   chk "ws: any valid DNS-label workspace from the credential file is used (nothing pinned)" '[ $RC -eq 0 ] && grep -q "^sandbox get --workspace team-a -o json -- $S\$" "$SIM/os-calls" && ! grep -q "herdrnetes" "$SIM/os-calls"'

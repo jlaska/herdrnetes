@@ -36,7 +36,8 @@ def test_clean_pushed_workspace_deletes_without_override(tmp_path: Path) -> None
     assert NAME not in w.boxes and not w.workspaces["repo"]  # sandbox gone, pane closed
     seq = [c[1:3] for c in rr.calls if c[0] == "openshell"]
     assert seq.index(("sandbox", "get")) < seq.index(("sandbox", "delete")) < seq.index(("provider", "delete"))
-    assert ("openshell", "provider", "delete", f"{NAME}-g") in rr.calls
+    assert ("openshell", "provider", "delete", "--workspace", "herdrnetes", f"{NAME}-g") in rr.calls
+    assert ("openshell", "sandbox", "delete", "--workspace", "herdrnetes", NAME) in rr.calls
     assert not (tmp_path / "audit.log").exists()
 
 

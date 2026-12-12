@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 OK = 0
 ERROR = 1
 USAGE = 2
@@ -10,6 +12,14 @@ AT_RISK = 4
 UNKNOWN = 5
 GATEWAY = 6
 PARTIAL = 7
+
+
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def sanitize(text: str) -> str:
+    """Replace control characters (incl. newlines, ANSI escapes) in text that may come from a sandbox or the gateway."""
+    return _CTRL.sub("?", text)
 
 
 class HnError(Exception):

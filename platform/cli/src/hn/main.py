@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Callable, Sequence
+from typing import Any, cast
 
 from . import config as config_mod
 from . import exitcodes as rc
-from .exitcodes import HnError
+from .exitcodes import HnError, sanitize
 from .lifecycle import Context, RepoApi, attach, create, delete, list_sandboxes
 from .runner import SubprocessRunner
 from .sweep import sweep
@@ -17,6 +17,9 @@ from .sweep import sweep
 EXIT_USAGE = rc.USAGE
 COMMANDS = ("create", "list", "attach", "delete", "status", "sweep", "repo")
 STUB_COMMANDS = ("status", "repo")  # owned by workstreams H and G; they replace these stubs
+# INTEGRATION HOOK (single point): the orchestrator registers `status` (H) and `repo` (G) handlers here at integration,
+# as {command: callable(ctx, namespace) -> exit code}. Until then those commands are stubs that exit 2.
+EXTERNAL_HANDLERS: dict[str, Callable[[Context, argparse.Namespace], int]] = {}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -46,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _default_repo() -> RepoApi:
     from . import repo
-    return repo
+    return cast(RepoApi, repo)
 
 
 def main(argv: Sequence[str] | None = None, ctx: Context | None = None, repo: RepoApi | None = None) -> int:
@@ -55,7 +58,7 @@ def main(argv: Sequence[str] | None = None, ctx: Context | None = None, repo: Re
     if ns.command is None:
         parser.print_usage(sys.stderr)
         return rc.USAGE
-    if ns.command in STUB_COMMANDS:
+    if ns.command in STUB_COMMANDS and ns.command not in EXTERNAL_HANDLERS:
         sys.stderr.write(f"hn {ns.command}: not implemented\n")
         return rc.USAGE
     if extra:
@@ -65,6 +68,8 @@ def main(argv: Sequence[str] | None = None, ctx: Context | None = None, repo: Re
         if ctx is None:
             ctx = Context(config_mod.load(ns.config), SubprocessRunner())
         api = repo if repo is not None else _default_repo()
+        if ns.command in EXTERNAL_HANDLERS:
+            return int(EXTERNAL_HANDLERS[ns.command](ctx, ns))
         handlers: dict[str, Any] = {
             "create": lambda: create(ctx, api, ns.alias, ns.branch, ns.name_hint),
             "list": lambda: list_sandboxes(ctx, ns.json),
@@ -74,7 +79,7 @@ def main(argv: Sequence[str] | None = None, ctx: Context | None = None, repo: Re
         }
         return int(handlers[ns.command]())
     except HnError as e:
-        sys.stderr.write(f"hn {ns.command}: {e.message}\n")
+        sys.stderr.write(f"hn {ns.command}: {sanitize(e.message)}\n")
         return e.rc
     except config_mod.ConfigError as e:
         sys.stderr.write(f"hn {ns.command}: configuration error: {e}\n")

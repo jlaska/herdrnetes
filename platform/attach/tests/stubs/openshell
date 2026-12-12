@@ -1,7 +1,7 @@
 #!/bin/sh
 # Offline stub of the openshell CLI for hn-attach tests. No network. State under $SIM.
 #  $SIM/os-calls          one line per call (argv)            $SIM/child-env   env of the last `sandbox connect`
-#  $SIM/get-states        optional script, one state per `sandbox get` call (last line repeats): "<start_ms> <Phase> <exit|null>" or "fail"
+#  $SIM/get-states        optional script, one state per `sandbox get` call (last line repeats): "<start_ms> <Phase> <exit|null>" or "fail" | "unauth" | "nocreds"
 #  $SIM/state-now         else the current state (editable by the test)
 #  $SIM/connect-seq       optional script, one mode per connect (last line repeats): "rc N" | "attach SECS RC" | "hang" | "interactive [readonly]"
 #  $SIM/login-mode        ok (default; creates oidc_token.json in $XDG_CONFIG_HOME) | fail | hang        $SIM/login-calls: one line per login
@@ -12,6 +12,8 @@ case "$1 $2" in
   if [ -s "$SIM/get-states" ]; then st=$(sed -n "${n}p" "$SIM/get-states"); [ -n "$st" ] || st=$(tail -n 1 "$SIM/get-states")
   else st=$(cat "$SIM/state-now"); fi
   [ "$st" = fail ] && { echo "Error: transport error" >&2; exit 1; }
+  [ "$st" = unauth ] && { echo "Error: status: Unauthenticated, message: token rejected" >&2; exit 1; }
+  [ "$st" = nocreds ] && { echo "Error: OIDC credentials are missing" >&2; exit 1; }
   set -- $st
   printf '{\n  "id": "sid",\n  "name": "x",\n  "phase": "%s",\n  "exit_code": %s,\n  "main_process_started_at_ms": %s,\n  "provisioning": {\n    "phase": "ready"\n  }\n}\n' "$2" "$3" "$1" ;;
 "gateway login")
@@ -23,6 +25,7 @@ case "$1 $2" in
   esac ;;
 "sandbox connect")
   n=$(cat "$SIM/conn-n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$SIM/conn-n"
+  cat "$HOME"/../*.json >"$SIM/state-at-connect" 2>/dev/null
   env >"$SIM/child-env"; tr '\0' '\n' <"/proc/$PPID/environ" >"$SIM/parent-env" 2>/dev/null; ls -A "$HOME" >"$SIM/child-home-ls" 2>/dev/null; echo "$$ $n" >>"$SIM/conn-pids"
   m=$(sed -n "${n}p" "$SIM/connect-seq" 2>/dev/null); [ -n "$m" ] || m=$(tail -n 1 "$SIM/connect-seq" 2>/dev/null); [ -n "$m" ] || m="rc 0"
   set -- $m

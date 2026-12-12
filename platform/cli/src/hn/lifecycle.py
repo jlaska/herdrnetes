@@ -13,14 +13,14 @@ import re
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
 from . import exitcodes as rc
 from .config import Config, ConfigError, check_create_argv, check_ident
-from .exitcodes import HnError
+from .exitcodes import HnError, sanitize
 from .herdrctl import Herdr, Registration
 from .naming import NamingError, generate, is_scheme_name, is_valid_attach_name, slugify, validate
 from .errors import ParseError
@@ -52,7 +52,7 @@ class Context:
 class RepoApi(Protocol):
     """What E needs from workstream G (module hn.repo or hn.repo.FakeRepo)."""
 
-    def hydrate(self, ctx: Context, name: str, alias: str) -> None: ...
+    def hydrate(self, ctx: Context, name: str, alias: str, branch: str | None = None) -> None: ...
     def probe(self, ctx: Context, name: str) -> Any: ...
 
 
@@ -74,11 +74,16 @@ def build_create_argv(cfg: Config, name: str, providers: list[str], command: Seq
 # ---------------------------------------------------------------- helpers
 
 def err(msg: str) -> None:
-    print(msg, file=sys.stderr)
+    print(sanitize(msg), file=sys.stderr)
 
 
 def out(msg: str) -> None:
-    print(msg)
+    print(sanitize(msg))
+
+
+def out_json(data: Any) -> None:
+    """JSON output: json.dumps escapes control characters itself (ensure_ascii), so it is not flattened."""
+    print(json.dumps(data, indent=2))
 
 
 def _os(cfg: Config, *args: str) -> list[str]:
@@ -117,8 +122,9 @@ def identity_guard(ctx: Context) -> str:
     if not c.principal_argv:
         raise HnError(rc.GUARD, "identity guard: identity.principal_argv is not configured, so the active principal "
                                 "cannot be determined (refusing)")
-    if not c.herdr_principal:
-        raise HnError(rc.GUARD, "identity guard: identity.herdr_principal is not configured (refusing)")
+    if not c.herdr_principal or not c.operator_principal:
+        raise HnError(rc.GUARD, "identity guard: identity.operator_principal and identity.herdr_principal must both be "
+                                "configured (positive allowlist; refusing)")
     res = ctx.runner.run(list(c.principal_argv), timeout=30)
     lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
     if res.rc != 0 or len(lines) != 1:
@@ -127,7 +133,7 @@ def identity_guard(ctx: Context) -> str:
     if who == c.herdr_principal:
         raise HnError(rc.GUARD, "identity guard: the active principal is the Herdr principal; mutating verbs must "
                                 "run as the human operator (refusing)")
-    if c.operator_principal and who != c.operator_principal:
+    if who != c.operator_principal:
         raise HnError(rc.GUARD, "identity guard: the active principal is not the configured operator principal (refusing)")
     return who
 
@@ -182,10 +188,7 @@ def create(ctx: Context, repo: RepoApi, alias: str, branch: str | None = None, n
     left = [f"sandbox {name} exists (not deleted automatically); inspect it, then `hn delete {name}`"]
     try:
         info = _wait_ready(ctx, name)
-        if branch is None:
-            repo.hydrate(ctx, name, alias)
-        else:
-            repo.hydrate(ctx, name, alias, branch=branch)  # type: ignore[call-arg]
+        repo.hydrate(ctx, name, alias, branch=branch)
         info = sandbox_get(ctx, name)  # identity baseline after hydration
         pane = _register_pane(ctx, herdr, alias, name, info.main_process_started_at_ms)
     except HnError as e:
@@ -253,7 +256,7 @@ def list_sandboxes(ctx: Context, as_json: bool = False) -> int:
             entries.append({"name": r.sandbox, "phase": None, "registered": True, "pane": r.ref or r.pane,
                             "workspace": r.workspace})
     if as_json:
-        out(json.dumps({"sandboxes": entries}, indent=2))
+        out_json(entries)
     else:
         out(f"{'NAME':<20} {'PHASE':<12} {'PANE':<10} WORKSPACE")
         for e in entries:
@@ -363,6 +366,8 @@ def delete(ctx: Context, repo: RepoApi, name: str, discard: bool = False, confir
     try:
         state = parse_sandbox_get(checked(res, "sandbox get"))
     except ParseError as e:
+        if res.rc != 0 and _gone(res.stderr):
+            return _delete_stale(ctx, herdr, name)
         causes, rcode, verdict = [f"sandbox state could not be read: {e}"], rc.UNKNOWN, "unknown"
     if state is not None and state.phase != "Ready":
         extra = (" The workload was lost (Error phase); work may still be on the sandbox volume and is only "
@@ -375,12 +380,13 @@ def delete(ctx: Context, repo: RepoApi, name: str, discard: bool = False, confir
             causes, rcode, verdict = [f"deletion-protection probe failed: {type(e).__name__}: {e}"], rc.UNKNOWN, "unknown"
         else:
             try:
-                if not probe.clean:
-                    unk, causes = _probe_causes(probe)
-                    if not causes:
-                        causes, unk = ["probe result is not clean for an unrecognised reason"], True
+                # defence in depth: the risk is recomputed from the fields as well as taken from `clean`
+                unk, causes = _probe_causes(probe)
+                if not probe.clean and not causes:
+                    causes, unk = ["probe result is not clean for an unrecognised reason"], True
+                if causes:
                     rcode, verdict = (rc.UNKNOWN, "unknown") if unk else (rc.AT_RISK, "at-risk")
-                evidence = repr(probe)
+                evidence = _canon(probe)
             except Exception as e:  # a result of the wrong shape is never treated as clean
                 causes, rcode, verdict = [f"probe result unusable: {type(e).__name__}: {e}"], rc.UNKNOWN, "unknown"
     if rcode != rc.OK:
@@ -393,11 +399,37 @@ def delete(ctx: Context, repo: RepoApi, name: str, discard: bool = False, confir
         out(f"discarding {name}; the following will be lost or could not be ruled out:")
         for c in causes:
             out(f"  - {c}")
+    if state is not None:  # TOCTOU: the identity probed must still be the identity deleted (residual window: see runbook)
+        again = ctx.runner.run(_os(cfg, "sandbox", "get", "-o", "json", "--", name), timeout=60)
+        try:
+            now = parse_sandbox_get(checked(again, "sandbox get"))
+        except ParseError as e:
+            err(f"hn delete: {name} could not be re-read just before deleting ({e}); nothing was changed")
+            return rc.UNKNOWN
+        if (now.phase, now.main_process_started_at_ms) != (state.phase, state.main_process_started_at_ms):
+            err(f"hn delete: {name} changed between the probe and the delete (phase or main process); nothing was changed")
+            return rc.UNKNOWN
+    if rcode != rc.OK:
         _audit(ctx, name, verdict, evidence or "\n".join(causes))
     return _do_delete(ctx, herdr, name)
 
 
-def _do_delete(ctx: Context, herdr: Herdr, name: str) -> int:
+def _canon(probe: Any) -> str:
+    data = asdict(probe) if is_dataclass(probe) and not isinstance(probe, type) else probe
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _gone(stderr: str) -> bool:
+    """The gateway says the sandbox does not exist (shape STUB-DERIVED: not live-captured)."""
+    return re.search(r"not ?found", stderr, re.IGNORECASE) is not None
+
+
+def _delete_stale(ctx: Context, herdr: Herdr, name: str) -> int:
+    out(f"{name} no longer exists on the gateway; nothing can be lost; removing its leftover provider and pane")
+    return _do_delete(ctx, herdr, name, delete_sandbox=False)
+
+
+def _do_delete(ctx: Context, herdr: Herdr, name: str, delete_sandbox: bool = True) -> int:
     cfg = ctx.cfg
     regs: list[Registration] = []
     left: list[str] = []
@@ -405,13 +437,14 @@ def _do_delete(ctx: Context, herdr: Herdr, name: str) -> int:
         regs = [r for r in herdr.registrations() if r.sandbox == name]
     except ParseError as e:
         left.append(f"Herdr registrations could not be read ({e}); close any pane for {name} by hand")
-    res = ctx.runner.run(_os(cfg, "sandbox", "delete", name), timeout=120)
-    if res.rc != 0:
-        err(f"hn delete: sandbox delete failed (rc={res.rc}): {res.stderr.strip()[:200]}; nothing else was changed")
-        return rc.GATEWAY
+    if delete_sandbox:
+        res = ctx.runner.run(_os(cfg, "sandbox", "delete", name), timeout=120)
+        if res.rc != 0:
+            err(f"hn delete: sandbox delete failed (rc={res.rc}): {res.stderr.strip()[:200]}; nothing else was changed")
+            return rc.GATEWAY
     provider = f"{name}-g"
     if is_scheme_name(name):
-        pr = ctx.runner.run(["openshell", "provider", "delete", provider], timeout=60)
+        pr = ctx.runner.run(_os(cfg, "provider", "delete", provider), timeout=60)
         if pr.rc != 0 and "not found" not in pr.stderr.lower():
             left.append(f"openshell provider delete {provider}   (rc={pr.rc})")
     for r in regs:

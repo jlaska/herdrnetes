@@ -7,12 +7,11 @@ objects are not checked: no verified list fixture exists for them (see docs/runb
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 
 from . import exitcodes as rc
 from .exitcodes import HnError
-from .lifecycle import Context, _herdr, out, sandbox_list
+from .lifecycle import Context, _herdr, out, out_json, sandbox_list
 from .openshell import ParseError
 
 
@@ -49,7 +48,7 @@ def sweep(ctx: Context, dry_run: bool, as_json: bool = False) -> int:
         raise HnError(rc.USAGE, "hn sweep only supports --dry-run in the MVP; delete with `hn delete <name>`")
     orphans = find_orphans(ctx)
     if as_json:
-        out(json.dumps({"dry_run": True, "orphans": [o.__dict__ for o in orphans], "not_checked": ["providers", "pvcs"]}, indent=2))
+        out_json({"dry_run": True, "orphans": [o.__dict__ for o in orphans], "not_checked": ["providers", "pvcs"]})
     else:
         for o in orphans:
             out(f"ORPHAN {o.kind} {o.name} ({o.detail})")

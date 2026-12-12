@@ -73,7 +73,13 @@ register() { # REG=1 only if Herdr accepted it; one retry with a bumped seq, the
   done
   echo "hn-attach: WARNING Herdr did not accept the resume registration; this pane will NOT be restored automatically" >&2
 }
-finish() { log done rc="$1"; exit "$1"; }
+# Status file for `hn status`: $STATE/<sandbox>.json = {"last_rc": <int|null>, "input_ready": <bool>}, replaced atomically
+# (temp + mv, tmpfs). input_ready is true while a `sandbox connect` launched under a confirmed identity is running and
+# false before the first connect, after it exits and at exit; last_rc is null until hn-attach exits, then its exit code.
+st_write() { # st_write <last_rc|null> <true|false>
+  printf '{"last_rc": %s, "input_ready": %s}\n' "$1" "$2" >"$STATE/.$S.json.$$" 2>/dev/null && mv -f "$STATE/.$S.json.$$" "$STATE/$S.json" 2>/dev/null || :
+}
+finish() { log done rc="$1"; st_write "$1" false; exit "$1"; }
 tmo() { t=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout -k 2 "$t" "$@"; else "$@"; fi; }
 
 # ssh in the child: OpenSSH reads ~/.ssh/config from the passwd home, NOT $HOME, and the CLI builds the ssh argv itself
@@ -164,9 +170,13 @@ os_run() (
 # + wait so a trapped signal is honoured at once. Returns 0 ok, 1 unavailable, 2 login/auth failure (exit 13 of os_run).
 get_state() {
   STARTED= PHASE= EXITC=
-  os_run get "$S" >"$STATE/get.$$" 2>/dev/null & CHILD=$!
+  os_run get "$S" >"$STATE/get.$$" 2>"$STATE/get.err.$$" & CHILD=$!
   wait "$CHILD"; r=$?; CHILD=
-  out=$(cat "$STATE/get.$$" 2>/dev/null); rm -f "$STATE/get.$$"
+  out=$(cat "$STATE/get.$$" 2>/dev/null)
+  # A cached token the gateway rejects (FIND-113) is an auth failure, not a transport error: classify as 13, no retry.
+  # The stderr text is only matched here, never logged (shape: "status: Unauthenticated" / "OIDC credentials are missing").
+  if [ "$r" -ne 0 ] && [ "$r" -ne 13 ] && grep -qiE 'unauthenticated|oidc credentials are missing' "$STATE/get.err.$$" 2>/dev/null; then r=13; fi
+  rm -f "$STATE/get.$$" "$STATE/get.err.$$"
   [ "$r" -ne 13 ] || return 2
   [ "$r" -eq 0 ] || return 1
   STARTED=$(printf '%s\n' "$out" | sed -n 's/^  "main_process_started_at_ms": \([0-9][0-9]*\).*/\1/p' | head -n 1)
@@ -222,6 +232,7 @@ TTY=$(tty 2>/dev/null); case $TTY in /dev/*) ;; *) TTY=none;; esac
 # Signals ignored on entry (SigIgn in /proc, hex mask) cannot be trapped by a shell: if HUP/TERM are ignored, Herdr's pane
 # shutdown would go unnoticed here. Observed: Herdr 0.9.4/0.9.5 panes start with them default (local/run.sh). Warn, do not refuse.
 SIGIGN=$(sed -n 's/^SigIgn:[[:space:]]*//p' "/proc/$$/status" 2>/dev/null); case $SIGIGN in ''|*[!0-9a-fA-F]*) SIGIGN=unknown;; esac
+st_write null false
 log start ppid="$PPID" tty="$TTY" pane="${HERDR_PANE_ID:-none}" sigign="$SIGIGN"
 if [ "$SIGIGN" != unknown ] && [ $(( 0x$SIGIGN & 0x4001 )) -ne 0 ]; then   # bit0 = SIGHUP, bit14 = SIGTERM
   echo "hn-attach: WARNING SIGHUP and/or SIGTERM are IGNORED in this process (SigIgn=$SIGIGN): a Herdr shutdown cannot be detected, so the registration may be released or left inconsistent." >&2
@@ -255,7 +266,9 @@ while :; do
     n=$((n + 1)); log connect n=$n; ts=$(now_s)
     exec 3<&0   # async commands get /dev/null as stdin in a non-job-control shell; hand the tty over explicitly
     os_run connect "$S" <&3 & CHILD=$!
+    st_write null true
     wait "$CHILD"; rc=$?; CHILD=; exec 3<&-
+    st_write null false
     dur=$(( $(now_s) - ts )); log exit rc=$rc dur_s=$dur
     # classify from authoritative state, polling: the terminal result lags the exit status
     end=$(( $(now_s) + POLL_S )); lastok=

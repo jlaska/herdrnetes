@@ -2,28 +2,19 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-
 import pytest
+from cli_world import BranchFakeRepo as BranchRepo
+from cli_world import BranchFakeRepo as FakeRepo
 from cli_world import World, make_cfg, make_ctx
 from helpers import fx
 from hn import config, naming
 from hn.exitcodes import GATEWAY, GUARD, PARTIAL, UNKNOWN, USAGE, HnError
 from hn.lifecycle import Context, attach, build_create_argv, create
-from hn.repo import FakeRepo
-
-
-@dataclass
-class BranchRepo(FakeRepo):
-    branches: list[str | None] = field(default_factory=list)
-
-    def hydrate(self, ctx: Context, name: str, alias: str, branch: str | None = None) -> None:  # type: ignore[override]
-        super().hydrate(ctx, name, alias)
-        self.branches.append(branch)
+from hn.repo import FakeRepo as _BaseFakeRepo  # noqa: F401
 
 
 class BoomRepo(FakeRepo):
-    def hydrate(self, ctx: Context, name: str, alias: str) -> None:
+    def hydrate(self, ctx: Context, name: str, alias: str, branch: str | None = None) -> None:
         raise RuntimeError("clone failed")
 
 

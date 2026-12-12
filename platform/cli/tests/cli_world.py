@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 from hn import config
 from hn.lifecycle import Context
+from hn.repo import FakeRepo
 from hn.runner import RecordingRunner, Result
 
 DIGEST = "r.example.invalid/agent@sha256:" + "0" * 64
@@ -30,6 +31,17 @@ def make_cfg(**over: object) -> config.Config:
     }
     data.update(over)
     return config.parse(data)
+
+
+@dataclass
+class BranchFakeRepo(FakeRepo):
+    """FakeRepo whose hydrate accepts `branch` (the interface G was asked to implement); records it."""
+
+    branches: list[str | None] = field(default_factory=list)
+
+    def hydrate(self, ctx: Context, name: str, alias: str, branch: str | None = None) -> None:  # type: ignore[override]
+        super().hydrate(ctx, name, alias)
+        self.branches.append(branch)
 
 
 @dataclass
@@ -63,6 +75,7 @@ class World:
     list_text: str | None = None
     created_not_ready: int = 0
     pending: dict[str, str] = field(default_factory=dict)
+    labels: dict[str, str] = field(default_factory=dict)
     n_ws: int = 1
 
     def session(self) -> str:
@@ -112,8 +125,10 @@ class World:
         if verb == ("sandbox", "get"):
             name = a[-1]
             b = self.boxes.get(name)
-            if b is None or b.get_fails:
-                return Result(1, "", "Error: not found or transport error")
+            if b is None:
+                return Result(1, "", "Error: status: NotFound, message: sandbox not found")
+            if b.get_fails:
+                return Result(1, "", "Error: transport error")
             phase = b.phase
             if b.not_ready_gets > 0:
                 b.not_ready_gets -= 1
@@ -161,6 +176,9 @@ class World:
                     panes.append(Pane(ref))
                     return Result(0, json.dumps({"result": {"pane": {"pane_id": ref}}}), "")
             return Result(1, "", "no such pane")
+        if sub == "pane rename":
+            self.labels[r[3]] = r[4]
+            return Result(0, "", "")
         if sub == "pane send-text":
             self.pending[r[3]] = r[4]
             return Result(0, "", "")
