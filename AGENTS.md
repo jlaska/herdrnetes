@@ -19,7 +19,7 @@ This repository records evidence-driven architecture discovery toward a Kubernet
 
 ## Core rules
 
-- Accepted ADRs and requirements govern the current architecture; new designs remain proposals until owner approval. ADR-0001's trusted MVP is not silently superseded by later experiments.
+- Accepted ADRs and requirements govern the current architecture; new designs remain proposals until owner approval. ADR-0002 (OpenShell-owned execution; accepted by the owner 2026-12-12) is the target MVP architecture and supersedes ADR-0001 in part; ADR-0001's trusted in-pod setup is the experimental baseline. No ADR is superseded silently by later experiments.
 - Distinguish accepted decisions, requirements, hypotheses, observed evidence and proposals. Link findings to REQ/EXP/FIND/ADR identifiers. A failed hypothesis is a valid result.
 - Record exact versions/digests, scope, commands, inputs and observations, with sensitive details sanitized. Readiness alone is not session recovery; distinguish restart, forced restart, upgrade and rollback.
 - Offline work is the default. Live experiments, credential/provider operations, cluster/gateway/security policy/GitOps mutations require explicit owner authorization for the specific scope and run. Do not assume an issue, proposal or merged PR grants live permission.
