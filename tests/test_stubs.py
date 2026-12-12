@@ -61,7 +61,7 @@ def test_log_mutating_marker(tmp_path: Path) -> None:
     run("openshell", "sandbox", "create", "--name", "hn-averylongreponam-ab12c", scenario="name-too-long", log=log)
     run("kubectl", "-n", "ns", "delete", "pod", "p", log=log)
     run("herdr", "pane", "close", "1", log=log)
-    run("openshell", "sandbox", "exec", "n", "--", "git", "-c", "core.fsmonitor=false", "status", log=log)
+    run("openshell", "sandbox", "exec", "n", "--", "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status", log=log)
     run("openshell", "sandbox", "exec", "n", "--", "touch", "x", log=log)
     lines = log.read_text().splitlines()
     assert [ln.split()[1] for ln in lines] == [f"MUTATING={m}" for m in (0, 1, 1, 1, 1, 0, 1)]

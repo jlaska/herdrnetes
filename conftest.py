@@ -32,11 +32,16 @@ def _guarded_init(orig: Any) -> Any:
         if first in _GUARDED:
             env = kw.get("env")
             env = os.environ if env is None else env
-            if env.get("GIT_CONFIG_GLOBAL") != "/dev/null" or env.get("GIT_CONFIG_NOSYSTEM") != "1" or any(
+            gh = env.get("GNUPGHOME", "")
+            real_home = os.path.realpath(os.path.expanduser("~"))
+            bad_gpg = first.startswith("gpg") and (
+                not gh or os.path.realpath(gh) == real_home or os.path.realpath(gh).startswith(real_home + os.sep)
+                or os.path.realpath(gh).startswith(os.path.join(real_home, ".gnupg")))
+            if bad_gpg or "SSH_AUTH_SOCK" in env or env.get("GIT_CONFIG_GLOBAL") != "/dev/null" or env.get("GIT_CONFIG_NOSYSTEM") != "1" or any(
                     k.startswith("GIT_") and k not in scrubbed(env) and not k.startswith(("GIT_CONFIG", "GIT_TERMINAL"))
                     for k in env):
                 raise RuntimeError(f"test isolation guard: refusing to launch {first!r} without the isolated git env "
-                                   "(use hn.gitenv.git_env())")
+                                   "(no SSH_AUTH_SOCK; for gpg a GNUPGHOME outside the real home; use hn.gitenv.git_env())")
         orig(self, args, *a, **kw)
     return init
 

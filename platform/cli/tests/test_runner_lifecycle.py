@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from helpers import FIXTURES, STUBS
-from hn import config, lifecycle, repo, status
+from hn import config, lifecycle, repo
 from hn.mutation import classify
 from hn.runner import DEFAULT_TIMEOUT_S, FixtureRunner, RecordingRunner, Result, SubprocessRunner, is_mutating
 
@@ -18,7 +18,8 @@ READ = [
     ["openshell", "sandbox", "exec", "n", "--", "git", "stash", "list"],
     ["openshell", "sandbox", "exec", "n", "--", "git", "branch"],
     ["openshell", "sandbox", "exec", "n", "--", "git", "remote", "-v"],
-    ["openshell", "sandbox", "exec", "n", "--", "git", "-C", "/sandbox/w", "-c", "core.fsmonitor=false", "status", "-s"],
+    ["openshell", "sandbox", "exec", "n", "--", "git", "-C", "/sandbox/w", "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "-s"],
+    ["openshell", "sandbox", "exec", "n", "--", "hn-probe", "--scan-root", "/sandbox", "--scan-root", "/work", "--state-dir", "/sandbox/.hn", "--max-depth", "4", "--verify-remote", "--remote-timeout", "20"],
     ["openshell", "sandbox", "exec", "n", "--", "git", "rev-list", "--count", "--branches", "--not", "--remotes"],
     ["openshell", "sandbox", "exec", "n", "--", "git", "rev-list", "--count", "main", "--not", "--remotes", "--exclude=refs/x"],
     ["openshell", "sandbox", "exec", "n", "--", "git", "for-each-ref", "--format=%(refname)", "refs/heads"],
@@ -54,6 +55,19 @@ MUTATING = [
     ["openshell", "sandbox", "exec", "n", "--", "git", "diff"], ["openshell", "sandbox", "exec", "n", "--", "git", "log"],
     ["openshell", "sandbox", "exec", "n", "--", "git", "show", "HEAD"],
     ["openshell", "sandbox", "exec", "n", "--", "git", "status", "--porcelain"],   # fsmonitor not disabled
+    ["openshell", "sandbox", "exec", "n", "--", "git", "-c", "core.fsmonitor=false", "status", "--porcelain"],  # no --no-optional-locks
+    ["openshell", "sandbox", "exec", "n", "--", "git", "--no-optional-locks", "status", "--porcelain"],  # no fsmonitor off
+    ["openshell", "sandbox", "exec", "n", "--", "hn-probe", "--bogus"],
+    ["openshell", "sandbox", "exec", "n", "--", "hn-probe", "--scan-root=-x"],
+    ["openshell", "sandbox", "exec", "n", "--", "hn-probe", "--scan-root", "-x"],
+    ["openshell", "sandbox", "exec", "n", "--", "hn-probe", "--scan-root"],
+    ["openshell", "sandbox", "exec", "n", "--", "hn-probe", "--scan-root", "a b"],
+    ["openshell", "sandbox", "exec", "n", "--", "hn-probe", "--max-depth", "x"],
+    ["openshell", "sandbox", "exec", "n", "--", "hn-probe", "--max-depth", "-1"],
+    ["openshell", "sandbox", "exec", "n", "--", "hn-probe", "--remote-timeout", "1000000"],
+    ["openshell", "sandbox", "exec", "n", "--", "hn-probe", "--verify-remote=1"],
+    ["openshell", "sandbox", "exec", "n", "--", "hn-probe", "extra"],
+    ["openshell", "sandbox", "exec", "n", "--", "/tmp/hn-probe"],
     ["openshell", "sandbox", "exec", "n", "--", "git", "ls-remote", "--upload-pack=x", "u"],
     ["openshell", "sandbox", "exec", "n", "--", "git", "ls-remote", "--upload-pa=CMD", "."],
     ["openshell", "sandbox", "exec", "n", "--", "git", "ls-remote", "--up=CMD", "."],
@@ -67,8 +81,9 @@ MUTATING = [
     ["openshell", "sandbox", "exec", "n", "--", "git", "for-each-ref", "--form=x"],
     ["openshell", "sandbox", "exec", "n", "--", "git", "for-each-ref", "--shell"],
     ["openshell", "sandbox", "exec", "n", "--", "git", "status", "--porcelai", "-c", "x=y"],
-    ["openshell", "sandbox", "exec", "n", "--", "git", "-c", "core.fsmonitor=false", "-c", "core.pager=x", "status"],
-    ["openshell", "sandbox", "exec", "n", "--", "git", "-c", "core.fsmonitor=true", "status"],
+    ["openshell", "sandbox", "exec", "n", "--", "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.pager=x", "status", "-s"],
+    ["openshell", "sandbox", "exec", "n", "--", "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.sshCommand=x", "rev-list", "--count"],
+    ["openshell", "sandbox", "exec", "n", "--", "git", "--no-optional-locks", "-c", "core.fsmonitor=true", "status", "-s"],
     ["openshell", "sandbox", "exec", "n", "--", "git", "--exec-path=x", "status"],
     ["openshell", "sandbox", "exec", "n", "--", "git", "branch", "--list", "x"],
     ["openshell", "sandbox", "exec", "n", "--", "git", "branch", "-a"],
@@ -212,14 +227,8 @@ def ctx() -> lifecycle.Context:
     return lifecycle.Context(cfg, RecordingRunner())
 
 
-def test_interfaces_not_implemented_and_fake() -> None:
+def test_fake_repo() -> None:
     c = ctx()
-    with pytest.raises(NotImplementedError):
-        repo.hydrate(c, "n", "a")
-    with pytest.raises(NotImplementedError):
-        repo.probe(c, "n")
-    with pytest.raises(NotImplementedError):
-        status.collect(c)
     fake = repo.FakeRepo({"n": repo.ProbeResult.ok(repos=(repo.RepoState.pristine("/sandbox/work/a"),))})
     assert fake.probe(c, "n").clean
     fake.hydrate(c, "n", "a")

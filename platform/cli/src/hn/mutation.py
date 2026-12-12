@@ -91,9 +91,10 @@ _GIT_FLAGS: dict[str, tuple[frozenset[str], tuple[re.Pattern[str], ...], bool]] 
 
 def _git_read_only(cmd: Sequence[str]) -> bool:
     rest = list(cmd[1:])
-    fsmonitor_off = False
+    fsmonitor_off = no_locks = False
     while rest:  # global options, exact forms only
         if rest[0] in _GIT_GLOBAL_EXACT:
+            no_locks = no_locks or rest[0] == "--no-optional-locks"
             rest = rest[1:]
         elif rest[0] == "-C" and len(rest) >= 3 and not rest[1].startswith("-"):
             rest = rest[2:]
@@ -114,8 +115,8 @@ def _git_read_only(cmd: Sequence[str]) -> bool:
     spec = _GIT_FLAGS.get(sub)
     if spec is None:
         return False
-    if sub == "status" and not fsmonitor_off:  # a repo-configured fsmonitor hook would run (agent-controlled repo)
-        return False
+    if sub == "status" and not (fsmonitor_off and no_locks):  # fsmonitor hook would run (agent-controlled repo);
+        return False  # and status would take index locks (a write)
     exact, patterns, positional = spec
     for a in args:
         if a.startswith("-"):
@@ -131,6 +132,29 @@ def _safe_tokens(cmd: Sequence[str]) -> bool:
     return all(_SAFE_TOKEN.fullmatch(t) or (fmt_ok and _SAFE_FORMAT.fullmatch(t)) for t in cmd)
 
 
+_PROBE_PATH_FLAGS = frozenset({"--scan-root", "--state-dir"})
+_PROBE_INT_FLAGS = frozenset({"--max-depth", "--remote-timeout"})
+
+
+def _probe_args_ok(args: Sequence[str]) -> bool:
+    """hn-probe flags: --scan-root P (repeatable), --state-dir P, --max-depth N, --remote-timeout N, --verify-remote."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--verify-remote":
+            i += 1
+        elif a in _PROBE_PATH_FLAGS or a in _PROBE_INT_FLAGS:
+            if i + 1 >= len(args):
+                return False
+            v = args[i + 1]
+            if v.startswith("-") or (a in _PROBE_INT_FLAGS and not re.fullmatch(r"[0-9]{1,6}", v)):
+                return False
+            i += 2
+        else:
+            return False
+    return True
+
+
 def read_only_remote_command(cmd: Sequence[str]) -> bool:
     """Exact-string allowlist of read-only commands that may run inside a sandbox or pod.
 
@@ -142,7 +166,7 @@ def read_only_remote_command(cmd: Sequence[str]) -> bool:
         return False
     c = cmd[0]
     if c in ("hn-probe", "/usr/local/bin/hn-probe"):
-        return len(cmd) == 1
+        return _probe_args_ok(cmd[1:])
     if c == "tail":  # bounded reads only: no long options at all (--f*, --r* are abbreviations of follow/retry)
         return all(not a.startswith("--") and not (a.startswith("-") and ("f" in a or "F" in a)) for a in cmd[1:])
     if c in _SIMPLE_READ_CMDS:

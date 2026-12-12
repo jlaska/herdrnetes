@@ -98,3 +98,34 @@ def test_fixture_runner_env_is_isolated(tmp_path: Path) -> None:
     env = r._real._env
     assert env is not None and env["GIT_CONFIG_GLOBAL"] == "/dev/null" and env["HOME"] != os.environ.get("HOME")
     assert "SSH_AUTH_SOCK" not in env
+
+
+def test_guard_requires_gnupghome_and_no_ssh_agent(tmp_path: Path) -> None:
+    from hn.gitenv import git_env
+    good = git_env()
+    with pytest.raises(RuntimeError, match="isolation guard"):
+        subprocess.run(["git", "--version"], env={**good, "SSH_AUTH_SOCK": "/s"}, check=False)
+    with pytest.raises(RuntimeError, match="isolation guard"):
+        subprocess.run(["gpg", "--version"], env={**good, "SSH_AUTH_SOCK": "/s"}, check=False)
+    no_gh = {k: v for k, v in good.items() if k != "GNUPGHOME"}
+    with pytest.raises(RuntimeError, match="isolation guard"):
+        subprocess.run(["gpg", "--version"], env=no_gh, check=False)
+    real = os.path.expanduser("~")
+    for bad in (real, os.path.join(real, ".gnupg"), os.path.join(real, "x")):
+        with pytest.raises(RuntimeError, match="isolation guard"):
+            subprocess.run(["gpg", "--version"], env={**good, "GNUPGHOME": bad}, check=False)
+    # git does not need GNUPGHOME under the real home rule
+    assert subprocess.run(["git", "--version"], env=no_gh, capture_output=True, check=False).returncode == 0
+
+
+def test_git_env_tempdirs_are_registered_and_removed() -> None:
+    from hn import gitenv
+    from hn.runner import FixtureRunner
+    before = set(gitenv._TEMPDIRS)
+    env = gitenv.git_env(home="")
+    FixtureRunner(str(ROOT / "tests/stubs"), str(ROOT / "tests/fixtures"))
+    new = [d for d in gitenv._TEMPDIRS if d not in before]
+    assert len(new) >= 4 and {env["GNUPGHOME"], env["HOME"]} <= set(new)
+    assert all(Path(d).is_dir() for d in new)
+    gitenv.cleanup_tempdirs()
+    assert not any(Path(d).exists() for d in new) and gitenv._TEMPDIRS == []
