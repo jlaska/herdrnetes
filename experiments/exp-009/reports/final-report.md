@@ -15,7 +15,7 @@ Verdict words as the harness: PASS, FAIL, UNVERIFIED, INCOMPLETE, NOT-DEMONSTRAT
 
 ## 0. Summary
 
-- **Seven live RUNs; six STOPped; none is an overall PASS.** Five of the six RUNs that carried one provider (1208-2000 to 1211-1647) STOPped, plus 1208-1500 before the carry chain.
+- **Seven live RUNs; six STOPped: 1208-1500, then five of the six RUNs that used the one provider created at 1208-2000 (1208-2000 to 1211-1647). 1211-1854 completed every live step. None is an overall PASS.**
   Each STOP is classified in section 3 (harness defect, environment race or credential lifecycle; none is a product defect on the evidence).
 - **The last RUN, 1211-1854, ran every live step with no STOP.** Harness overall FAIL (the label `stopped: wall-clock-over-21600s` is FIND-115, a reporting defect; no STOP fired;
   the verdict would be FAIL anyway because restoration is FAIL). Continuity NOT-DEMONSTRATED, security PASS, restoration FAIL (original NOT-CLEAN; final-2 `matches-pre`).
@@ -61,7 +61,7 @@ All merged to main on the owner's instruction (agent-generated PRs; owner review
   counter-image 49/0/0 and 130/0/0. B8 isolated dry run rc 0, nothing executed, 340 lines, golden except 4 site and digest lines (FIND-106 procedure).
 - **Reviews.** Independent agent reviews at several rounds found no blocker (see impl-e1). Owner review is separate.
 - **Not built:** per-repository PVCs, plugin, broker, S-B nonce-file continuity check (design 3.4, optional).
-- **Limit of offline stubs.** The stubs missed three real constraints that live RUNs then exposed: gateway name length (FIND-107), `hn-attach` name rule (FIND-109)
+- **Limit of offline stubs.** The stubs missed four real constraints (three caused STOPs; FIND-114 affected the final accounting): gateway name length (FIND-107), `hn-attach` name rule (FIND-109),
   Herdr's real `session.json` workspace layout (FIND-111) and the live profile listing format (FIND-114).
 
 ## 3. Live RUN ledger
@@ -204,7 +204,7 @@ Status words: DEMONSTRATED at run scope (observed in a stated RUN, n=1), NOT DEM
 | Cross-wiring at attach (`hn-attach` log binding, argv, identity) | gating (E-6) | `crosswire=ok` at 1209-1300, 1210-1920, 1211-1854 | DEMONSTRATED at run scope | |
 | Cross-wiring pre/post-event checks (registrations) | gating (E-6) | 1210-1920: FAIL (FIND-111 harness defect). 1211-1854: `registrations=ok`, `crosswire=ok` at every event | DEMONSTRATED at run scope (1211-1854); 1210-1920 FAIL preserved | FIND-111 fixed and live-verified |
 | Input ownership (token to one pane never reaches the other) | gating (E-6) | 1211-1854: no cross-wiring at any event | DEMONSTRATED at run scope | Agent-to-counter direction is weak via the counter log (design 2.1) |
-| Lease state, sidebar, CreateSshSession counts, PVC naming (E-7, E-11) | recorded | 1211-1854: lease `acquired` at D-T4b; `CreateSshSession` 8 in the audit (attach plus 3 events, 2 sandboxes each) | partly recorded; sidebar and PVC naming not itemized in the posted result | |
+| Lease state, sidebar, CreateSshSession counts, PVC naming (E-7, E-11) | recorded | 1211-1854: lease `acquired` at D-T4b; `CreateSshSession` 8 (OBS, private evidence, counts only: by timestamp in the private audit log, attach plus three events, one per sandbox each) | partly recorded; sidebar and PVC naming not itemized in the posted result | |
 | R1 at r1pre, agent | gating (E-9) | pass at 1209-1300, 1210-1920, 1211-1854 | DEMONSTRATED at run scope | Pid `(0)` attribution residual risk accepted for EXP-009 only |
 | R1 at r1pre, counter | gating (E-9) | 1209-1300 UNVERIFIED (preserved); pass at 1210-1920, 1211-1854 | DEMONSTRATED at run scope; 1209-1300 UNVERIFIED preserved | Sandbox-bound logs read returning only that sandbox's records is still INF |
 | R1 at t8, per sandbox; live key-form items ii, ii-b, iii, v | gating (E-9) | 1211-1854: pass both; egress `blocked` | DEMONSTRATED at run scope | |
@@ -217,13 +217,13 @@ Status words: DEMONSTRATED at run scope (observed in a stated RUN, n=1), NOT DEM
 | Scan S1b (both sandboxes) | gating (M6) | clean 1209-1300, 1210-1920, 1211-1854 | DEMONSTRATED at run scope | |
 | Scan S2 (post-t8) | gating (M6) | 1211-1854: clean on first read, 0 unreadable | DEMONSTRATED at run scope | |
 | M6 | gating | S0, S1a, S1b, S2 clean at 1211-1854; security PASS | DEMONSTRATED at run scope | |
-| Kata gate, both sandboxes | gating (capacity) | pass in six RUNs that created both | DEMONSTRATED at run scope | Two Kata sandboxes plus Herdr ran together, including through all three events |
+| Kata gate, both sandboxes | gating (capacity) | pass in five RUNs with both sandboxes (1211-0809: counter only; its STOP came before the agent's Kata result) | DEMONSTRATED at run scope | Two Kata sandboxes plus Herdr ran together, including through all three events |
 | Provider isolation (E-8): S-A placeholder only, S-B `absent`, model POSTs through proxy | gating | 1211-1854: security PASS; agent model use 56 messages (estimate) | DEMONSTRATED at run scope | Per-step detail as in the posted result |
 | Model use and spend within $1.60 / $5 | gating (E-10) | Harness estimates about USD 0.0087 summed; Console USD 0.15 for the shared key across six RUNs | DEMONSTRATED within limits (Console figure owner-recorded as an upper bound for any one RUN) | ~20x unexplained gap between estimates and Console (not a gate) |
 | Restoration, original write-once verdict | gating (E-10) | NOT-CLEAN in all seven RUNs | recorded FAIL, preserved | Structural under carry-over (section 7) |
 | Final accounting (`matches-pre`) | gating (E-10) | 1208-1500 final `matches-pre` (separate); 1211-1854 final-2 `matches-pre` after FIND-114 | DEMONSTRATED for 1208-1500 and 1211-1854; not re-run for the other carried RUNs by owner decision | Recorded separately from the original FAIL |
-| Cleanup (sandboxes, PVCs, namespace) | gating | all RUNs that created sandboxes: both sandbox PVCs gone | DEMONSTRATED at run scope | Herdr PV reclaim lag recorded, not a failure by itself |
-| Owner confirmations | gating for overall | one record for 1211-1854, `spend_confirmed_usd=0.15`, valid, no outstanding items; none for earlier RUNs by owner decision | DEMONSTRATED (single record) | |
+| Cleanup (sandboxes, PVCs, namespace) | gating | both sandbox PVCs confirmed gone at 1210-1920 and 1211-1854; for the other RUNs, sandboxes, Herdr and the namespace were deleted and sandbox PVCs were not itemized in the posts | DEMONSTRATED at run scope | Herdr PV reclaim lag recorded, not a failure by itself |
+| Owner confirmations | gating for overall | 1208-1500 has its own confirmation record with items outstanding (per its post 7529363682). The six carried RUNs share the single 1211-1854 record by owner decision (#98): `spend_confirmed_usd=0.15`, valid, no outstanding items | DEMONSTRATED (single record) | |
 | Name constraints (gateway 19 characters; `hn-attach` pattern) | gating | accepted at 1209-1300, 1210-1920, 1211-0809, 1211-1647, 1211-1854 | DEMONSTRATED at run scope | |
 | Rollback event | not in design scope | none | NOT DEMONSTRATED | |
 | More than two sandboxes; per-repo PVCs (EXP-009-W1); other workspaces | out of scope | none | NOT DEMONSTRATED | |
@@ -238,7 +238,7 @@ All are **proposed** until the owner records them in the FIND register. None is 
 | FIND-106 | PR #85 | B8 dry run shares the live evidence tree with `pre`; `once()` marks `done-<step>` in every mode | Runbook | Fixed (isolated B8 procedure); used at B8 in all seven RUNs; the unsafe form was never run |
 | FIND-107 | PR #86 | Sandbox names 25 and 23 characters; gateway limit 19 | Harness (stub did not model it) | Fixed; live-verified (14- and 19-character names accepted) |
 | FIND-108 | PR #86 | Cleanup read of a never-written file printed a shell error | Harness | Fixed; not separately verified live |
-| FIND-109 | PR #87 | `hn-attach` accepts only `exp008d-` + `[a-z0-9-]{1,40}`; `e9-` refused | Harness (design assumption) | Fixed; live-verified (attach pass in four RUNs) |
+| FIND-109 | PR #87 | `hn-attach` accepts only `exp008d-` + `[a-z0-9-]{1,40}`; `e9-` refused | Harness (design assumption) | Fixed; live-verified (attach pass in three RUNs (1209-1300, 1210-1920, 1211-1854)) |
 | FIND-110 | #93, PR #89 | Single logs read lacked the counter's denial records at 1209-1300 | Undetermined; HYP supervisor log lag | Fixed offline; first live use at 1211-1854 t8 (`log_reads=2`), consistent with the HYP; #93 open |
 | FIND-111 | #96, PR #99 | Cross-wiring and `resume_argv_check` read `.workspaces[0]`; real `session.json` has a default and a named workspace | Harness (stub modelled one workspace) | Fixed; **live-verified** at 1211-1854 (all events) |
 | FIND-112 | #100, PR #101 | In-pod scan raced a transient `runc` init process (unreadable environ) | Harness or environment race (HYP on cause) | Fixed offline (bounded re-scan); **not exercised live**. Issue #100 closed |
@@ -295,7 +295,7 @@ This is under the $1.60 STOP and the $5 cap. **Observation (not a gate):** the C
 | DEM | R1 pass at r1pre and t8 per sandbox; S0, S1a, S1b, S2 clean; D-T8 (vii) audit: no mutating operation outside the operator principal, Herdr identity limited to `CreateSshSession`, `ForwardTcp`, `GetSandbox` |
 | DEM | Name constraints known and met (gateway 19 characters; `hn-attach` pattern); FIND-111, FIND-114 fixes verified live |
 | DEM (one observation) | Logs read needed a second read (`log_reads=2`) at t8 for the agent, consistent with the log-lag hypothesis |
-| DEM (negative) | Six live STOPs, three from stub-fidelity defects, none a product defect on the evidence |
+| OBS | Six STOPs: five attributed to harness, environment or credential-lifecycle defects; one (1209-1300, FIND-110) undetermined; none attributable to a product defect on the evidence |
 | NOT DEMONSTRATED | M3 across the D-T4a outage; a clean original restoration under carry-over; rollback; N>2; per-repo PVCs (W1); other workspaces; reliability rates |
 | HYP | FIND-110 log-lag cause; that the sandbox-bound logs read contains only that sandbox's records (INF); FIND-112 exec-probe cause |
 | HYP | Herdr reattaches several sandboxes without interference at larger N, other workspaces, other timing, or repeated runs |
