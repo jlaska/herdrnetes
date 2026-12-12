@@ -6,7 +6,7 @@ usage: validate.py [--strict] [ROOT]      ROOT defaults to the repository root.
 Asserts: digest-pinned base, apt snapshot pin, exact agent version with sha256 and a verifying build step,
 required binaries and installs, fixed uid/gid, /sandbox writable, /tmp sticky bit, labels, settings baseline
 (permission mode, telemetry off, catalogue lockdown, credential deny rules), inference profile shape, and that
-no secret or experiment-specific name is baked in. Placeholders (all-zero base digest, zero apt snapshot) are
+no secret or lab-specific name is baked in. Placeholders (all-zero base digest, zero apt snapshot) are
 WARNINGS by default and ERRORS under --strict, the release gate used by CI before an owner publishes.
 Exit 0 clean, 1 findings, 2 usage.
 """
@@ -220,7 +220,7 @@ def scan_secrets(rel: str, text: str) -> list[str]:
             if pat.search(line):
                 errs.append(f"{rel}:{n}: {name} pattern (secret baked in)")
         if FORBIDDEN_NAMES.search(line) and not re.search(r"(?:#|//)\s*provenance:", line):
-            errs.append(f"{rel}:{n}: experiment-specific name")
+            errs.append(f"{rel}:{n}: lab-specific name")
     return errs
 
 

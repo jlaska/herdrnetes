@@ -14,8 +14,6 @@
 # Debian packages come from snapshot.debian.org at one timestamp (ARG APT_SNAPSHOT), so versions are reproducible; the
 # installed versions are written to /usr/share/hn/agent-manifest.txt. An unset or placeholder timestamp fails the build.
 #
-# NOTE: the Debian-source lint in this repository forbids a particular uppercase word in platform/; the Containerfile
-# instruction below is therefore written in lowercase, which every builder accepts.
 FROM docker.io/library/debian:trixie-slim@sha256:0000000000000000000000000000000000000000000000000000000000000000 AS base
 
 # ---- fetch stage: the agent binaries, verified by sha256 (a mismatch or an unset value fails the build)
@@ -24,7 +22,7 @@ ARG CLAUDE_VERSION=2.1.323
 ARG CLAUDE_SHA256=604d29a6869409106b6a1110bdadcc8b72e8654a5a865d23258f938a696e348e
 ARG CODEX_VERSION=
 add https://downloads.claude.ai/claude-code-releases/${CLAUDE_VERSION}/linux-x64/claude /out/claude
-run set -eu; \
+RUN set -eu; \
     case "${CLAUDE_SHA256}" in *[!0-9a-f]*|"") echo "CLAUDE_SHA256 unset or malformed" >&2; exit 1 ;; esac; \
     [ "${#CLAUDE_SHA256}" -eq 64 ] || { echo "CLAUDE_SHA256 is not 64 hex" >&2; exit 1; }; \
     echo "${CLAUDE_SHA256}  /out/claude" | sha256sum -c -; \
@@ -43,7 +41,7 @@ ARG SANDBOX_GID=1000
 USER 0
 
 # apt snapshot pin + install git and CA certificates only; record the installed set.
-run set -eu; \
+RUN set -eu; \
     case "${APT_SNAPSHOT}" in 00000000T000000Z|"") echo "APT_SNAPSHOT is unset or the placeholder; refusing to build" >&2; exit 1 ;; esac; \
     case "${APT_SNAPSHOT}" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;; *) echo "APT_SNAPSHOT is not YYYYMMDDTHHMMSSZ" >&2; exit 1 ;; esac; \
     rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*; \
@@ -59,7 +57,7 @@ run set -eu; \
 COPY --from=fetch /out/claude /usr/local/bin/claude
 
 # fixed uid/gid; /sandbox writable by that uid; /tmp world-writable WITH the sticky bit (#23, FIND-038).
-run set -eu; \
+RUN set -eu; \
     groupadd -g "${SANDBOX_GID}" sandbox; \
     useradd -u "${SANDBOX_UID}" -g "${SANDBOX_GID}" -d /sandbox -M -s /bin/sh sandbox; \
     mkdir -p /sandbox/work /sandbox/.hn /sandbox/.claude /usr/share/hn/agent /etc/claude-code; \
@@ -76,7 +74,7 @@ COPY platform/images/agent/claude-managed-settings.json /etc/claude-code/managed
 COPY platform/images/agent/claude-settings-seed.json /usr/share/hn/agent/claude-settings-seed.json
 COPY platform/images/agent/versions.env /usr/share/hn/agent/versions.env
 
-run set -eu; \
+RUN set -eu; \
     chmod 0755 /usr/local/bin/hn-probe /usr/local/bin/hn-hydrate /usr/local/bin/hn-launch /usr/local/bin/hn-git-credential /usr/local/bin/claude; \
     chmod 0644 /etc/gitconfig /etc/claude-code/managed-settings.json /usr/share/hn/agent/claude-settings-seed.json /usr/share/hn/agent/versions.env; \
     for b in git sh awk od find sort hn-launch hn-probe hn-hydrate claude; do command -v "$b" >/dev/null || { echo "missing required binary: $b" >&2; exit 1; }; done; \

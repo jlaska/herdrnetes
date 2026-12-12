@@ -108,7 +108,7 @@ def test_cli_exit_codes(tree: Path) -> None:
     (CF, "snapshot.debian.org/archive/debian/", "deb.debian.org/debian/", "snapshot"),
     (CF, "ENV HOME=/sandbox", "ENV ANTHROPIC_API_KEY=sk-ant-" + "x" * 20, "secret"),
     (CF, "ENV HOME=/sandbox", "ENV MY_TOKEN=abcdef", "credential-like"),
-    (CF, "ENV HOME=/sandbox", "# provenance-less mention of exp" + "008d", "experiment-specific"),
+    (CF, "ENV HOME=/sandbox", "# provenance-less mention of exp" + "008d", "lab-specific"),
     (VE, "CLAUDE_SHA256=604d", "CLAUDE_SHA256=zzzz", "CLAUDE_SHA256"),
     (VE, "BASE_DIGEST=sha256:" + "0" * 64, "BASE_DIGEST=latest", "BASE_DIGEST"),
     (VE, "CODEX_VERSION=\n", "CODEX_VERSION=0.1.0\n", "CODEX_SHA256"),
