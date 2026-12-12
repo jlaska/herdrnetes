@@ -17,6 +17,8 @@ DEFAULT_CONFIG_PATH = "~/.config/herdrnetes/config.toml"
 DIGEST_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
 IDENT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 TARGET_RE = re.compile(r"(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9._-]*")
+DEFAULT_SESSION_PATH = "/home/herdr/.config/herdr/session.json"  # assumed location; verify on the first live run
+DEFAULT_AUDIT_LOG = "~/.local/state/herdrnetes/delete-audit.log"
 DEFAULT_ALLOWED_FLAGS = ("--workspace", "--name", "--from", "--provider")
 # refused unless [create] allow_driver_config = true (#121, #112)
 FORBIDDEN_FLAGS = ("--driver-config", "--upload", "--policy", "--expose", "--forward", "--editor")
@@ -53,6 +55,11 @@ class Config:
     probe_timeout_s: int = 60
     operator_principal: str | None = None
     herdr_principal: str | None = None
+    principal_argv: tuple[str, ...] = ()
+    herdr_session_path: str = DEFAULT_SESSION_PATH
+    ready_timeout_s: int = 300
+    ready_poll_s: int = 2
+    audit_log: str = DEFAULT_AUDIT_LOG
 
 
 def _table(d: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -161,6 +168,18 @@ def parse(data: Mapping[str, Any]) -> Config:
         check_ident(h_pod, "herdr.pod")
     if inference is not None:
         check_ident(inference, "providers.inference")
+    pargv = ident.get("principal_argv", [])
+    if not isinstance(pargv, list) or not all(isinstance(a, str) and a for a in pargv):
+        raise ConfigError("identity.principal_argv must be a list of non-empty strings")
+    sess = _str(herdr, "session_path", "herdr") or DEFAULT_SESSION_PATH
+    if not sess.startswith("/") or not re.fullmatch(r"[A-Za-z0-9_./-]+", sess):
+        raise ConfigError("herdr.session_path must be an absolute path of [A-Za-z0-9_./-]")
+    audit = _str(delete, "audit_log", "delete") or DEFAULT_AUDIT_LOG
+    rt = create.get("ready_timeout_s", 300)
+    rp = create.get("ready_poll_s", 2)
+    for key, val in (("ready_timeout_s", rt), ("ready_poll_s", rp)):
+        if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
+            raise ConfigError(f"create.{key} must be a positive integer")
     return Config(
         gateway_name=gateway_name, workspace=workspace, prefix=prefix, herdr_access=access,
         herdr_target=h_target, herdr_namespace=h_ns,
@@ -169,6 +188,7 @@ def parse(data: Mapping[str, Any]) -> Config:
         allowed_flags=tuple(flags_raw), allow_driver_config=allow_dc, scan_roots=tuple(roots),
         probe_timeout_s=timeout, operator_principal=_str(ident, "operator_principal", "identity"),
         herdr_principal=_str(ident, "herdr_principal", "identity"),
+        principal_argv=tuple(pargv), herdr_session_path=sess, ready_timeout_s=rt, ready_poll_s=rp, audit_log=audit,
     )
 
 

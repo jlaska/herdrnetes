@@ -1,0 +1,49 @@
+#!/bin/sh
+# Offline stub of the openshell CLI for hn-attach tests. No network. State under $SIM.
+#  $SIM/os-calls          one line per call (argv)            $SIM/child-env   env of the last `sandbox connect`
+#  $SIM/get-states        optional script, one state per `sandbox get` call (last line repeats): "<start_ms> <Phase> <exit|null>" or "fail"
+#  $SIM/state-now         else the current state (editable by the test)
+#  $SIM/connect-seq       optional script, one mode per connect (last line repeats): "rc N" | "attach SECS RC" | "hang" | "interactive [readonly]"
+#  $SIM/login-mode        ok (default; creates oidc_token.json in $XDG_CONFIG_HOME) | fail | hang        $SIM/login-calls: one line per login
+echo "$*" >>"$SIM/os-calls"
+case "$1 $2" in
+"sandbox get")
+  n=$(cat "$SIM/get-n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$SIM/get-n"
+  if [ -s "$SIM/get-states" ]; then st=$(sed -n "${n}p" "$SIM/get-states"); [ -n "$st" ] || st=$(tail -n 1 "$SIM/get-states")
+  else st=$(cat "$SIM/state-now"); fi
+  [ "$st" = fail ] && { echo "Error: transport error" >&2; exit 1; }
+  set -- $st
+  printf '{\n  "id": "sid",\n  "name": "x",\n  "phase": "%s",\n  "exit_code": %s,\n  "main_process_started_at_ms": %s,\n  "provisioning": {\n    "phase": "ready"\n  }\n}\n' "$2" "$3" "$1" ;;
+"gateway login")
+  echo "$(date +%s)" >>"$SIM/login-calls"
+  case "$(cat "$SIM/login-mode" 2>/dev/null || echo ok)" in
+  ok) d="$XDG_CONFIG_HOME/openshell/gateways/$OPENSHELL_GATEWAY"; mkdir -p "$d" && echo '{}' >"$d/oidc_token.json"; exit 0 ;;
+  hang) exec sleep 300 ;;
+  *) echo "Error: authentication failed" >&2; exit 1 ;;
+  esac ;;
+"sandbox connect")
+  n=$(cat "$SIM/conn-n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$SIM/conn-n"
+  env >"$SIM/child-env"; tr '\0' '\n' <"/proc/$PPID/environ" >"$SIM/parent-env" 2>/dev/null; ls -A "$HOME" >"$SIM/child-home-ls" 2>/dev/null; echo "$$ $n" >>"$SIM/conn-pids"
+  m=$(sed -n "${n}p" "$SIM/connect-seq" 2>/dev/null); [ -n "$m" ] || m=$(tail -n 1 "$SIM/connect-seq" 2>/dev/null); [ -n "$m" ] || m="rc 0"
+  set -- $m
+  case $1 in
+  rc) exit "$2" ;;
+  attach) sleep "$2"; exit "$3" ;;
+  hang) echo "STUB-CONNECTED $$"; exec sleep 300 ;;
+  interactive)
+    echo "STUB-BANNER connect#$n pid=$$"
+    ro=0; [ "${2:-}" = readonly ] && ro=1
+    [ "$ro" = 1 ] && echo "attached read-only; retry input after the owner disconnects"
+    while IFS= read -r l; do
+      l=$(printf %s "$l" | tr -d '\r')
+      if [ "$ro" = 1 ]; then ro=0; echo "openshell: input enabled"; echo "STUB-DISCARDED:$l"; continue; fi
+      case $l in
+      disconnect) echo "STUB-DETACH"; exit 0 ;;
+      die) exit 255 ;;
+      finish) echo "Completed" >"$SIM/phase-done"; echo "$(cut -d' ' -f1 "$SIM/state-now") Completed 0" >"$SIM/state-now"; exit 0 ;;
+      *) echo "STUB-ECHO:$l" ;;
+      esac
+    done; exit 255 ;;
+  esac ;;
+*) echo "stub: unexpected openshell call: $*" >&2; exit 64 ;;
+esac

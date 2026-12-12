@@ -1,0 +1,73 @@
+# Runbook: `hn` operator CLI and `hn-attach`
+
+Status: offline-built (agent-generated, MVP workstream E, issues #121 and #118). Nothing here has been run against a live gateway, cluster or Herdr. Sections marked **(live; needs owner authorization)** are steps for a later, separately authorized run. Design of record: [mvp-platform design](../design/mvp-platform.md) sections 3 and 4 E. Exit codes: [exit-codes contract](../../platform/contract/exit-codes.md).
+
+## Install
+
+```sh
+uv tool install ./platform/cli        # installs `hn` (stdlib only at runtime)
+hn --help
+```
+
+`hn` runs on the operator workstation under the operator's own OpenShell OIDC session. It is not shipped in the Herdr image (ADR-0002 decision 1): Herdr never creates or deletes sandboxes. `hn-attach` (`platform/attach/hn-attach`, POSIX sh) is the only component that runs in a Herdr pane.
+
+## Configuration
+
+`~/.config/herdrnetes/config.toml` (override with `--config` or `HN_CONFIG`). No secrets, no baked-in workspace or namespace. Example with placeholders:
+
+```toml
+[gateway]   name = "<gateway>"; workspace = "<workspace>"      # workspace must not be "default"
+[herdr]     access = "kubectl"                                  # or "remote" (target = "<ssh target>")
+            namespace = "<namespace>"; pod = "herdr-0"
+            session_path = "/home/herdr/.config/herdr/session.json"   # ASSUMED location; verify live
+[images]    agent = "<registry>/<path>@sha256:<64 hex>"         # digest only; tags refused
+[providers] inference = "<provider name>"
+[repos.<alias>] url = "https://<host>/<owner>/<repo>"
+[create]    ready_timeout_s = 300; ready_poll_s = 2             # allowed_flags defaults to the four safe flags
+[delete]    scan_roots = ["/sandbox"]; probe_timeout_s = 60; audit_log = "~/.local/state/herdrnetes/delete-audit.log"
+[identity]  operator_principal = "<principal>"; herdr_principal = "<herdr principal>"
+            principal_argv = ["<command>", "<args>"]            # prints the ACTIVE principal on one line
+```
+
+Identity guard (create, delete): `hn` refuses (exit 3) when `principal_argv` or `herdr_principal` is not configured, when the command fails or prints other than one line, when the active principal equals `herdr_principal`, or when `operator_principal` is set and differs. **Open item:** the repository has no fixture showing how the OpenShell CLI reports the active principal, so the query is a config-declared command, not an assumed subcommand. The owner should supply the real command; Herdr's role-`user` identity remains accepted residual risk and `hn` does not claim to enforce it.
+
+## Commands
+
+| Command | What it does | Refusals (exit) |
+| --- | --- | --- |
+| `hn create <alias> [--branch B] [--name-hint H]` | identity guard; picks `hn-<slug8>-<id5>` against `sandbox list`; `sandbox create --workspace W --name N --from <digest> --provider <inference> -- hn-launch`, built from config only; waits for Ready (bounded); `hn.repo.hydrate`; reads the start time; opens or reuses the alias workspace in Herdr and sends `hn-attach N <ms>` | unknown alias/branch 2; guard or create-form refusal 3; gateway 6; any failure after the sandbox exists: 7 with a cleanup list |
+| `hn list [--json]` | joins `sandbox list` with registrations from the Herdr session file across all workspaces; shows registrations whose sandbox is gone | gateway 6; unreadable or wrong-shape state 5 |
+| `hn attach <name>` | opens a pane if none is registered; no-op if registered with the same identity | name rule 3; identity mismatch 3 (hn-attach would exit 11); not Ready or unreadable 5 |
+| `hn delete <name> [--discard-unpushed-work --confirm <name>]` | see below | see below |
+| `hn sweep --dry-run [--json]` | read-only orphan report | without `--dry-run` 2; unreadable state 5 |
+| `hn status`, `hn repo ...` | stubs here; implemented by workstreams H and G | 2 |
+
+Herdr access: `kubectl` runs `kubectl [-n NS] exec POD -c herdr -- herdr ...`; `remote` runs `ssh -T -o BatchMode=yes TARGET herdr ...` with every token checked against a strict allowlist and shell-quoted (the remote end joins argv into a shell line). No local shell string is ever built.
+
+### Delete and the override
+
+1. Name rule and `--confirm` syntax are checked (no calls yet). `--discard-unpushed-work` needs `--confirm` (exit 2); a `--confirm` that is not the exact name is refused (exit 3).
+2. Identity guard (exit 3).
+3. `sandbox get`: not readable, or phase not Ready, is *unknown* (exit 5). An `Error` phase message says the workload was lost and work may still be on the sandbox volume, recoverable only by the operator.
+4. `hn.repo.probe`; the result must be `ProbeResult.clean`. Dirty tree, untracked files, unpushed commits, stash, in-progress merge/rebase, or no remote: *at risk*, exit 4, with the causes named. Probe error or timeout, incomplete probe, git unavailable, schema mismatch, a recorded repository missing, a per-repo error, or a result of the wrong shape: *unknown*, exit 5. Both refuse and nothing is changed.
+5. With `--discard-unpushed-work --confirm <exact name>` the refusal becomes an override: the causes are printed as what will be lost, one audit line is appended to `delete.audit_log` (timestamp, name, verdict, SHA-256 of the probe result; no repository contents), and the delete proceeds. If the audit line cannot be written the delete is refused (exit 3). The identity guard still runs first. A clean workspace deletes without any flag.
+6. Mutations in order: `sandbox delete`; `provider delete <name>-g` (per-sandbox Git provider; "not found" counts as already gone); `herdr pane close` for each registration. If `sandbox delete` fails nothing else is touched (exit 6). Any later failure prints a cleanup list and exits 7.
+
+### Sweep
+
+`hn sweep --dry-run` makes only read calls (`sandbox list`, a `cat` of the Herdr session file). It flags a prefixed sandbox with no registration, a registration with no sandbox, and sandboxes in phase `Error`. It does **not** check providers or PVC-bearing objects: no verified list fixture exists for them yet. There is no non-dry-run sweep; use `hn delete`.
+
+## `hn-attach`
+
+`hn-attach <sandbox> [<expected-start-ms>]`. Name rule is the `attach_rule` column of `platform/contract/names.tsv`: `^<prefix>-[a-z0-9-]{1,N}$`, at most 19 characters, prefix from `HN_ATTACH_PREFIX` (default `hn`). The workspace is read from the validated credential file (exactly one `OPENSHELL_WORKSPACE`, a DNS label other than `default`, equal to any inherited value) and passed as `--workspace` on every call. Exit codes as proven in the original state machine: 2 invalid argument, sandbox name or credential workspace; 3 baseline identity unavailable; 10 terminal (the main process finished); 11 identity changed (NEW MAIN PROCESS, refuse); 12 retries exhausted; 13 `auth_failed` (no silent retry). **Contract mismatch to resolve (owner/workstream A):** `platform/contract/exit-codes.md` lists 10 as not attachable within the retry window and 12 as invalid argument or name; the implementation keeps the proven meanings above and the tests assert them; state is tmpfs only; registration uses `herdr pane report-agent`.
+
+Tests: `bash platform/attach/tests/run.sh` (also run by `uv run pytest`). The suite runs under `dash` when present and under `bash --posix`; dash was not available on the build host, so only `bash --posix` was exercised.
+
+## Live acceptance steps (live; needs owner authorization)
+
+None of these has been run. Each needs the owner's explicit authorization for the specific scope and run (AGENTS.md).
+
+1. (live; needs owner authorization) #121 happy path in a disposable namespace: `hn create <alias>` with real G hydration, confirm the pane shows the attached agent, restart Herdr, confirm the pane reattaches with the same identity, `hn list` shows the registration.
+2. (live; needs owner authorization) #121 end-to-end Git flow with #112/#26: hydrate, edit, commit, push, `hn delete`, recreate, recover the commit in the fresh sandbox.
+3. (live; needs owner authorization) Verify the assumptions flagged above: the Herdr `session.json` path, the public pane id form (`<workspace id>:p<n>`), the `herdr pane send-text`/`send-keys` flow, `sandbox delete` and `provider delete` argument shapes, the per-sandbox provider name `<sandbox>-g`, and the real principal query for `identity.principal_argv`.
+4. (live; needs owner authorization) #118: `hn sweep --dry-run` against a gateway holding one orphan; confirm it reports it and that gateway audit logs show only reads.
