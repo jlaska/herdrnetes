@@ -36,7 +36,7 @@ Ownership (DECIDED, ADR-0002): OpenShell owns the process, the agent owns the co
 | Agent survives Herdr restart, upgrade, forced deletion | One sandbox, n=1 each (EXP-008 D1, D2); two sandboxes, one RUN, N=2, auto-reattach, no cross-wiring, input usable after restart and upgrade ([EXP-009 final report](../experiments/exp-009/reports/final-report.md), RUN 1211-1854) | ADR-0002 decisions 1, 3, 6, 7 | M3 progress across a short outage; Herdr rollback with several sandboxes; N>2; other workspaces; reliability rates |
 | Sandbox isolation and credentials | R1 and M6 gates pass per sandbox, one RUN; model traffic via credential proxy (EXP-008 Stage C, EXP-009) | Kata plus OpenShell providers (decisions 1, 4) | Attach-only least privilege and constrained inference (REQ-014); opaque-secret detection; Kata plus Talos `ptrace_scope` (REQ-013) |
 | Workspace | Per-sandbox PVC carried state (EXP-008 C4, D1, D2); deleted with the sandbox (observed at cleanup) | Per-sandbox PVC plus Git push is the default (decision 5) | Repository hydration, scoped Git credential and egress into a sandbox (EXP-004); per-repository external PVCs (REQ-010, `allow_driver_config`, owner-gated); backup |
-| Failure and outage cases | Workload pod deletion fails closed (FIND-090); gateway graceful restart kept the process, with `sandbox connect` stand-ins (FIND-088, FIND-089, FIND-097) | ADR-0002 failure-domain table | Herdr reattach after a gateway outage beyond `hn-attach`'s retry budget; Herdr state PVC loss; node loss; gateway OOM; hibernation (EXP-007) |
+| Failure and outage cases | Workload pod deletion fails closed (FIND-090); gateway graceful restart kept the process, with `sandbox connect` stand-ins (FIND-088, FIND-089 accepted at documented scopes; FIND-097 accepted at amended scope, owner 2026-11-26) | ADR-0002 failure-domain table | Herdr reattach after a gateway outage beyond `hn-attach`'s retry budget; Herdr state PVC loss; node loss; gateway OOM; hibernation (EXP-007) |
 | Operations | Gateway audit counts for one RUN (Herdr identity: attach traffic only) | Operations take on gateway, controller, Kata RuntimeClass, provider credentials | Sandbox lifecycle tooling or controller; audit-log retention; gateway as single point of control |
 
 ## Lifecycle and data boundaries (target MVP)
@@ -49,7 +49,7 @@ Ownership (DECIDED, ADR-0002): OpenShell owns the process, the agent owns the co
 | Agent processes and PTYs | Owned by OpenShell sandboxes; survive Herdr restart, upgrade and forced deletion (DEMONSTRATED, n=1); lost on workload pod deletion (fails closed) |
 | Agent conversation, transcripts, repositories, uncommitted changes | The sandbox's default per-sandbox PVC; **deleted with the sandbox**: push before delete; durability beyond the sandbox is Git push |
 | Inference and other credentials | OpenShell providers and the gateway proxy; never in images, public Git or the Herdr pod (the key value) |
-| Herdr's gateway client credential | Held by Herdr (a trusted-MVP risk; REQ-014) |
+| Herdr's gateway client credential | Held by Herdr (an accepted risk of the target MVP; REQ-014) |
 | Cache contents | Rebuildable; persistent only if demonstrated useful |
 
 ## Trusted baseline (ADR-0001; superseded in part; experimental baseline)
@@ -60,7 +60,7 @@ One Herdr StatefulSet runs trusted shells and Claude/Codex agents in-pod, with p
 
 - DEMONSTRATED: continuity of the agent process and conversation across Herdr restart, upgrade and forced deletion with automatic reattach (EXP-008 D1/D2, EXP-009), distinct from restoring layout or transcript. Readiness of Herdr is not recovery of an agent session. Restart, forced restart, upgrade and rollback are distinct events.
 - UNVALIDATED: Herdr rollback with several sandboxes; Herdr-only versus agent-image-only version change in the sandbox path; state schema migration across rollback; snapshot or backup before destructive changes.
-- Not recoverable by design: workload pod deletion (fail closed; `claude --resume` after native stop/start recovered the conversation once with a human nudge, n=1: FIND-099, FIND-100). Node loss and gateway OOM are untested.
+- Not recoverable by design: workload pod deletion (fail closed; `claude --resume` after native stop/start recovered the conversation once with a human nudge, n=1: FIND-099, FIND-100, accepted at tested scope, owner 2026-11-27). Node loss and gateway OOM are untested.
 
 ## Scope: MVP, later hardening, research
 

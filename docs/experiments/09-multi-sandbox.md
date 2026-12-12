@@ -13,7 +13,7 @@ opened only after the owner reviews E1 ([#79](https://github.com/jlaska/herdrnet
 RUN 1211-1854 completed every live step: two concurrent sandboxes were auto-reattached with no cross-wiring after restart, upgrade and forced deletion (M4/M5 PASS; security PASS); continuity NOT-DEMONSTRATED (M3 window-limited at D-T4a); restoration FAIL (original NOT-CLEAN, structural under carry-over; final-2 `matches-pre`); harness overall FAIL (label per FIND-115).
 This is one RUN at N=2, not a rate. Not demonstrated: rollback, N>2, per-repo PVCs (EXP-009-W1), other workspaces. The owner accepted this single-RUN, N=2 evidence as sufficient to establish architectural feasibility and accepted ADR-0002 as the target MVP architecture (2026-12-12; see its Acceptance section). Findings are in section 11. Full record: [final report](../../experiments/exp-009/reports/final-report.md). Sections 2 to 9 below remain the proposal as written, with the dated amendments.
 
-**Requirements:** REQ-001 and REQ-006, plus Future REQ-009, REQ-010 and REQ-011 (and proposed Future REQ-014 for the attach/inference context). Nothing is promoted by this proposal; REQ-004 is unchanged.
+**Requirements:** REQ-001 and REQ-006, plus Future REQ-009, REQ-010 and REQ-011 (and proposed Future REQ-014 for the attach/inference context). Nothing is promoted by this proposal; REQ-004 is unchanged. *(At the time; superseded 2026-12-12 by ADR-0002 acceptance: REQ-009 and REQ-011 are now Agreed (MVP target) and REQ-004 scope is clarified, see the requirements register.)*
 **Evidence labels:** ACC accepted, OBS observed (DEM in ADR-0002 and the research documents), SRC source-read, DOC upstream docs only, INF inference, HYP hypothesis, PROP proposal (P in ADR-0002). Everything in sections 2 to 7
 is PROP unless labelled.
 
@@ -41,7 +41,7 @@ avoids a second round of owner credential work. The cost is a larger harness del
 **What it does not try to do.**
 - **Per-repository workspace PVCs (REQ-010).** The offline study (#75, SRC at OpenShell 0.1.9) confirms the only route is a
   pre-existing, labelled PVC mounted through `--driver-config-json`, which needs the gateway-wide `allow_driver_config = true`.
-  EXP-009 does **not** enable it. Consistent with proposed ADR-0002 decision 5 (P): the default per-sandbox PVC plus Git push is the
+  EXP-009 does **not** enable it. Consistent with proposed ADR-0002 decision 5 (P) *(at the time; superseded 2026-12-12 by ADR-0002 acceptance)*: the default per-sandbox PVC plus Git push is the
   proposed default for the integrated MVP; per-repository or externally owned PVCs and retention beyond the sandbox remain
   **open and deferred** (REQ-010), and EXP-009 does not validate repository workflows.
 - **Deferred:** a lifecycle reconciler, sandbox re-creation, hibernation (EXP-007), more than two sandboxes, multiple humans, a Herdr
