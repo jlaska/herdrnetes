@@ -43,3 +43,10 @@ def test_build_gate_is_strict_and_reproducibility_checked() -> None:
 def test_actions_pinned_by_sha() -> None:
     for line in re.findall(r"uses:\s*(\S+)", WF):
         assert re.search(r"@[0-9a-f]{40}$", line), line
+
+
+def test_token_only_in_the_push_step() -> None:
+    assert WF.count("secrets.GITHUB_TOKEN") == 1
+    push = WF.split("- name: Push by digest", 1)[1]
+    assert "secrets.GITHUB_TOKEN" in push
+    assert "secrets.GITHUB_TOKEN" not in WF.split("- name: Push by digest", 1)[0]

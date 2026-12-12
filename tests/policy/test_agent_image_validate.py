@@ -97,8 +97,11 @@ def test_cli_exit_codes(tree: Path) -> None:
     (CF, "COPY platform/sandbox-scripts/hn-hydrate /usr/local/bin/hn-hydrate", "", "hn-hydrate"),
     (CF, "COPY platform/images/agent/hn-launch /usr/local/bin/hn-launch", "", "hn-launch"),
     (CF, "git ca-certificates;", "ca-certificates;", "git is not installed"),
-    (CF, "for b in git sh hn-launch", "for b in hn-launch", "git and sh"),
-    (CF, "USER 1000:1000", "USER root", "root"),
+    (CF, "for b in git sh awk", "for b in awk", "binary git"),
+    (CF, "USER ${SANDBOX_UID}:${SANDBOX_GID}", "USER root", "root"),
+    (CF, "USER ${SANDBOX_UID}:${SANDBOX_GID}", "USER 1000:1000", "fixed non-root uid"),
+    (CF, "for b in git sh awk od", "for b in git sh od", "awk"),
+    (CF, "od find sort hn-launch", "od sort hn-launch", "find"),
     (CF, "# No ENTRYPOINT or CMD", 'ENTRYPOINT ["x"]\n# No ENTRYPOINT or CMD', "ENTRYPOINT"),
     (CF, 'io.herdrnetes.codex.version="${CODEX_VERSION}" \\\n', "", "codex.version"),
     (CF, "APT_SNAPSHOT is unset or the placeholder", "something else", "refuses an unset"),
@@ -191,3 +194,12 @@ def test_gitconfig_has_no_credential_material() -> None:
     text = (SCRIPT / "gitconfig").read_text()
     assert "helper = /usr/local/bin/hn-git-credential" in text
     assert "password" not in text.lower() and "token" not in text.lower() and "@" not in text
+
+
+def test_helper_refuses_raw_github_tokens_without_opt_in() -> None:
+    gh = "protocol=https\nhost=github.com\n\n"
+    for raw in ("ghp_" + "A" * 36, "github_pat_" + "A" * 30, "ghs_" + "A" * 36, "gho_x", "ghu_x", "ghr_x"):
+        assert helper(gh, "get", env={"HN_GIT_TOKEN": raw}).stdout == ""
+        assert helper(gh, "get", env={"HN_GIT_TOKEN": raw, "HN_GIT_ALLOW_RAW_TOKEN": "0"}).stdout == ""
+        r = helper(gh, "get", env={"HN_GIT_TOKEN": raw, "HN_GIT_ALLOW_RAW_TOKEN": "1"})
+        assert r.stdout == f"username=x-access-token\npassword={raw}\n"

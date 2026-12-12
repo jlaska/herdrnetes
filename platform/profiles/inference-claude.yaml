@@ -1,6 +1,5 @@
 # Provider profile for Claude Code inference (MVP workstream C, issue #120). One credential, one endpoint, one binary.
-# provenance: shape, field names and narrowing taken from experiments/exp-008/stage-c/task/profile-claude-code-exp008c.yaml,
-# provenance: itself a reviewed, narrowed copy of the upstream OpenShell providers/claude-code.yaml.
+# Shape and narrowing follow the proven profile recorded in docs/runbooks/agent-image.md, section 7 (provenance).
 #
 # Import (owner; needs authorization):  openshell provider profile lint -f platform/profiles/inference-claude.yaml
 # The credential VALUE is never in this file or in the sandbox. The sandbox receives a placeholder in ANTHROPIC_API_KEY

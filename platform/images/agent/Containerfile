@@ -79,7 +79,7 @@ COPY platform/images/agent/versions.env /usr/share/hn/agent/versions.env
 run set -eu; \
     chmod 0755 /usr/local/bin/hn-probe /usr/local/bin/hn-hydrate /usr/local/bin/hn-launch /usr/local/bin/hn-git-credential /usr/local/bin/claude; \
     chmod 0644 /etc/gitconfig /etc/claude-code/managed-settings.json /usr/share/hn/agent/claude-settings-seed.json /usr/share/hn/agent/versions.env; \
-    for b in git sh hn-launch hn-probe hn-hydrate claude; do command -v "$b" >/dev/null || { echo "missing required binary: $b" >&2; exit 1; }; done; \
+    for b in git sh awk od find sort hn-launch hn-probe hn-hydrate claude; do command -v "$b" >/dev/null || { echo "missing required binary: $b" >&2; exit 1; }; done; \
     test "$(stat -c %a /tmp)" = 1777; \
     { echo "claude-code ${CLAUDE_VERSION} sha256=${CLAUDE_SHA256}"; echo "codex ${CODEX_VERSION:-not-installed}"; \
       echo "uid ${SANDBOX_UID} gid ${SANDBOX_GID}"; } >>/usr/share/hn/agent-manifest.txt; \
@@ -94,5 +94,5 @@ LABEL org.opencontainers.image.source="https://github.com/jlaska/herdrnetes" \
 
 ENV HOME=/sandbox
 WORKDIR /sandbox
-USER 1000:1000
+USER ${SANDBOX_UID}:${SANDBOX_GID}
 # No ENTRYPOINT or CMD: the sandbox create command is `hn-launch` (design section 3.5).

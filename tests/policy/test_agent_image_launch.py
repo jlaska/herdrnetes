@@ -379,3 +379,59 @@ def test_test_overrides_ignored_without_flag(sb: Sandbox) -> None:
     r = sb.run(test_mode=False, env={"HN_SANDBOX_ROOT": str(sb.root), "HN_AGENT_BIN": str(sb.agent)})
     assert r.returncode in (1, 3, 4) and not started(sb)
     assert not (sb.root / ".hn" / "agent-session").exists()
+
+
+# ---------------------------------------------------------------- review follow-ups
+@pytest.mark.parametrize("sid", [
+    "0123456789abcdef0123456789abcdef0123",          # 36 hex, no hyphens
+    "01234567-89ab-cdef-0123-456789abcde",           # 35 chars
+    "01234567-89ab-cdef-0123-456789abcdef0",         # 37 chars
+    "0123456-789ab-cdef-0123-456789abcdef0",         # hyphens misplaced
+    "01234567-89AB-CDEF-0123-456789ABCDEF",          # uppercase
+    "01234567-89ab-cdef-0123-456789abcdeg",          # non-hex
+    "../../etc/passwd-0123-4567-89ab-cdef0123456",   # path characters
+])
+def test_malformed_recorded_session_id_refused(sb: Sandbox, sid: str) -> None:
+    sb.workdir()
+    (sb.root / ".hn" / "agent-session").write_text(f"session={sid}\nalias=repo-a\nagent=claude\n")
+    r = sb.run()
+    assert r.returncode == 1 and "session id" in r.stderr and not started(sb)
+
+
+@pytest.mark.parametrize("value", [
+    PH_PREFIX + "env:v1_OTHER_VAR",
+    PH_PREFIX + "env:vX_ANTHROPIC_API_KEY",
+    PH_PREFIX + "env:v_ANTHROPIC_API_KEY",
+    PH_PREFIX + "env:1_ANTHROPIC_API_KEY",
+    PH_PREFIX + "env:v1_ANTHROPIC_API_KEY_extra",
+    PH_PREFIX + "v1_ANTHROPIC_API_KEY",
+    PH_PREFIX + "env:v1_ANTHROPIC_API_KEY" + "sk-ant-" + "x",
+])
+def test_placeholder_shape_enforced(sb: Sandbox, value: str) -> None:
+    sb.marker()
+    sb.workdir()
+    r = sb.run(env={"ANTHROPIC_API_KEY": value})
+    assert r.returncode == 5 and not started(sb) and value not in r.stderr
+
+
+def test_placeholder_versions_accepted(sb: Sandbox) -> None:
+    sb.marker()
+    sb.workdir()
+    assert sb.run(env={"ANTHROPIC_API_KEY": PH_PREFIX + "env:v12_ANTHROPIC_API_KEY"}).returncode == 0
+
+
+def test_claude_json_preserved_when_current_and_rewritten_when_tail_changes(sb: Sandbox) -> None:
+    sid = fresh_then_transcript_marker(sb)
+    cj = sb.root / ".claude" / ".claude.json"
+    cj.write_text(cj.read_text().rstrip()[:-1] + ', "extraKey": 42}\n')
+    assert sb.run().returncode == 0 and "extraKey" in cj.read_text()  # same placeholder: untouched
+    assert sid
+    r = sb.run(env={"ANTHROPIC_API_KEY": PH_PREFIX + "env:v2_ANTHROPIC_API_KEY"})
+    assert r.returncode == 0
+    text = cj.read_text()
+    assert "extraKey" not in text and (PH_PREFIX + "env:v2_ANTHROPIC_API_KEY")[-20:] in text  # HYP: overwritten
+
+
+def fresh_then_transcript_marker(sb: Sandbox) -> str:
+    sid = fresh_then_transcript(sb)
+    return sid

@@ -36,7 +36,7 @@ FORBIDDEN_NAMES = re.compile(
 )
 SECRETY_ASSIGN = re.compile(r"(?i)^\s*(?:ENV|ARG)\s+\w*(?:KEY|TOKEN|SECRET|PASSWORD)\w*\s*=\s*\S+")
 REQUIRED_DENY = ("Bash(git credential:*)", "Bash(*GIT_TRACE*)")
-REQUIRED_BINARIES = ("git", "sh", "hn-launch", "hn-probe", "hn-hydrate", "claude")
+REQUIRED_BINARIES = ("git", "sh", "awk", "od", "find", "sort", "hn-launch", "hn-probe", "hn-hydrate", "claude")
 REQUIRED_LABELS = ("io.herdrnetes.agent-image.version", "io.herdrnetes.claude-code.version",
                    "io.herdrnetes.codex.version")
 
@@ -124,11 +124,11 @@ def validate_containerfile(text: str, env: dict[str, str]) -> tuple[list[str], l
     elif snap.startswith("00000000T"):
         warns.append("Containerfile: APT_SNAPSHOT is the placeholder (the build refuses it)")
 
+    loop = re.search(r"for b in ([^;]*);", body)
+    asserted = set(loop.group(1).split()) if loop else set()
     for b in REQUIRED_BINARIES:
-        if not re.search(rf"command -v|for b in [^;]*\b{re.escape(b)}\b", body) or b not in body:
-            errs.append(f"Containerfile: required binary {b} is not asserted")
-    if not re.search(r"for b in [^;]*\bgit\b[^;]*\bsh\b", body):
-        errs.append("Containerfile: no command -v loop asserting git and sh")
+        if b not in asserted:
+            errs.append(f"Containerfile: required binary {b} is not asserted by the command -v loop")
     if not re.search(r"apt-get install[^&;]*\bgit\b", body):
         errs.append("Containerfile: git is not installed")
     for name in ("hn-launch", "hn-probe", "hn-hydrate"):
@@ -143,7 +143,7 @@ def validate_containerfile(text: str, env: dict[str, str]) -> tuple[list[str], l
         errs.append("Containerfile: /sandbox is not made writable for the sandbox uid")
     if not re.search(r"chmod 1777 /tmp", body):
         errs.append("Containerfile: /tmp sticky bit (1777) is not set")
-    if not re.search(r"(?im)^\s*USER\s+1000:1000\s*$", body) and not re.search(r"(?im)^\s*USER\s+\$\{?SANDBOX_UID", body):
+    if not re.search(r"(?im)^\s*USER\s+\$\{SANDBOX_UID\}:\$\{SANDBOX_GID\}\s*$", body):
         errs.append("Containerfile: final USER is not the fixed non-root uid")
     last_user = [ln for ln in instr if re.match(r"(?i)^\s*USER\s", ln)]
     if last_user and re.match(r"(?i)^\s*USER\s+(0|root)\s*$", last_user[-1]):
@@ -274,9 +274,9 @@ def validate(root: Path, strict: bool = False) -> tuple[list[str], list[str]]:
         errs += scan_secrets(PROFILE, p.read_text())
     else:
         errs.append(f"missing {PROFILE}")
-    for f in sorted(d.iterdir()):
-        if f.is_file() and f.name != "validate.py":
-            errs += scan_secrets(f"{AGENT_DIR}/{f.name}", f.read_text())
+    for entry in sorted(d.iterdir()):
+        if entry.is_file() and entry.name != "validate.py":
+            errs += scan_secrets(f"{AGENT_DIR}/{entry.name}", entry.read_text())
     if strict:
         errs += [f"strict: {w}" for w in warns]
         warns = []

@@ -121,18 +121,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Rebuild, compare with the validated id, push by digest
+      - name: Rebuild and compare with the validated id (no token in this step)
         env:
           APT_SNAPSHOT: ${{ inputs.apt_snapshot }}
           WANT_ID: ${{ needs.build.outputs.image_id }}
-          GH_ACTOR: ${{ github.actor }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
           podman build --no-cache --timestamp 0 --build-arg "APT_SNAPSHOT=$APT_SNAPSHOT" \
             -f "$CONTAINERFILE" -t localhost/agent-image:publish .
           got=$(podman image inspect --format '{{.Id}}' localhost/agent-image:publish)
           [ "$got" = "$WANT_ID" ] || { echo "rebuild differs from the validated build" >&2; exit 1; }
+      - name: Push by digest (the only step that sees the token)
+        env:
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
           tag="agent-$(date -u +%Y%m%d)-${GITHUB_SHA%"${GITHUB_SHA#???????}"}"
           if podman manifest inspect "$IMAGE:$tag" >/dev/null 2>&1; then echo "tag exists; never overwritten" >&2; exit 1; fi
           printf '%s' "$GH_TOKEN" | podman login ghcr.io -u "$GH_ACTOR" --password-stdin
