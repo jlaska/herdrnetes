@@ -1,0 +1,3 @@
+#!/bin/sh
+# Fixture-replay stub (see _stub.py). Refuses unknown argv.
+exec python3 "$(dirname "$0")/_stub.py" herdr "$@"

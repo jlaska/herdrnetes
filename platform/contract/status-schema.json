@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/herdrnetes/status-schema.json",
+  "title": "hn status --json",
+  "type": "object",
+  "required": ["schema_version", "healthy", "sandboxes"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "healthy": { "type": "boolean" },
+    "sandboxes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "phase", "registered", "healthy"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string" },
+          "phase": { "type": "string" },
+          "registered": { "type": "boolean" },
+          "reattach": { "type": ["string", "null"], "description": "expected: auto" },
+          "input_ready": { "type": ["boolean", "null"] },
+          "cross_wired": { "type": "boolean" },
+          "last_attach_rc": { "type": ["integer", "null"], "description": "13 means auth_failed and is surfaced" },
+          "dirty": { "type": ["boolean", "null"] },
+          "unpushed": { "type": ["integer", "null"], "minimum": 0 },
+          "healthy": { "type": "boolean" },
+          "problems": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

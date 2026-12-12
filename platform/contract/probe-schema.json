@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/herdrnetes/probe-schema.json",
+  "title": "hn-probe output (deletion protection probe)",
+  "type": "object",
+  "required": ["schema_version", "complete", "repos"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "complete": { "type": "boolean", "description": "true only if the probe ran to the end" },
+    "git_available": { "type": "boolean" },
+    "recorded_repos": { "type": "array", "items": { "type": "string" }, "description": "paths listed in /sandbox/.hn/repos" },
+    "unmanaged_files": { "type": "integer", "minimum": 0 },
+    "repos": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "dirty", "unpushed", "stash", "in_progress"],
+        "additionalProperties": false,
+        "properties": {
+          "path": { "type": "string" },
+          "branch": { "type": ["string", "null"], "description": "null for a detached HEAD" },
+          "dirty": { "type": "boolean" },
+          "untracked": { "type": "integer", "minimum": 0 },
+          "ignored": { "type": "integer", "minimum": 0 },
+          "unpushed": { "type": "integer", "minimum": 0, "description": "commits not reachable from any remote-tracking ref" },
+          "has_remote": { "type": "boolean" },
+          "remote_verified": { "type": "boolean" },
+          "stash": { "type": "integer", "minimum": 0 },
+          "in_progress": { "type": "boolean", "description": "merge, rebase or cherry-pick in progress" },
+          "error": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}

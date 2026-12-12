@@ -1,0 +1,36 @@
+[project]
+name = "herdrnetes-workspace"
+version = "0.0.0"
+description = "Workspace root for the herdrnetes MVP tooling (not a package)"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+hn = { workspace = true }
+
+[tool.uv.workspace]
+members = ["platform/cli"]
+
+[dependency-groups]
+dev = ["hn", "pytest>=8", "ruff>=0.8", "mypy>=1.13"]
+
+[tool.pytest.ini_options]
+testpaths = ["platform/cli/tests", "tests", "tools/tests"]
+addopts = "-ra"
+pythonpath = ["tools", "platform/cli/tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+extend-exclude = ["experiments"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
