@@ -34,7 +34,7 @@ Verdict words as the harness: PASS, FAIL, UNVERIFIED, INCOMPLETE, NOT-DEMONSTRAT
   repository hydration, no plugin, no N>2, no rollback).
 - **Events (design 3.2).** D-T4a restart on H_A, D-T5b upgrade H_A to H_B, D-T4b forced deletion on H_B. M4 and M5 gate at D-T4a and D-T5b for both sandboxes.
 - **Bounds.** $2 budget, harness STOP $1.60, Console cap $5; any CLI timeout or STOP ends the RUN, then only cleanup, owner deletion, final, report.
-- **Result.** Seven live RUNs. Six stopped before or at an early step; 1211-1854 ran all three events (section 3.7).
+- **Result.** Seven live RUNs. Six STOPped: at create-b (1208-1500), attach (1208-2000, 1211-1647), r1pre (1209-1300), the t4a pre-event check (1210-1920) and create-a (1211-0809). 1211-1854 ran all three events (section 3.7).
 
 ## 2. What was built offline
 
