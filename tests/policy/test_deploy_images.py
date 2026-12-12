@@ -48,6 +48,25 @@ def test_both_containerfiles_use_the_locked_inputs() -> None:
         assert froms and all(f.startswith(inp["base_image"]) or f == "scratch" for f in froms)
 
 
+def test_every_downloaded_artifact_is_checked_by_sha256() -> None:
+    a, b = CF.read_text(), CF_SSHD.read_text()
+    for text, expect_checks in ((a, 3), (b, 1)):
+        downloads = re.findall(r"curl -\S*o (/\S+)", text)
+        assert downloads
+        assert text.count("sha256sum -c") == expect_checks
+        for target in downloads:
+            assert re.search(rf'  {re.escape(target)}" \| sha256sum -c', text), f"{target} is not verified"
+    # negative control: the detector notices an unverified download
+    bad = a.replace("sha256sum -c", "cat")
+    assert bad.count("sha256sum -c") != 3
+
+
+def test_containerignore_excludes_private_and_cache_material() -> None:
+    lines = (P.ROOT / ".containerignore").read_text().splitlines()
+    for needed in (".git", ".venv", "experiment" "s/**/local", "**/__pycache__"):
+        assert needed in lines
+
+
 def test_containerfiles_are_hardened_and_reproducible() -> None:
     a, b = CF.read_text(), CF_SSHD.read_text()
     for text in (a, b):
@@ -57,9 +76,10 @@ def test_containerfiles_are_hardened_and_reproducible() -> None:
     assert "tini" in a and 'ENTRYPOINT ["/usr/bin/tini"' in a
     assert "COPY platform/attach/hn-attach" in a  # workstream E owns the script; the build context is the repository root
     assert "openssh-server" in b and "openssh-client" in a and "openssh-server" not in a
-    for helper in ("/usr/lib/openssh/sftp-server", "/usr/bin/scp", "/usr/bin/sftp", "/usr/bin/ssh ", "/etc/ssh/ssh_host_"):
+    for helper in ("/usr/lib/openssh/sftp-server", "/usr/bin/scp", "/usr/bin/sftp", "/usr/bin/ssh ", "/usr/bin/ssh-keygen", "/etc/ssh/ssh_host_"):
         assert helper in re.search(r"rm -f [^\n]*", b).group(0), helper  # type: ignore[union-attr]
     assert "openssh-client" not in b
+    assert "unexpected helper" in b and "ssh-keygen ssh-keyscan scp sftp" in b  # post-build assertion
     assert "/opt/herdr/herdr.real" in b and "/opt/herdr-shim/herdr" in b
 
 
@@ -73,7 +93,7 @@ def test_overlay_digests_equal_the_lock_and_render_matches() -> None:
         assert not any("newTag" in i for i in kust["images"])
 
 
-@pytest.mark.skipif(not P.have_kubectl(), reason="kubectl not installed")
+@pytest.mark.skipif(P.kubectl_skip_allowed(), reason="kubectl not installed")
 def test_rendered_images_are_exactly_the_locked_digests() -> None:
     images: set[str] = set()
     for overlay in ("prod", "prod-remote"):

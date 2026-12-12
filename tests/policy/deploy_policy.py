@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 import shutil
 import subprocess
@@ -20,6 +21,11 @@ Doc = dict[str, Any]
 
 def have_kubectl() -> bool:
     return shutil.which("kubectl") is not None
+
+
+def kubectl_skip_allowed() -> bool:
+    """A missing kubectl may skip render tests locally, but never in CI (CI=true), where it is an error."""
+    return not have_kubectl() and os.environ.get("CI") != "true"
 
 
 def render(overlay: str) -> list[Doc]:
@@ -123,6 +129,10 @@ def check_pod_hardening(docs: list[Doc]) -> list[str]:
         psc = ps.get("securityContext") or {}
         if psc.get("runAsNonRoot") is not True or psc.get("seccompProfile", {}).get("type") != "RuntimeDefault":
             out.append("pod securityContext must set runAsNonRoot and seccomp RuntimeDefault")
+        if psc.get("runAsUser") != 1000 or psc.get("runAsGroup") != 1000:
+            out.append("pod securityContext must set runAsUser and runAsGroup 1000")
+        if psc.get("fsGroup") != 1000 or psc.get("fsGroupChangePolicy") != "OnRootMismatch":
+            out.append("pod securityContext must set fsGroup 1000 and fsGroupChangePolicy OnRootMismatch")
         for v in ps.get("volumes") or []:
             if "hostPath" in v:
                 out.append(f"hostPath volume {v['name']}")
@@ -152,8 +162,8 @@ def egress_classes(np: Doc) -> tuple[set[str], list[str]]:
             ports = {(x.get("protocol"), x.get("port")) for x in rule.get("ports") or []}
             if "ipBlock" in p:
                 net = ipaddress.ip_network(p["ipBlock"]["cidr"], strict=False)
-                if net.prefixlen < 24 or p["ipBlock"].get("except"):
-                    problems.append(f"ipBlock {net} is too broad or uses except")
+                if net.prefixlen != 32 or p["ipBlock"].get("except"):
+                    problems.append(f"IdP ipBlock {net} must be a single /32 address without except")
                 if ports != {("TCP", 443)}:
                     problems.append(f"IdP rule ports must be TCP/443 only, got {sorted(ports, key=str)}")
                 classes.add("idp")
@@ -380,7 +390,7 @@ def check_remote_access(docs: list[Doc]) -> list[str]:
 SSHD_REQUIRED = {
     "Port": "2222", "PasswordAuthentication": "no", "KbdInteractiveAuthentication": "no", "AuthenticationMethods": "publickey",
     "AllowUsers": "herdr", "DisableForwarding": "yes", "PermitOpen": "none", "PermitUserRC": "no", "PermitUserEnvironment": "no",
-    "PermitRootLogin": "no", "GatewayPorts": "no", "UsePAM": "no", "LogLevel": "VERBOSE", "MaxSessions": "4",
+    "PermitRootLogin": "no", "PermitTTY": "no", "StrictModes": "no", "GatewayPorts": "no", "UsePAM": "no", "LogLevel": "VERBOSE", "MaxSessions": "4",
 }
 
 
@@ -400,7 +410,7 @@ def check_sshd_config(text: str, shim_sock: str) -> list[str]:
     for k, v in SSHD_REQUIRED.items():
         if d.get(k) != [v]:
             out.append(f"sshd_config {k} must be {v!r}, got {d.get(k)}")
-    for banned in ("Subsystem", "ForceCommand", "ChrootDirectory", "PermitTunnel_yes"):
+    for banned in ("Subsystem", "ForceCommand", "ChrootDirectory"):
         if banned in d:
             out.append(f"sshd_config must not set {banned}")
     if d.get("PermitTunnel") not in (None, ["no"]):
@@ -419,3 +429,18 @@ def check_sshd_config(text: str, shim_sock: str) -> list[str]:
 
 def parse_lock() -> dict[str, Any]:
     return miniyaml.load((DEPLOY / "images.lock.yaml").read_text())  # type: ignore[no-any-return]
+
+
+UNFILLED = re.compile(r"REPLACE-|192\.0\.2\.|sha256:0{60}|PLACEHOLDER")
+
+
+def unfilled_markers(text: str) -> list[str]:
+    return sorted(set(UNFILLED.findall(text)))
+
+
+def lock_unfilled(lock: dict[str, Any]) -> list[str]:
+    out = []
+    for name, img in lock["images"].items():
+        if img["status"] != "published" or "sha256:" + "0" * 60 in img["digest"]:
+            out.append(f"images.lock.yaml: {name} is still a placeholder")
+    return out

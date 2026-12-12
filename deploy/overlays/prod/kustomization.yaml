@@ -12,8 +12,6 @@ configMapGenerator:
     files:
       - metadata.json=gateway-config/metadata.json
       - ca.crt=gateway-config/ca.crt
-generatorOptions:
-  disableNameSuffixHash: true
 # Image digests (REQ-002). Kept equal to deploy/images.lock.yaml by tests/policy. No tags.
 images:
   - name: ghcr.io/jlaska/herdrnetes-herdr
@@ -44,15 +42,8 @@ patches:
       - op: replace
         path: /spec/volumeClaimTemplates/0/spec/storageClassName
         value: REPLACE-storage-class
-      - op: add
-        path: /spec/template/spec/containers/0/env/-
-        value:
-          name: HN_ATTACH_MTLS_DIR
-          value: /etc/openshell-gateway/gateways/openshell-gateway/mtls
-      - op: add
-        path: /spec/template/spec/volumes/4/configMap/items
-        value:
-          - key: metadata.json
-            path: gateways/openshell-gateway/metadata.json
-          - key: ca.crt
-            path: gateways/openshell-gateway/mtls/ca.crt
+  # Strategic merge keyed by container and volume NAME (not list index).
+  - path: patch-gateway-config.yaml
+    target:
+      kind: StatefulSet
+      name: herdr

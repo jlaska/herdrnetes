@@ -14,6 +14,10 @@ permissions:
   contents: read
 jobs:
   verify:
+    env:
+      # The owner sets the repository variable HN_REQUIRE_FILLED (1, or prod) after recording real digests and cluster values (deploy.md step 3).
+      HN_REQUIRE_FILLED: ${{ vars.HN_REQUIRE_FILLED }}
+      CI: "true"
     # Rejects mutable tags, the latest tag and unpinned FROM lines; runs the offline manifest policy tests.
     runs-on: ubuntu-24.04
     steps:

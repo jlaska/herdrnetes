@@ -18,7 +18,7 @@ SHIM = P.ROOT / "platform" / "images" / "herdr" / "remote" / "herdr-shim"
 SSHD_CONFIG = (COMP / "sshd_config").read_text()
 SHIM_SOCK = re.search(r"^SOCK=(\S+) # shim:socket-path$", SHIM.read_text(), re.M).group(1)  # type: ignore[union-attr]
 
-needs_kubectl = pytest.mark.skipif(not P.have_kubectl(), reason="kubectl (kustomize) not installed")
+needs_kubectl = pytest.mark.skipif(P.kubectl_skip_allowed(), reason="kubectl (kustomize) not installed")
 
 
 @pytest.fixture(scope="module")
@@ -67,9 +67,19 @@ def test_socket_path_agrees_between_pod_sshd_config_and_shim(docs: list[dict[str
 
 @needs_kubectl
 def test_sshd_config_is_carried_into_the_rendered_configmap(docs: list[dict[str, Any]]) -> None:
-    cm = P.one(docs, "ConfigMap", "herdr-sshd-config")
+    cms = [d for d in P.by_kind(docs, "ConfigMap") if d["metadata"]["name"].startswith("herdr-sshd-config-")]
+    assert len(cms) == 1, "the sshd ConfigMap must carry a content hash so a config change rolls the pod"
+    cm = cms[0]
+    assert P.mount(P.container(sts(docs), "sshd"), "sshd-config") is not None
+    vol = [v for v in P.pod_spec(sts(docs))["volumes"] if v["name"] == "sshd-config"][0]
+    assert vol["configMap"]["name"] == cm["metadata"]["name"]
     assert cm["data"]["sshd_config"].strip() == SSHD_CONFIG.strip()
     assert P.mount(P.container(sts(docs), "sshd"), "sshd-config")["readOnly"] is True
+
+
+def test_no_name_suffix_hash_opt_out_anywhere() -> None:
+    for p in (P.DEPLOY).rglob("kustomization.yaml"):
+        assert "disableNameSuffixHash" not in p.read_text(), p
 
 
 @needs_kubectl
@@ -145,6 +155,8 @@ def test_neg_service_and_network_exposure(docs: list[dict[str, Any]]) -> None:
     ("path without shim first", lambda t: t.replace("PATH=/opt/herdr-shim:/usr/bin:/bin", "PATH=/usr/bin:/bin:/opt/herdr-shim")),
     ("writable home", lambda t: t.replace("HOME=/nonexistent", "HOME=/tmp")),
     ("acceptenv", lambda t: t + "AcceptEnv *\n"),
+    ("tty", lambda t: t.replace("PermitTTY no", "PermitTTY yes")),
+    ("strictmodes silently changed", lambda t: t.replace("StrictModes no", "StrictModes yes")),
     ("two users", lambda t: t.replace("AllowUsers herdr", "AllowUsers herdr root")),
     ("socket mismatch", lambda t: t.replace("HERDR_SOCKET_PATH=/run/herdr-sock/herdr.sock", "HERDR_SOCKET_PATH=/tmp/s")),
 ])

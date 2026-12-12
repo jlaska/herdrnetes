@@ -54,7 +54,7 @@ The agent token has no `workflow` scope and agents do not publish images.
 ## 3. Fill cluster values and re-verify offline
 
 Replace every `REPLACE-*` and documentation-range (`192.0.2.x`) placeholder in the overlay and the SealedSecret placeholder, then run
-`HN_REQUIRE_FILLED=1 uv run pytest -q tests/policy`. Review the rendered output once (`kubectl kustomize deploy/overlays/prod`) for private
+`HN_REQUIRE_FILLED=1 uv run pytest -q tests/policy` (the release gate: it covers `prod`, `prod-remote` and every `images.lock.yaml` entry, and passes only when no placeholder remains; `HN_REQUIRE_FILLED=prod` gates only `prod` and the Herdr image, for owners not using remote access). Set the repository variable `HN_REQUIRE_FILLED` accordingly so the installed CI workflow enforces it from then on. Review the rendered output once (`kubectl kustomize deploy/overlays/prod`) for private
 identifiers before committing; this repository is public, so cluster-specific values the owner does not want public stay out of it
 (use a private overlay repository or sealed values).
 
@@ -65,6 +65,9 @@ identifiers before committing; this repository is public, so cluster-specific va
 3. Expected: pod `herdr-0` Ready (readiness is only "the server answers on its socket", not session recovery).
 4. Verify the home PV: `kubectl get pv -o custom-columns=NAME:.metadata.name,RECLAIM:.spec.persistentVolumeReclaimPolicy,CLAIM:.spec.claimRef.name`
    shows `Retain` for the `home-herdr-0` claim. If not, stop and fix the StorageClass or patch the PV before relying on the volume. (live; needs owner authorization)
+
+**Config-only changes.** The gateway and sshd ConfigMaps carry a content hash in their name (no `disableNameSuffixHash`), so a change to their content
+changes the pod template and replaces the pod through the StatefulSet rollout: it is a pod restart, plan it as one (step 7 shows what to compare).
 
 ## 5. Drift check (live; needs owner authorization)
 
@@ -78,7 +81,8 @@ manual change in the cluster or an unsynced commit; do not "fix" it by editing l
 
 From inside the Herdr pod (shares the pod's NetworkPolicy), using only tools already in the image:
 
-1. Expected allowed: TCP to the gateway Service pods on 8080 and to the IdP on 443 (`herdr-0` logs and `hn-attach` login succeed).
+0. The IdP rule must be a single `/32` address (the tests refuse anything wider); if the IdP has several addresses, add one rule peer per address. The DNS rule assumes the standard `k8s-app: kube-dns` pods in `kube-system`; with NodeLocal DNSCache or another resolver the rule must be adapted before this step, or name resolution fails (which the next check detects).
+1. Expected allowed: DNS resolves the gateway Service name (`getent hosts <gateway service>.<gateway namespace>.svc`), then TCP to the gateway Service pods on 8080 and to the IdP on 443 (`herdr-0` logs and `hn-attach` login succeed).
 2. Expected denied (each must time out or be refused): a connection to any other cluster Service or pod IP, an arbitrary public address on 443, a
    DNS name outside the cluster. Use `bash -c 'exec 3<>/dev/tcp/<host>/<port>'` with a short `timeout`; no packages are installed.
 3. Record the allowed/denied matrix (sanitized). A denied connection that succeeds is a **stop** condition: do not proceed to sandbox creation.
@@ -93,15 +97,21 @@ cases: this step covers a graceful restart only.
 ## 8. Rollback
 
 - Image/manifest change: revert the owner commit and manually sync; the PVC and its data are untouched (retention is `Retain`).
+- If a PV shows `Released` after a claim deletion, its data is intact but it will not rebind: the owner clears `spec.claimRef` (live; needs owner authorization), then recreates the `home-herdr-0` claim from the StatefulSet so it binds the same PV; check data before any further action. Never delete a `Retain` PV to "clean up".
 - Never delete the namespace or the PVC as part of rollback; deleting the StatefulSet leaves the PVC in place.
 - Removing the application entirely: set the Application to non-cascading delete first so Argo CD does not prune the PVC. (live; needs owner authorization)
+
+## sshd settings that look unusual
+
+`StrictModes no` is deliberate and asserted by the tests: the key directory is an `emptyDir` whose mount root is world-writable, which StrictModes rejects. The keys are copied by the
+init container into a `0700` subdirectory of a tmpfs, `0600`, owned by the sshd user, and only that user (uid 1000) runs in the pod. Do not "fix" it by re-enabling StrictModes without moving the keys.
 
 ## Remote access component (REQ-007; owner-gated, live)
 
 `deploy/overlays/prod-remote` adds the credential-free sshd sidecar. It is **not** referenced by the Application. Enabling it replaces the Herdr
 pod and needs the owner to: accept the proposal in `docs/research/remote-access-options.md` (an SSH identity equals a shell in the Herdr
 container), install the tailnet proxy operator and ACL outside this repository (no operator is installed from here), seal the host key and
-authorized keys into `deploy/components/remote-access/sealedsecret-ssh.yaml`, publish the `herdr-sshd` image, and set the proxy namespace and
+authorized keys into `deploy/components/remote-access/sealedsecret-ssh.yaml` (every `authorized_keys` line must start with `restrict`; the client always uses `ssh -T`, so `PermitTTY no` is set and a PTY request fails), publish the `herdr-sshd` image, and set the proxy namespace and
 labels in `deploy/overlays/prod-remote`. The live validation sequence is section 8 of that research document. (live; needs owner authorization)
 The server-as-session-leader entrypoint change in that document is not implemented here: until it is rehearsed offline and authorized, the
 stock client shows a default-No restart prompt on each attach and the shim refuses `server stop`.

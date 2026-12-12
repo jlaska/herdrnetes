@@ -8,7 +8,7 @@ from typing import Any
 import deploy_policy as P
 import pytest
 
-pytestmark = pytest.mark.skipif(not P.have_kubectl(), reason="kubectl (kustomize) not installed; manifests cannot be rendered")
+pytestmark = pytest.mark.skipif(P.kubectl_skip_allowed(), reason="kubectl (kustomize) not installed; manifests cannot be rendered")
 CRED = (P.ROOT / "platform" / "contract" / "cred-file.md").read_text()
 
 
@@ -107,6 +107,9 @@ def test_neg_egress_widening(docs: list[dict[str, Any]]) -> None:
     np(bad)["spec"]["egress"][2]["to"][0]["ipBlock"]["cidr"] = "10.0.0.0/8"
     assert P.check_network_policy(bad)
     bad = fresh(docs)
+    np(bad)["spec"]["egress"][2]["to"][0]["ipBlock"]["cidr"] = "192.0.2.0/24"  # a subnet is not a single IdP address
+    assert P.check_network_policy(bad)
+    bad = fresh(docs)
     np(bad)["spec"]["egress"][1]["ports"].append({"protocol": "TCP", "port": 22})
     assert P.check_network_policy(bad)
     bad = fresh(docs)
@@ -137,7 +140,7 @@ def test_neg_credential_and_hardening(docs: list[dict[str, Any]]) -> None:
     P.container(sts(bad), "herdr")["env"].append({"name": "OPENSHELL_OIDC_CLIENT_SECRET", "value": "x"})
     assert P.check_credential_mounts(bad, CRED)
     bad = fresh(docs)
-    P.one(bad, "StatefulSet")["spec"]["template"]["spec"]["volumes"][1]["emptyDir"].pop("medium")
+    [v for v in P.pod_spec(sts(bad))["volumes"] if v["name"] == "hn-attach-run"][0]["emptyDir"].pop("medium")
     assert P.check_credential_mounts(bad, CRED)
     for mutate in (
         lambda c: c["securityContext"].__setitem__("privileged", True),
@@ -160,14 +163,45 @@ def test_no_secret_or_private_identifier_in_rendered_output() -> None:
     assert P.scan_text(P.render_text("prod")) == []
 
 
-def test_unfilled_placeholders_are_recognisable_and_not_releasable() -> None:
-    text = P.render_text("prod")
-    unfilled = ("REPLACE-" in text) or ("192.0.2." in text) or ("sha256:" + "0" * 60 in text) or ("PLACEHOLDER" in text)
-    if os.environ.get("HN_REQUIRE_FILLED") == "1":
-        assert not unfilled, "overlay still carries owner placeholders (REPLACE-*, 192.0.2.x, zero digests, PLACEHOLDER)"
+def test_kubectl_is_required_in_ci() -> None:
+    if os.environ.get("CI") == "true":
+        assert P.have_kubectl(), "CI=true but kubectl is missing: render tests must not be silently skipped"
+
+
+@pytest.mark.parametrize("overlay", ["prod", "prod-remote"])
+def test_release_gate_fails_while_placeholders_remain_and_passes_when_filled(overlay: str) -> None:
+    """HN_REQUIRE_FILLED=1 gates both overlays and the lock; =prod gates prod and the Herdr image only."""
+    mode = os.environ.get("HN_REQUIRE_FILLED", "")
+    text = P.render_text(overlay)
+    # the detector itself has teeth: every marker class is recognised, a filled value is not
+    for sample in ("x: REPLACE-proxy", "cidr: 192.0.2.10/32", "@sha256:" + "0" * 63 + "1", "k: PLACEHOLDER-sealed-by-owner"):
+        assert P.unfilled_markers(sample), sample
+    assert P.unfilled_markers("cidr: 198.51.100.7/32 image@sha256:" + "ab" * 32) == []
+    if mode == "1" or (mode == "prod" and overlay == "prod"):
+        assert P.unfilled_markers(text) == [], "overlay still carries owner placeholders"
+        lock = P.parse_lock()
+        if mode == "prod":
+            lock = {"images": {"herdr": lock["images"]["herdr"]}}
+        assert P.lock_unfilled(lock) == []
     else:
-        # Documented state until the owner publishes images and supplies cluster values.
-        assert unfilled
+        pytest.skip("release gate not requested (set HN_REQUIRE_FILLED=1 or =prod)")
+
+
+def test_lock_detector_negative_control() -> None:
+    lock = P.parse_lock()
+    assert P.lock_unfilled(lock) or all(i["status"] == "published" for i in lock["images"].values())
+    bad = {"images": {"x": {"status": "published", "digest": "sha256:" + "0" * 63 + "1"}}}
+    assert P.lock_unfilled(bad)
+
+
+def test_neg_pod_identity_and_fsgroup(docs: list[dict[str, Any]]) -> None:
+    for key, val in (("runAsUser", 0), ("runAsGroup", 0), ("fsGroup", 2000), ("fsGroupChangePolicy", "Always")):
+        bad = fresh(docs)
+        P.pod_spec(sts(bad))["securityContext"][key] = val
+        assert P.check_pod_hardening(bad), key
+    bad = fresh(docs)
+    P.pod_spec(sts(bad))["securityContext"].pop("fsGroup")
+    assert P.check_pod_hardening(bad)
 
 
 def test_every_rendered_pod_property_is_stable_across_two_renders() -> None:

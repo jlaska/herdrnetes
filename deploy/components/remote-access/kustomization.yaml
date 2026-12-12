@@ -12,8 +12,6 @@ configMapGenerator:
   - name: herdr-sshd-config
     files:
       - sshd_config
-generatorOptions:
-  disableNameSuffixHash: true
 patches:
   - path: patch-statefulset.yaml
     target:

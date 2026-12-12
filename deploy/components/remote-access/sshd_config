@@ -24,7 +24,8 @@ X11Forwarding no
 AllowAgentForwarding no
 PermitUserRC no
 PermitUserEnvironment no
-PermitTTY yes
+# The stock 0.9.5 client always uses `ssh -T` (src/remote/attach.rs), so no PTY is ever needed.
+PermitTTY no
 # The shim directory comes first on PATH; the real herdr binary is not on PATH. HOME and XDG_CONFIG_HOME are unwritable.
 SetEnv PATH=/opt/herdr-shim:/usr/bin:/bin HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent/.config HERDR_SOCKET_PATH=/run/herdr-sock/herdr.sock
 MaxSessions 4
