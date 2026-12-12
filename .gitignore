@@ -36,3 +36,9 @@ go.work.sum
 __pycache__/
 .claude/settings.local.json
 .claude/worktrees/
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+# fixture replay files use the .out suffix (ignored above)
+!tests/fixtures/**/*.out
