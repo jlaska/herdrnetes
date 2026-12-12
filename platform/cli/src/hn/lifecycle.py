@@ -20,10 +20,10 @@ from typing import Any, Protocol
 
 from . import exitcodes as rc
 from .config import Config, ConfigError, check_create_argv, check_ident
+from .errors import ParseError
 from .exitcodes import HnError, sanitize
 from .herdrctl import HalfPane, Herdr, Registration
 from .naming import NamingError, generate, is_scheme_name, is_valid_attach_name, slugify, validate
-from .errors import ParseError
 from .openshell import (
     SandboxInfo,
     SandboxRow,
@@ -206,7 +206,7 @@ def create(ctx: Context, repo: RepoApi, alias: str, branch: str | None = None, n
         info = _wait_ready(ctx, name)
         repo.hydrate(ctx, name, alias, branch=branch)
         info = sandbox_get(ctx, name)  # identity baseline after hydration
-        pane = _register_pane(ctx, herdr, alias, name, info.main_process_started_at_ms)
+        pane = _register_pane(ctx, herdr, alias, name, _started_ms(info))
     except HnError as e:
         err(f"hn create: {e.message}")
         return _cleanup(left + e.leftovers)
@@ -242,6 +242,13 @@ def _wait_ready(ctx: Context, name: str) -> SandboxInfo:
         if ctx.monotonic() >= deadline:
             raise HnError(rc.UNKNOWN, f"sandbox {name} not Ready within {ctx.cfg.ready_timeout_s}s (last phase {last})")
         ctx.sleep(ctx.cfg.ready_poll_s)
+
+
+def _started_ms(info: SandboxInfo) -> int:
+    """A Ready sandbox always reports its start instant (parser-enforced); anything else is not attachable."""
+    if info.main_process_started_at_ms is None:
+        raise HnError(rc.UNKNOWN, f"sandbox {info.name or '?'} reports no start instant; not attaching")
+    return info.main_process_started_at_ms
 
 
 def _register_pane(ctx: Context, herdr: Herdr, alias: str, name: str, ms: int) -> str:
@@ -301,7 +308,7 @@ def attach(ctx: Context, name: str) -> int:
     if mine:
         out(f"{name} already registered (pane {mine[0].ref or mine[0].pane}); nothing to do")
         return rc.OK
-    pane = _register_pane(ctx, herdr, _alias_for(ctx.cfg, name), name, info.main_process_started_at_ms)
+    pane = _register_pane(ctx, herdr, _alias_for(ctx.cfg, name), name, _started_ms(info))
     out(f"attached {name} (pane {pane})")
     return rc.OK
 
@@ -338,7 +345,9 @@ def _probe_causes(p: Any) -> tuple[bool, list[str]]:
     for r in p.repos:
         if r.error is not None:
             unknown.append(f"{r.path}: probe error: {r.error}")
-        if r.untracked:
+        if r.untracked is None:  # defence in depth: unknown is never "no untracked files"
+            unknown.append(f"{r.path}: untracked file count is unknown")
+        elif r.untracked:
             risk.append(f"{r.path}: {r.untracked} untracked file(s)")
         if r.unpushed is None:
             unknown.append(f"{r.path}: unpushed commit count is unknown")

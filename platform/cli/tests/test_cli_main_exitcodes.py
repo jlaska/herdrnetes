@@ -49,7 +49,7 @@ def test_guard_refusal_maps_to_3_and_prints_message(capsys: pytest.CaptureFixtur
 
 
 def test_delete_exit_codes_through_main() -> None:
-    risky = ProbeResult(recorded_repos=("/r",), repos=(RepoState("/r", unpushed=1),))
+    risky = ProbeResult.ok(recorded_repos=("/r",), repos=(RepoState.pristine("/r", unpushed=1),))
     w = World()
     w.boxes[NAME] = Box()
     ctx, _, rr = make_ctx(w)

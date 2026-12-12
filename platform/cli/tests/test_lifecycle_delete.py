@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from cli_world import Box, World, make_ctx
+from cli_world import PRINCIPAL_ARGV, Box, World, make_ctx
 from hn.exitcodes import AT_RISK, GATEWAY, GUARD, PARTIAL, UNKNOWN, USAGE, HnError
 from hn.lifecycle import Context, delete
 from hn.repo import FakeRepo, ProbeResult, RepoState
 
 NAME = "hn-repo-ab12c"
-CLEAN = ProbeResult(recorded_repos=("/sandbox/work/repo",), repos=(RepoState("/sandbox/work/repo", remote_verified=True),))
+CLEAN = ProbeResult.ok(recorded_repos=("/sandbox/work/repo",), repos=(RepoState.pristine("/sandbox/work/repo", remote_verified=True),))
 
 
 def setup(probe: object = CLEAN, ms: int | None = 1000, tmp: Path | None = None, **world_kw: object):  # type: ignore[no-untyped-def]
@@ -45,7 +46,7 @@ def test_identity_guard_is_first_and_blocks_everything() -> None:
     ctx, w, rr, repo = setup(principal="herdr-svc")
     with pytest.raises(HnError) as e:
         delete(ctx, repo, NAME)
-    assert e.value.rc == GUARD and rr.calls == [("whoami-stub",)]
+    assert e.value.rc == GUARD and rr.calls == [PRINCIPAL_ARGV]
     ctx, w, rr, repo = setup(principal="", principal_rc=1)
     with pytest.raises(HnError) as e:
         delete(ctx, repo, NAME)
@@ -53,14 +54,14 @@ def test_identity_guard_is_first_and_blocks_everything() -> None:
 
 
 @pytest.mark.parametrize(("state", "cause"), [
-    (RepoState("/sandbox/work/repo", dirty=True), "uncommitted or untracked"),
-    (RepoState("/sandbox/work/repo", unpushed=2), "2 unpushed commit"),
-    (RepoState("/sandbox/work/repo", stash=1), "1 stash entry"),
-    (RepoState("/sandbox/work/repo", in_progress=True), "merge/rebase/cherry-pick in progress"),
-    (RepoState("/sandbox/work/repo", has_remote=False), "no remote configured"),
+    (RepoState.pristine("/sandbox/work/repo", dirty=True), "uncommitted or untracked"),
+    (RepoState.pristine("/sandbox/work/repo", unpushed=2), "2 unpushed commit"),
+    (RepoState.pristine("/sandbox/work/repo", stash=1), "1 stash entry"),
+    (RepoState.pristine("/sandbox/work/repo", in_progress=True), "merge/rebase/cherry-pick in progress"),
+    (RepoState.pristine("/sandbox/work/repo", has_remote=False), "no remote configured"),
 ])
 def test_at_risk_cases_refuse_rc4_and_name_the_cause(state: RepoState, cause: str, capsys: pytest.CaptureFixture[str]) -> None:
-    ctx, w, rr, repo = setup(ProbeResult(recorded_repos=(state.path,), repos=(state,)))
+    ctx, w, rr, repo = setup(ProbeResult.ok(recorded_repos=(state.path,), repos=(state,)))
     assert delete(ctx, repo, NAME) == AT_RISK
     err = capsys.readouterr().err
     assert cause in err and "--discard-unpushed-work --confirm " + NAME in err
@@ -68,11 +69,11 @@ def test_at_risk_cases_refuse_rc4_and_name_the_cause(state: RepoState, cause: st
 
 
 @pytest.mark.parametrize("probe", [
-    ProbeResult(complete=False),
-    ProbeResult(git_available=False),
-    ProbeResult(schema_version=2),
-    ProbeResult(recorded_repos=("/sandbox/work/repo",), repos=()),
-    ProbeResult(recorded_repos=("/sandbox/work/repo",), repos=(RepoState("/sandbox/work/repo", error="git failed"),)),
+    replace(ProbeResult.ok(), complete=False),
+    replace(ProbeResult.ok(), git_available=False),
+    replace(ProbeResult.ok(), schema_version=2),
+    ProbeResult.ok(recorded_repos=("/sandbox/work/repo",), repos=()),
+    ProbeResult.ok(recorded_repos=("/sandbox/work/repo",), repos=(RepoState.pristine("/sandbox/work/repo", error="git failed"),)),
 ])
 def test_unknown_probe_results_refuse_rc5(probe: ProbeResult, capsys: pytest.CaptureFixture[str]) -> None:
     ctx, w, rr, repo = setup(probe)
@@ -111,7 +112,7 @@ def test_sandbox_not_ready_or_unreadable_is_unknown_without_probing(capsys: pyte
 # ---- override semantics
 
 def test_discard_requires_confirm_and_exact_name(tmp_path: Path) -> None:
-    risky = ProbeResult(recorded_repos=("/r",), repos=(RepoState("/r", unpushed=3),))
+    risky = ProbeResult.ok(recorded_repos=("/r",), repos=(RepoState.pristine("/r", unpushed=3),))
     ctx, w, rr, repo = setup(risky, tmp=tmp_path)
     with pytest.raises(HnError) as e:
         delete(ctx, repo, NAME, discard=True)
@@ -126,8 +127,8 @@ def test_discard_requires_confirm_and_exact_name(tmp_path: Path) -> None:
 
 
 def test_override_deletes_prints_loss_and_appends_audit_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    risky = ProbeResult(recorded_repos=("/sandbox/work/repo",),
-                        repos=(RepoState("/sandbox/work/repo", unpushed=3, dirty=True),))
+    risky = ProbeResult.ok(recorded_repos=("/sandbox/work/repo",),
+                        repos=(RepoState.pristine("/sandbox/work/repo", unpushed=3, dirty=True),))
     ctx, w, rr, repo = setup(risky, tmp=tmp_path)
     assert delete(ctx, repo, NAME, discard=True, confirm=NAME) == 0
     out = capsys.readouterr().out
@@ -139,7 +140,7 @@ def test_override_deletes_prints_loss_and_appends_audit_line(tmp_path: Path, cap
 
 
 def test_override_still_runs_the_identity_guard(tmp_path: Path) -> None:
-    risky = ProbeResult(recorded_repos=("/r",), repos=(RepoState("/r", unpushed=3),))
+    risky = ProbeResult.ok(recorded_repos=("/r",), repos=(RepoState.pristine("/r", unpushed=3),))
     ctx, w, rr, repo = setup(risky, tmp=tmp_path, principal="herdr-svc")
     with pytest.raises(HnError) as e:
         delete(ctx, repo, NAME, discard=True, confirm=NAME)
@@ -154,7 +155,7 @@ def test_override_on_error_phase_and_unknown_state(tmp_path: Path) -> None:
 
 
 def test_override_refused_if_the_audit_line_cannot_be_written(tmp_path: Path) -> None:
-    risky = ProbeResult(recorded_repos=("/r",), repos=(RepoState("/r", unpushed=3),))
+    risky = ProbeResult.ok(recorded_repos=("/r",), repos=(RepoState.pristine("/r", unpushed=3),))
     ctx, w, rr, repo = setup(risky, tmp=tmp_path)
     blocker = tmp_path / "file"
     blocker.write_text("x")

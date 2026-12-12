@@ -26,7 +26,7 @@ def make_cfg(**over: object) -> config.Config:
         "images": {"agent": DIGEST},
         "providers": {"inference": "hn-anthropic"},
         "repos": {"repo": {"url": "https://example.invalid/o/repo"}},
-        "identity": {"operator_principal": "alice", "herdr_principal": "herdr-svc", "principal_argv": ["whoami-stub"]},
+        "identity": {"operator_principal": "alice", "herdr_principal": "herdr-svc", "principal_argv": list(PRINCIPAL_ARGV)},
         "create": {"ready_timeout_s": 10, "ready_poll_s": 1},
     }
     data.update(over)
@@ -105,7 +105,7 @@ class World:
     # -- the handler
     def __call__(self, argv: Sequence[str]) -> Result:
         a = list(argv)
-        if a[0] == whoami_tool():
+        if is_principal_query(a):
             return Result(self.principal_rc, f"{self.principal}\n" if self.principal else "", "")
         remote = a[a.index("--") + 1:] if a[0] == "kubectl" and "--" in a else (
             shlex.split(" ".join(a[5:])) if a[0] == "ssh" else [])
@@ -198,8 +198,12 @@ class World:
         return Result(97, "", f"world: unexpected herdr {r}")
 
 
-def whoami_tool() -> str:
-    return "whoami-stub"
+# A read-classified argv (the real principal query command is an owner decision); the World answers it.
+PRINCIPAL_ARGV = ("openshell", "gateway", "list")
+
+
+def is_principal_query(argv: list[str]) -> bool:
+    return tuple(argv) == PRINCIPAL_ARGV
 
 
 def make_ctx(world: World | None = None, **cfg_over: object) -> tuple[Context, World, RecordingRunner]:

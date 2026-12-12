@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from cli_world import make_cfg
+from cli_world import PRINCIPAL_ARGV, make_cfg
 from helpers import FIXTURES
 from hn import config
 from hn.herdrctl import Herdr, parse_registrations, parse_workspaces
@@ -16,10 +16,11 @@ from hn.runner import RecordingRunner, Result, is_mutating
 @pytest.mark.parametrize(("argv", "mut"), [
     (["ssh", "-T", "-o", "BatchMode=yes", "h", "herdr", "pane", "close", "w2:p1"], True),
     (["ssh", "-T", "h", "herdr", "workspace", "create", "--label", "x"], True),
-    (["ssh", "-T", "h", "cat", "/x/session.json"], False),
+    # the foundation classifier is allowlist-only and does not know `ssh`: unknown counts as mutating (fail closed)
+    (["ssh", "-T", "h", "cat", "/x/session.json"], True),
     (["ssh", "h", "rm", "-rf", "x"], True),
     (["kubectl", "-n", "ns", "exec", "herdr-0", "-c", "herdr", "--", "herdr", "pane", "send-keys", "p", "Enter"], True),
-    (["kubectl", "-n", "ns", "exec", "herdr-0", "-c", "herdr", "--", "herdr", "pane", "list"], False),
+    (["kubectl", "-n", "ns", "exec", "herdr-0", "-c", "herdr", "--", "herdr", "pane", "list"], True),  # remote herdr is not allowlisted
     (["kubectl", "-n", "ns", "exec", "herdr-0", "-c", "herdr", "--", "cat", "/x/session.json"], False),
     (["openshell", "sandbox", "list", "--workspace", "w"], False),
 ])
@@ -53,7 +54,7 @@ def test_remote_mode_refuses_unsafe_tokens_and_targets() -> None:
         h.cli("pane", "close", "w2:p1; rm -rf /")
     assert rr.calls == []
     for t in ("-oProxyCommand=x", "a b", "h;x", "$(x)"):
-        with pytest.raises(ParseError):
+        with pytest.raises((ParseError, config.ConfigError)):  # the config layer now refuses these first
             Herdr(make_cfg(herdr={"access": "remote", "target": t}), rr)
     h.cli("pane", "close", "w2:p1")
     assert rr.calls == [("ssh", "-T", "-o", "BatchMode=yes", "host", "herdr", "pane", "close", "w2:p1")]
@@ -75,7 +76,7 @@ def test_open_pane_refuses_malformed_herdr_output() -> None:
 
 def test_new_config_keys_and_negative_controls() -> None:
     c = make_cfg(herdr={"access": "kubectl", "session_path": "/h/s.json"}, delete={"audit_log": "/tmp/a.log"})
-    assert c.herdr_session_path == "/h/s.json" and c.audit_log == "/tmp/a.log" and c.principal_argv == ("whoami-stub",)
+    assert c.herdr_session_path == "/h/s.json" and c.audit_log == "/tmp/a.log" and c.principal_argv == PRINCIPAL_ARGV
     for bad in ({"herdr": {"session_path": "relative.json"}}, {"herdr": {"session_path": "/a b"}},
                 {"identity": {"principal_argv": "x"}}, {"identity": {"principal_argv": [""]}},
                 {"create": {"ready_timeout_s": 0}}, {"create": {"ready_poll_s": True}}):

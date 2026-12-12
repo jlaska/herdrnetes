@@ -4,20 +4,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
-from cli_world import Box, BranchFakeRepo, World, make_cfg, make_ctx
+from cli_world import PRINCIPAL_ARGV, Box, BranchFakeRepo, World, make_cfg, make_ctx
 from hn import config
-from hn.exitcodes import AT_RISK, GUARD, UNKNOWN, USAGE, HnError, sanitize
+from hn.exitcodes import AT_RISK, GUARD, UNKNOWN, HnError, sanitize
 from hn.herdrctl import parse_registrations
-from hn.lifecycle import Context, create, delete
+from hn.lifecycle import Context, _confirmed_gone, create, delete
 from hn.main import EXTERNAL_HANDLERS, main
 from hn.openshell import ParseError
 from hn.repo import FakeRepo, ProbeResult, RepoState
 
 NAME = "hn-repo-ab12c"
-CLEAN = ProbeResult(recorded_repos=("/r",), repos=(RepoState("/r", remote_verified=True),))
+CLEAN = ProbeResult.ok(recorded_repos=("/r",), repos=(RepoState.pristine("/r", remote_verified=True),))
 
 
 def world_with_box(**kw: object) -> World:
@@ -30,7 +31,7 @@ def world_with_box(**kw: object) -> World:
 # ---- B1 positive allowlist
 def test_identity_table_without_operator_principal_is_a_config_error() -> None:
     with pytest.raises(config.ConfigError, match="operator_principal"):
-        make_cfg(identity={"herdr_principal": "herdr-svc", "principal_argv": ["whoami-stub"]})
+        make_cfg(identity={"herdr_principal": "herdr-svc", "principal_argv": list(PRINCIPAL_ARGV)})
     with pytest.raises(config.ConfigError, match="differ"):
         make_cfg(identity={"operator_principal": "x", "herdr_principal": "x", "principal_argv": ["w"]})
 
@@ -78,7 +79,7 @@ def test_recheck_reads_state_again_just_before_delete() -> None:
     w = world_with_box()
     ctx, _, rr = make_ctx(w)
     assert delete(ctx, FakeRepo(results={NAME: CLEAN}), NAME) == 0
-    kinds = [c[1:3] for c in rr.calls if c[0] == "openshell"]
+    kinds = [c[1:3] for c in rr.calls if c[0] == "openshell" and c != PRINCIPAL_ARGV]
     assert kinds[:3] == [("sandbox", "get"), ("sandbox", "get"), ("sandbox", "delete")]
 
 
@@ -89,7 +90,7 @@ def test_sanitize_strips_control_characters() -> None:
 
 def test_hostile_probe_text_never_reaches_the_terminal_raw(capsys: pytest.CaptureFixture[str]) -> None:
     evil = "/r\x1b]0;pwn\x07\nINJECTED"
-    probe = ProbeResult(recorded_repos=(evil,), repos=(RepoState(evil, error="x\x1b[2Jy"),))
+    probe = ProbeResult.ok(recorded_repos=(evil,), repos=(RepoState.pristine(evil, error="x\x1b[2Jy"),))
     w = world_with_box()
     ctx, _, rr = make_ctx(w)
     assert delete(ctx, FakeRepo(results={NAME: probe}), NAME) == UNKNOWN
@@ -115,18 +116,23 @@ def test_registration_with_a_hostile_sandbox_name_is_refused_by_the_parser() -> 
 
 
 # ---- NB3 defence in depth
-class LyingClean(ProbeResult):
+class _LyingClean(ProbeResult):
     @property
     def clean(self) -> bool:  # a buggy or hostile `clean`
         return True
+
+
+def LyingClean(**kw: object) -> ProbeResult:  # noqa: N802 - constructor-style helper over the fail-closed dataclass
+    base = ProbeResult.ok()
+    return _LyingClean(**{f.name: kw.get(f.name, getattr(base, f.name)) for f in fields(ProbeResult)})  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(("probe", "rcode"), [
     (LyingClean(complete=False), UNKNOWN),
     (LyingClean(recorded_repos=("/gone",), repos=()), UNKNOWN),
     (LyingClean(git_available=False), UNKNOWN),
-    (LyingClean(recorded_repos=("/r",), repos=(RepoState("/r", dirty=True),)), AT_RISK),
-    (LyingClean(recorded_repos=("/r",), repos=(RepoState("/r", unpushed=1),)), AT_RISK),
+    (LyingClean(recorded_repos=("/r",), repos=(RepoState.pristine("/r", dirty=True),)), AT_RISK),
+    (LyingClean(recorded_repos=("/r",), repos=(RepoState.pristine("/r", unpushed=1),)), AT_RISK),
 ])
 def test_delete_recomputes_risk_instead_of_trusting_clean(probe: ProbeResult, rcode: int) -> None:
     assert probe.clean is True
@@ -138,7 +144,7 @@ def test_delete_recomputes_risk_instead_of_trusting_clean(probe: ProbeResult, rc
 
 # ---- NB4 canonical audit hash
 def test_audit_hash_is_over_sorted_key_canonical_json(tmp_path: Path) -> None:
-    probe = ProbeResult(recorded_repos=("/r",), repos=(RepoState("/r", unpushed=2),))
+    probe = ProbeResult.ok(recorded_repos=("/r",), repos=(RepoState.pristine("/r", unpushed=2),))
     w = world_with_box()
     ctx, _, rr = make_ctx(w)
     ctx = Context(ctx.cfg, ctx.runner, ctx.sleep, ctx.monotonic, ctx.now, audit_path=str(tmp_path / "a.log"))
@@ -169,10 +175,10 @@ def test_transport_error_is_not_mistaken_for_a_missing_sandbox() -> None:
 # ---- NB7
 @pytest.mark.parametrize("bad", [{"pod": "herdr-0; x"}, {"namespace": "NS"}, {"pod": "-oops"}])
 def test_kubectl_mode_validates_pod_and_namespace(bad: dict[str, str]) -> None:
-    ctx, w, rr = make_ctx(herdr={"access": "kubectl", **bad})
-    with pytest.raises(HnError) as e:
+    with pytest.raises((config.ConfigError, HnError)):  # refused at config load (foundation) or by hn create
+        ctx, w, rr = make_ctx(herdr={"access": "kubectl", **bad})
         create(ctx, BranchFakeRepo(), "repo")
-    assert e.value.rc == USAGE and rr.calls == []
+        raise AssertionError("unsafe herdr.pod/namespace accepted")
 
 
 # ---- orchestrator decisions
@@ -213,6 +219,19 @@ def test_other_not_found_texts_never_take_the_stale_path(text: str) -> None:
     assert rr.mutating_count == 0 and w.workspaces["repo"]
 
 
+@pytest.mark.parametrize(("stderr", "expected"), [
+    ('Error: status: NotFound, message: sandbox "hn-abc" not found', True),          # positive control: exact name
+    ('Error: status: NotFound, message: sandbox "xhn-abc" not found', False),        # name embedded after a prefix
+    ('Error: status: NotFound, message: sandbox "hn-abc-2" not found', False),       # name followed by a suffix
+    ('Error: status: NotFound, message: sandbox "hn-abc_x" not found', False),
+])
+def test_confirmed_gone_requires_the_exact_name_boundary(stderr: str, expected: bool) -> None:
+    ctx, _, rr = make_ctx(World())  # `sandbox list` succeeds and lacks every name
+    assert _confirmed_gone(ctx, "hn-abc", stderr) is expected
+    listed = [c for c in rr.calls if c[1:3] == ("sandbox", "list")]
+    assert len(listed) == (1 if expected else 0)  # a non-matching error never even reaches the list confirmation
+
+
 def test_not_found_but_still_listed_is_refused() -> None:
     w = World(list_text=f"NAME PHASE\n{NAME} Ready\n")
     w.register("repo", NAME, 1000)
@@ -240,9 +259,9 @@ def test_confirmed_missing_sandbox_still_cleans_up() -> None:
 def test_untracked_files_block_and_unknown_unpushed_is_unknown() -> None:
     w = world_with_box()
     ctx, _, rr = make_ctx(w)
-    p = ProbeResult(recorded_repos=("/r",), repos=(RepoState("/r", untracked=2),))
+    p = ProbeResult.ok(recorded_repos=("/r",), repos=(RepoState.pristine("/r", untracked=2),))
     assert delete(ctx, FakeRepo(results={NAME: LyingClean(recorded_repos=p.recorded_repos, repos=p.repos)}), NAME) == AT_RISK
-    q = LyingClean(recorded_repos=("/r",), repos=(RepoState("/r", unpushed=None),))  # type: ignore[arg-type]
+    q = LyingClean(recorded_repos=("/r",), repos=(RepoState.pristine("/r", unpushed=None),))  # type: ignore[arg-type]
     assert delete(ctx, FakeRepo(results={NAME: q}), NAME) == UNKNOWN
     assert NAME in w.boxes and rr.mutating_count == 0
 
@@ -268,3 +287,11 @@ def test_workspace_mismatch_with_visible_credential_file_warns(tmp_path: Path, c
     ctx2, _, _ = make_ctx(gateway={"name": "gw", "workspace": "herdrnetes", "credential_file": str(tmp_path / "absent")})
     create(ctx2, BranchFakeRepo(), "repo")  # invisible file: silently skipped
     assert "WARNING" not in capsys.readouterr().err
+
+
+def test_unknown_untracked_count_is_unknown_not_clean() -> None:
+    w = world_with_box()
+    ctx, _, rr = make_ctx(w)
+    q = LyingClean(recorded_repos=("/r",), repos=(RepoState.pristine("/r", untracked=None),))  # type: ignore[arg-type]
+    assert delete(ctx, FakeRepo(results={NAME: q}), NAME) == UNKNOWN
+    assert NAME in w.boxes and rr.mutating_count == 0

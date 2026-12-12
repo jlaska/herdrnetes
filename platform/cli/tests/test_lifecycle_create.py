@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import pytest
+from cli_world import PRINCIPAL_ARGV, World, make_cfg, make_ctx
 from cli_world import BranchFakeRepo as BranchRepo
 from cli_world import BranchFakeRepo as FakeRepo
-from cli_world import World, make_cfg, make_ctx
 from helpers import fx
 from hn import config, naming
 from hn.exitcodes import GATEWAY, GUARD, PARTIAL, UNKNOWN, USAGE, HnError
@@ -33,7 +33,7 @@ def test_create_happy_path_order_and_argv(capsys: pytest.CaptureFixture[str]) ->
     assert c[-2:] == ("--", "hn-launch") and c[3:5] == ("--workspace", "herdrnetes")
     assert repo.hydrated == [(name, "repo")]
     # hydration happens after Ready and before the pane is registered; the baseline is the post-hydration start time
-    kinds = [x[1:3] if x[0] == "openshell" else ("who",) if x[0] == "whoami-stub" else ("herdr",) for x in rr.calls]
+    kinds = [("who",) if x == PRINCIPAL_ARGV else x[1:3] if x[0] == "openshell" else ("herdr",) for x in rr.calls]
     assert kinds.index(("sandbox", "create")) < kinds.index(("sandbox", "get")) < kinds.index(("herdr",))
     assert w.workspaces["repo"][0].registered == (name, 2000)
     assert f"created {name}" in capsys.readouterr().out
@@ -42,7 +42,7 @@ def test_create_happy_path_order_and_argv(capsys: pytest.CaptureFixture[str]) ->
 def test_create_identity_guard_runs_before_any_other_call() -> None:
     ctx, w, rr = make_ctx()
     assert create(ctx, FakeRepo(), "repo") == 0
-    assert rr.calls[0] == ("whoami-stub",)
+    assert rr.calls[0] == PRINCIPAL_ARGV
 
 
 @pytest.mark.parametrize("who_rc,who,why", [(0, "herdr-svc", "herdr principal"), (0, "mallory", "not the operator"),
