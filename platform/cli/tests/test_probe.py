@@ -129,3 +129,15 @@ def test_schema_required_keys_match_parser() -> None:
     item = schema["properties"]["repos"]["items"]
     assert set(item["required"]) == set(good_doc()["repos"][0])
     assert schema["additionalProperties"] is False and item["additionalProperties"] is False
+
+
+def test_parse_rejects_duplicate_keys_and_nan() -> None:
+    dup = json.dumps(good_doc()).replace('"complete": true', '"complete": true, "complete": false', 1)
+    with pytest.raises(ParseError, match="duplicate"):
+        parse_probe(dup)
+    dup2 = json.dumps(good_doc()).replace('"stash": 0', '"stash": 0, "stash": 5', 1)
+    with pytest.raises(ParseError, match="duplicate"):
+        parse_probe(dup2)
+    for const in ("NaN", "Infinity", "-Infinity"):
+        with pytest.raises(ParseError):
+            parse_probe(json.dumps(good_doc()).replace('"unmanaged_files": 0', f'"unmanaged_files": {const}'))

@@ -117,10 +117,24 @@ def _str_or_none(d: dict[str, Any], k: str, where: str, nullable: bool) -> str |
     return v
 
 
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ParseError(f"probe: duplicate key {k!r}")
+        out[k] = v
+    return out
+
+
+def _no_constant(name: str) -> Any:
+    raise ParseError(f"probe: {name} is not valid JSON")
+
+
 def parse_probe(text: str) -> ProbeResult:
-    """Strict parser for hn-probe output (schema: platform/contract/probe-schema.json)."""
+    """THE strict parser for hn-probe output (schema: platform/contract/probe-schema.json). Duplicate keys,
+    NaN/Infinity, missing/extra keys and mistyped values raise ParseError."""
     try:
-        d = json.loads(text)
+        d = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)
     except json.JSONDecodeError as e:
         raise ParseError(f"probe: not JSON: {e}") from e
     if not isinstance(d, dict):

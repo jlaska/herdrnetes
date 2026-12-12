@@ -1,6 +1,8 @@
 # Source this from any shell test harness (`. tests/git-isolation.sh`) BEFORE running git.
 # Keeps tests away from the owner's git config, GPG agent, SSH agent and hooks (incident recorded on #29).
 # Mirrors the root conftest.py; change both together.
+for v in $(env | sed -n "s/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p"); do unset "$v"; done
+unset GPG_TTY
 GIT_CONFIG_GLOBAL=/dev/null; GIT_CONFIG_SYSTEM=/dev/null; GIT_CONFIG_NOSYSTEM=1
 GIT_CONFIG_COUNT=6
 GIT_CONFIG_KEY_0=commit.gpgsign;   GIT_CONFIG_VALUE_0=false

@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from .gitenv import git_env
 from .mutation import is_mutating as _is_mutating
 
 DEFAULT_TIMEOUT_S = 120.0
@@ -93,7 +94,7 @@ class FixtureRunner(RecordingRunner):
     def __init__(self, stubs_dir: str, fixtures_dir: str, scenario: str = "default",
                  scenarios: str = "", log: str | None = None) -> None:
         super().__init__()
-        env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG")}
+        env = git_env({k: v for k, v in os.environ.items() if k in ("PATH", "LANG")}, home="")
         env.update({"HN_STUB_FIXTURES": fixtures_dir, "HN_STUB_SCENARIO": scenario, "HN_STUB_SCENARIOS": scenarios})
         if log:
             env["HN_STUB_LOG"] = log

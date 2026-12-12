@@ -16,6 +16,7 @@ def git(*args: str, cwd: Path, env: dict[str, str] | None = None) -> subprocess.
 
 
 def test_environment_is_isolated() -> None:
+    assert not [k for k in os.environ if k.startswith("GIT_") and not k.startswith(("GIT_CONFIG", "GIT_TERMINAL"))]
     assert os.environ["GIT_CONFIG_GLOBAL"] == "/dev/null" and os.environ["GIT_CONFIG_SYSTEM"] == "/dev/null"
     assert os.environ["GIT_CONFIG_NOSYSTEM"] == "1" and os.environ["GIT_TERMINAL_PROMPT"] == "0"
     for k in ("SSH_AUTH_SOCK", "GPG_AGENT_INFO"):
@@ -62,3 +63,38 @@ def test_shell_script_matches_conftest(tmp_path: Path) -> None:
         assert sh[f"GIT_CONFIG_KEY_{i}"] == os.environ[f"GIT_CONFIG_KEY_{i}"]
         assert sh[f"GIT_CONFIG_VALUE_{i}"] == os.environ[f"GIT_CONFIG_VALUE_{i}"]
     assert "SSH_AUTH_SOCK" not in sh and "GPG_AGENT_INFO" not in sh
+
+
+def test_git_env_scrubs_and_isolates(tmp_path: Path) -> None:
+    from hn.gitenv import git_env
+    dirty = {"GIT_DIR": "/x", "GIT_WORK_TREE": "/y", "GIT_INDEX_FILE": "i", "GIT_CONFIG_PARAMETERS": "'a=b'",
+             "GIT_SSH_COMMAND": "evil", "GIT_EXEC_PATH": "/e", "GPG_TTY": "/dev/pts/0", "SSH_AUTH_SOCK": "/s",
+             "PATH": "/usr/bin", "LANG": "C"}
+    e = git_env(dirty, gnupghome=str(tmp_path), home=str(tmp_path))
+    for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_PARAMETERS", "GIT_SSH_COMMAND", "GIT_EXEC_PATH",
+              "GPG_TTY", "SSH_AUTH_SOCK"):
+        assert k not in e, k
+    assert e["GIT_CONFIG_GLOBAL"] == "/dev/null" and e["HOME"] == str(tmp_path) and e["PATH"] == "/usr/bin"
+
+
+def test_guard_refuses_unisolated_git_and_gpg(tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError, match="isolation guard"):
+        subprocess.run(["git", "--version"], env={"PATH": os.environ["PATH"]}, check=False)
+    with pytest.raises(RuntimeError, match="isolation guard"):
+        subprocess.run(["gpg", "--version"], env={"PATH": os.environ["PATH"]}, check=False)
+    with pytest.raises(RuntimeError, match="isolation guard"):
+        subprocess.run(["git", "--version"], env={**os.environ, "GIT_DIR": "/x"}, check=False)
+    with pytest.raises(RuntimeError, match="isolation guard"):
+        subprocess.run(["/usr/bin/git", "--version"], env={"PATH": "x", "GIT_CONFIG_GLOBAL": "/home/o/.gitconfig"}, check=False)
+    assert subprocess.run(["git", "--version"], capture_output=True, check=False).returncode == 0   # inherited isolated env
+    from hn.gitenv import git_env
+    assert subprocess.run(["git", "--version"], env=git_env(), capture_output=True, check=False).returncode == 0
+    assert subprocess.run(["true"], env={"PATH": os.environ["PATH"]}, check=False).returncode == 0   # only git/gpg are guarded
+
+
+def test_fixture_runner_env_is_isolated(tmp_path: Path) -> None:
+    from hn.runner import FixtureRunner
+    r = FixtureRunner(str(ROOT / "tests/stubs"), str(ROOT / "tests/fixtures"))
+    env = r._real._env
+    assert env is not None and env["GIT_CONFIG_GLOBAL"] == "/dev/null" and env["HOME"] != os.environ.get("HOME")
+    assert "SSH_AUTH_SOCK" not in env

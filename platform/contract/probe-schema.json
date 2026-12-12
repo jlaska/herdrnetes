@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.invalid/herdrnetes/probe-schema.json",
   "title": "hn-probe output (deletion protection probe)",
-  "description": "Strict: every key below is required unless marked optional; unknown keys are refused. A missing or mistyped key makes the probe result unusable (hn.repo.parse_probe raises ParseError) and deletion is refused (unknown).",
+  "description": "Producer rule (agent-controlled repositories): the probe must run every git command as `git -c core.fsmonitor=false -c core.hooksPath=/dev/null --no-optional-locks ...` so repository configuration cannot run code. Strict: every key below is required unless marked optional; unknown keys are refused. A missing or mistyped key makes the probe result unusable (hn.repo.parse_probe raises ParseError) and deletion is refused (unknown).",
   "type": "object",
   "required": ["schema_version", "complete", "git_available", "recorded_repos", "unmanaged_files", "repos"],
   "additionalProperties": false,

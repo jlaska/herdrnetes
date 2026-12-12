@@ -1,4 +1,5 @@
 """The single mutating-call classifier, used by hn.runner and by the replay stubs (tests/stubs/_stub.py).
+Not a security boundary (see read_only_remote_command).
 
 Allowlist based and fail closed: only an argv built from a *known read verb* is "0" (read-only);
 a known state-changing verb is "1"; everything else is "?" (unknown, which every consumer
@@ -9,6 +10,7 @@ binary runs); remote commands after `--` are matched by exact command string, ne
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Sequence
 
 READ = "0"
@@ -62,42 +64,89 @@ MUTATING_VERBS: dict[str, frozenset[tuple[str, ...]]] = {
 
 _FIND_WRITERS = ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls")
 _SIMPLE_READ_CMDS = frozenset({"cat", "ls", "test", "stat", "head", "wc", "true"})
-_GIT_READ = frozenset({"status", "rev-list", "for-each-ref", "ls-remote", "log", "rev-parse", "diff", "show"})
-_GIT_DANGEROUS_PREFIXES = ("--output", "--upload-pack", "--exec", "--ext-diff", "--textconv")
+# Every remote-command token must be made of these characters only (no spaces, quotes, parentheses,
+# globs, `;|&$` or backslashes); an empty token is refused too. The one exception is a for-each-ref
+# `--format=` value, which may also contain parentheses (`%(refname)`).
+_SAFE_TOKEN = re.compile(r"[A-Za-z0-9_./=:@%+,-]+")
+_SAFE_FORMAT = re.compile(r"--format=[A-Za-z0-9_./=:@%+,()-]+")
+
+# Git: an EXACT per-subcommand flag allowlist. git accepts unambiguous abbreviations of long options
+# (`--upload-pa`), so a denylist of prefixes cannot be sound: any `-`/`--` token not matched exactly
+# below makes the command non-read.
+_GIT_GLOBAL_EXACT = frozenset({"--no-optional-locks", "--no-pager"})
+_GIT_GLOBAL_C_VALUES = frozenset({"core.fsmonitor=false", "core.hooksPath=/dev/null"})
+_GIT_FLAGS: dict[str, tuple[frozenset[str], tuple[re.Pattern[str], ...], bool]] = {
+    # sub: (exact flags, flag regexes, positional arguments allowed)
+    "status": (frozenset({"--branch", "-b", "-s", "--short", "--porcelain", "--ignored", "-uall", "-unormal", "-uno"}),
+               (re.compile(r"--porcelain=v[12]"), re.compile(r"--untracked-files=(all|normal|no)"),
+                re.compile(r"--ignored=(traditional|matching|no)")), False),
+    "rev-list": (frozenset({"--count", "--branches", "--remotes", "--tags", "--all", "--not"}),
+                 (re.compile(r"--exclude=[A-Za-z0-9_./=:@%+,-]+"), re.compile(r"--glob=[A-Za-z0-9_./=:@%+,-]+")), True),
+    "for-each-ref": (frozenset(), (_SAFE_FORMAT,), True),
+    "ls-remote": (frozenset({"--heads", "--tags", "--refs"}), (), True),
+    "rev-parse": (frozenset({"--abbrev-ref", "--show-toplevel", "--is-inside-work-tree", "--verify", "--git-dir"}),
+                  (), True),
+}
 
 
 def _git_read_only(cmd: Sequence[str]) -> bool:
     rest = list(cmd[1:])
-    if rest[:1] == ["-C"] and len(rest) >= 3:
-        rest = rest[2:]
+    fsmonitor_off = False
+    while rest:  # global options, exact forms only
+        if rest[0] in _GIT_GLOBAL_EXACT:
+            rest = rest[1:]
+        elif rest[0] == "-C" and len(rest) >= 3 and not rest[1].startswith("-"):
+            rest = rest[2:]
+        elif rest[0] == "-c" and len(rest) >= 3 and rest[1] in _GIT_GLOBAL_C_VALUES:
+            fsmonitor_off = fsmonitor_off or rest[1] == "core.fsmonitor=false"
+            rest = rest[2:]
+        else:
+            break
     if not rest:
         return False
     sub, args = rest[0], rest[1:]
-    if any(a.startswith(_GIT_DANGEROUS_PREFIXES) or a == "-u" for a in args):
-        return False
-    if sub in _GIT_READ:
-        return True
     if sub == "stash":
         return args == ["list"]
     if sub == "branch":
-        return all(a in ("--list", "-a", "-r", "-v", "-vv", "--show-current") for a in args)
+        return args in ([], ["--list"])
     if sub == "remote":
         return args in ([], ["-v"])
-    return False
+    spec = _GIT_FLAGS.get(sub)
+    if spec is None:
+        return False
+    if sub == "status" and not fsmonitor_off:  # a repo-configured fsmonitor hook would run (agent-controlled repo)
+        return False
+    exact, patterns, positional = spec
+    for a in args:
+        if a.startswith("-"):
+            if a not in exact and not any(p.fullmatch(a) for p in patterns):
+                return False
+        elif not positional or "::" in a:  # `ext::` and similar transports run commands
+            return False
+    return True
+
+
+def _safe_tokens(cmd: Sequence[str]) -> bool:
+    fmt_ok = cmd[0] == "git" and "for-each-ref" in cmd[:8]
+    return all(_SAFE_TOKEN.fullmatch(t) or (fmt_ok and _SAFE_FORMAT.fullmatch(t)) for t in cmd)
 
 
 def read_only_remote_command(cmd: Sequence[str]) -> bool:
-    """Exact-string allowlist of read-only commands that may run inside a sandbox or pod."""
-    if not cmd:
+    """Exact-string allowlist of read-only commands that may run inside a sandbox or pod.
+
+    NOT a security boundary: it only keeps *accidental* state changes out of read paths and out of the stubs'
+    marker. Absolute tool paths (argv[0] of the local tool) are accepted only because the caller controls
+    argv[0]; remote command names are matched exactly, never by basename.
+    """
+    if not cmd or not _safe_tokens(cmd):
         return False
     c = cmd[0]
     if c in ("hn-probe", "/usr/local/bin/hn-probe"):
         return len(cmd) == 1
+    if c == "tail":  # bounded reads only: no long options at all (--f*, --r* are abbreviations of follow/retry)
+        return all(not a.startswith("--") and not (a.startswith("-") and ("f" in a or "F" in a)) for a in cmd[1:])
     if c in _SIMPLE_READ_CMDS:
         return True
-    if c == "tail":  # bounded reads only: no follow (-f, -F, -fn5, --follow, --retry), which never ends
-        return not any(a.startswith(("--follow", "--retry")) or (a.startswith("-") and not a.startswith("--")
-                                                                 and ("f" in a or "F" in a)) for a in cmd[1:])
     if c == "find":
         return not any(a in _FIND_WRITERS or a.startswith("-fprint") for a in cmd[1:])
     if c == "git":
