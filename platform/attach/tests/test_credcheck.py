@@ -277,3 +277,15 @@ def test_non_utf8_meta_does_not_echo_bytes(tmp_path: Path) -> None:
     p.write_bytes(b"credentials:\n  - issued: \xff\xfe\n")
     r = run("meta", str(p))
     assert r.returncode == 12 and "0xff" not in r.stdout and "position" not in r.stdout and "UnicodeDecodeError" in r.stdout
+
+
+def test_bad_mode_beats_crlf(tmp_path: Path) -> None:
+    assert run("file", str(cred(tmp_path, GOOD.replace("\n", "\r\n"), 0o644))).returncode == 11
+
+
+def test_fifo_is_rejected_without_blocking(tmp_path: Path) -> None:
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo, 0o600)
+    r = subprocess.run([sys.executable, "-I", str(CREDCHECK), "file", str(fifo)], capture_output=True, text=True,
+                       timeout=10, check=False)
+    assert r.returncode == 11

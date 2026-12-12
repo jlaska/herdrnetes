@@ -61,7 +61,9 @@ def sev(a: int, b: int) -> int:
 def check_file(path: Path) -> tuple[int, list[str]]:
     msgs: list[str] = []
     try:
-        fd = os.open(path, os.O_RDONLY)  # follows symlinks (Kubernetes mounts use ..data links)
+        if not stat.S_ISREG(os.stat(path).st_mode):  # before open: a FIFO would block forever
+            return BAD_MODE, ["credential path is not a regular file"]
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # follows symlinks (Kubernetes mounts use ..data links)
         try:
             st = os.fstat(fd)  # same descriptor for mode and content: no check/use race
             with os.fdopen(fd, "rb", closefd=False) as fh:

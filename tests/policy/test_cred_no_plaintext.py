@@ -22,6 +22,7 @@ BLOB = re.compile(r"[A-Za-z0-9+/_-]{40,}={0,2}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 ASSIGN = re.compile(r"^\s*(?:-\s*)?OPENSHELL_OIDC_CLIENT_SECRET\s*[=:]\s*\S+")
 KIND = re.compile(r"""^kind:\s*["']?([A-Za-z]+)["']?\s*(?:#.*)?$""", re.M)
+PLAIN_SECRET = re.compile(r"""(?<![A-Za-z])kind["']?\s*:\s*["']?Secret["']?(?![A-Za-z])""")
 SECRETGEN = re.compile(r"^\s*secretGenerator:", re.M)
 ENVNAME = re.compile(r"""^(\s*)-\s*name:\s*["']?[A-Za-z0-9_.-]*(SECRET|TOKEN|PASSWORD|PASSWD|KEY|CREDENTIAL)[A-Za-z0-9_.-]*["']?\s*$""", re.I)
 VALUE = re.compile(r"""^\s*value:\s*(?![\s"']*$)\S""")
@@ -35,7 +36,9 @@ def is_template(rel: str) -> bool:
 
 def split_docs(text: str) -> list[tuple[int, str]]:
     """(first line number, text) per YAML document."""
-    docs, start, buf = [], 1, []
+    docs: list[tuple[int, str]] = []
+    start = 1
+    buf: list[str] = []
     for n, line in enumerate(text.split("\n"), 1):
         if re.match(r"^---\s*$", line):
             docs.append((start, "\n".join(buf)))
@@ -50,7 +53,7 @@ def scan_doc(rel: str, first: int, doc: str, out: list[str]) -> None:
     m = KIND.search(doc)
     kind = m.group(1) if m else ""
     sealed_real = kind == "SealedSecret" and not is_template(rel)
-    if kind == "Secret":
+    if kind == "Secret" or PLAIN_SECRET.search(doc):
         out.append(f"{rel}:{first}: plain kind: Secret under deploy/ (use a SealedSecret)")
     if SECRETGEN.search(doc):
         out.append(f"{rel}:{first}: secretGenerator (generates plaintext Secrets)")
@@ -149,6 +152,10 @@ CASES = {
     "plain secret double-quoted": 'kind: "Secret"\n',
     "plain secret single-quoted": "kind: 'Secret'\n",
     "plain secret in 2nd doc": "kind: ConfigMap\n---\nkind: Secret\n",
+    "secret as list item": "kind: List\nitems:\n  - apiVersion: v1\n    kind: Secret\n",
+    "secret as dash kind": "items:\n- kind: Secret\n",
+    "secret json": '{"apiVersion": "v1", "kind": "Secret", "data": {}}\n',
+    "secret json single-line items": '{"items": [{"kind":"Secret"}]}\n',
     "inline data": "kind: Secret\ndata:\n  env: QUJD\n",
     "inline sealed data": "kind: SealedSecret\nstringData:\n  env: x\n",
     "assignment": "OPENSHELL_OIDC_CLIENT_SECRET=abc123\n",
@@ -184,6 +191,8 @@ OK_CASES = {
     "env non-secret literal": "env:\n  - name: LOG_LEVEL\n    value: info\n",
     "secret-named env then non-secret literal": "env:\n  - name: API_TOKEN\n    valueFrom:\n      secretKeyRef: {name: s, key: k}\n  - name: LOG_LEVEL\n    value: info\n",
     "configMapGenerator": "configMapGenerator:\n  - name: c\n    literals:\n      - a=b\n",
+    "kind SealedSecret json": '{"kind": "SealedSecret"}\n',
+    "kind SecretStore-like": "kind: SecretStore\n",
     "url without credentials": "url: https://git.example/x.git\n",
 }
 
