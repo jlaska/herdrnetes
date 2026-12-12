@@ -1867,12 +1867,22 @@ e1_carried_state() {
   [ -r "$pre" ] && [ -r "$post" ] || { echo "UNVERIFIABLE reason=list-missing"; return 0; }
   ! grep -q '^ERROR ' "$pre" "$post" || { echo "UNVERIFIABLE reason=list-failed"; return 0; }
   e1_listed "$pre" "$n" || { echo "UNVERIFIABLE reason=carried-$k-not-in-pre"; return 0; }
-  cmp -s <(e1_rows_without "$pre" "$n") <(e1_rows_without "$post" "$n") || { echo "UNEXPECTED reason=$k-changed-besides-carried"; return 0; }
+  cmp -s <(e1_listing_rows "$k" "$pre" "$n") <(e1_listing_rows "$k" "$post" "$n") || { echo "UNEXPECTED reason=$k-changed-besides-carried"; return 0; }
   if e1_listed "$post" "$n"; then if [ "$b" = post ]; then echo carried-as-pre; else echo carried-present; fi
   elif [ "$b" = post ]; then echo "UNEXPECTED reason=carried-$k-absent-at-cleanup"
   else echo carried-deleted; fi
 }
 e1_listed() { awk -v n="$2" '{for (i = 1; i <= NF; i++) if ($i == n) f = 1} END {exit !f}' "$1"; }
+# e1_listing_rows <kind> <file> <carried name>: the rows compared by e1_carried_state. FIND-114: `openshell profile list` has no --names form; it
+# prints a header row `NAME TYPE CATEGORY SOURCE SCOPE` when there are profiles and the single line `No profiles found.` when there are none, so
+# a pre listing (header plus the carried row) and a final listing after the owner deleted it (`No profiles found.`) differ only by that text.
+# For profiles ONLY: drop a FIRST line whose whitespace-normalized fields are exactly the 5-column header, and drop `No profiles found.` only
+# when it is the sole non-empty line. Anything else (another header, extra text, any other line) is kept and compares as before (fail closed).
+e1_listing_rows() {
+  if [ "$1" = profiles ]; then
+    e1_rows_without <(awk '{ $1 = $1 } NR == 1 && $0 == "NAME TYPE CATEGORY SOURCE SCOPE" { next } NF { rows[++n] = $0 } END { if (!(n == 1 && rows[1] == "No profiles found.")) for (i = 1; i <= n; i++) print rows[i] }' "$2") "$3"
+  else e1_rows_without "$2" "$3"; fi
+}
 e1_rows_without() { awk -v n="$2" 'NF {for (i = 1; i <= NF; i++) if ($i == n) next; $1 = $1; print}' "$1"; }
 # the D2 name check, carried names only (provider; the profile when inv/pre lists it); the verdict script then sees the D2 vocabulary
 e1_carry_names_is() { # <name> <kind>

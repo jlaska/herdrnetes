@@ -957,6 +957,35 @@ r=$(runstep report); has "  ...report: restoration FAIL" "e1_verdict_restoration
 # the cleanup-time check: the carried provider already gone at the ORIGINAL verdict is not accepted as carried-deleted
 from carry-created; : >"$SIM/a/providers"; r=$(runstep cleanup); chk "cleanup under carry with the carried provider already deleted (before the original verdict)" 0 "$r"
 has "  ...the original verdict is NOT-CLEAN (deletion belongs after cleanup)" "restoration=NOT-CLEAN" "$(cat "$Ee/obs/restoration.txt")"; has "  ...naming carried-providers-absent-at-cleanup" "carried-providers-absent-at-cleanup" "$(cat "$Ee/obs/restoration.txt")"
+# FIND-114: the live `openshell profile list` (no --names form) prints a header row when there are profiles and the single line `No profiles found.`
+# when there are none; the pre listing and the final listing after the owner deleted the profile must still compare as carried-deleted.
+f114_hdr='NAME                 TYPE      CATEGORY  SOURCE  SCOPE    '; f114_row="$CPROF  provider  AGENT     user    workspace"
+f114_pre() { from carry-created; printf '%s\n%s\n' "$f114_hdr" "$f114_row" >"$SIM/a/profiles"; cp "$SIM/a/profiles" "$Ee/inv/pre/profiles.txt"; runstep cleanup >/dev/null; }
+f114_fin() { printf '%b' "$1" >"$SIM/a/profiles"; : >"$SIM/a/providers"; [ -z "${2:-}" ] || echo "$2" >"$SIM/a/providers"; runstep final >/dev/null; cat "$Ee/obs/restoration-final-1.txt"; }
+f114_pre; F=$(f114_fin 'No profiles found.\n')
+has "FIND-114 (a): live header+carried row at pre, 'No profiles found.' at final: profile carried-deleted" "provider:$CPROV:carried-deleted,profile:$CPROF:carried-deleted" "$F"; has "  ...final accounting matches-pre" "final_accounting=restoration=matches-pre" "$F"
+f114_pre; F=$(f114_fin 'No profiles found.')
+has "FIND-114 (a2): the same without a trailing newline" "profile:$CPROF:carried-deleted" "$F"
+f114_pre; F=$(f114_fin "$f114_hdr\n$f114_row\n")
+has "FIND-114 (b): header+carried row at final (provider deleted): profile carried-present" "provider:$CPROV:carried-deleted,profile:$CPROF:carried-present" "$F"; has "  ...INCOMPLETE pending-owner-delete=profiles" "restoration=INCOMPLETE pending-owner-delete=profiles" "$F"
+f114_pre; F=$(f114_fin 'No profiles found.\nsomething else\n')
+has "FIND-114 (c1): 'No profiles found.' plus another line is not stripped: UNEXPECTED" "profile:$CPROF:UNEXPECTED_reason=profiles-changed-besides-carried" "$F"; hasnt "  ...the final accounting is not matches-pre" "final_accounting=restoration=matches-pre" "$F"
+f114_pre; F=$(f114_fin "$f114_hdr\nother-profile  provider  AGENT     user    workspace\n")
+has "FIND-114 (c2): header + a different profile (carried one deleted): UNEXPECTED" "profile:$CPROF:UNEXPECTED_reason=profiles-changed-besides-carried" "$F"
+f114_pre; F=$(f114_fin "$f114_hdr\n$f114_row\nother-profile  provider  AGENT     user    workspace\n")
+has "FIND-114 (c3): carried row plus a different profile at final: UNEXPECTED" "profile:$CPROF:UNEXPECTED_reason=profiles-changed-besides-carried" "$F"
+f114_pre; F=$(f114_fin 'No profiles found.\n' exp008d-1204-0645-anthropic)
+has "FIND-114 (c4): 'No profiles found.' does not hide an unrelated provider change" "providers:UNEXPECTED_reason=providers-changed-besides-carried" "$F"
+f114_pre; F=$(f114_fin 'ID TYPE\n')
+has "FIND-114 (d1): the old stub header 'ID TYPE' (not the live header) is not stripped: UNEXPECTED" "profile:$CPROF:UNEXPECTED_reason=profiles-changed-besides-carried" "$F"
+f114_pre; F=$(f114_fin 'NAME TYPE CATEGORY SOURCE\n')
+has "FIND-114 (d2): a header with a missing column is not stripped: UNEXPECTED" "profile:$CPROF:UNEXPECTED_reason=profiles-changed-besides-carried" "$F"
+f114_pre; F=$(f114_fin 'NAME TYPE CATEGORY SOURCE SCOPE EXTRA\n')
+has "FIND-114 (d3): a header with an extra column is not stripped: UNEXPECTED" "profile:$CPROF:UNEXPECTED_reason=profiles-changed-besides-carried" "$F"
+f114_pre; F=$(f114_fin 'type name category source scope\n')
+has "FIND-114 (d4): a reordered/lower-case header is not stripped: UNEXPECTED" "profile:$CPROF:UNEXPECTED_reason=profiles-changed-besides-carried" "$F"
+f114_pre; F=$(f114_fin 'ERROR profile list failed\n')
+has "FIND-114 (d5): an ERROR line stays unverifiable" "profile:$CPROF:UNVERIFIABLE_reason=list-failed" "$F"
 # a second provider at create-a under carry (the run's own provider appeared between scan0 and create-a)
 newsim; carry; carry_ready; for st in pre apply herdr scan0 create-b; do runstep $st >/dev/null; done; echo "$PROV" >>"$SIM/a/providers"; r=$(runstep create-a); chk "create-a under carry with this run's own provider listed: STOP (second provider)" 3 "$r"; has "  ...reason" "fail:unexpected-provider" "$(STOPPED)"
 chk "  ...no agent create was sent" 0 "$(grep -c "name $SA" "$SIM/openshell-calls-all" 2>/dev/null || true)"
