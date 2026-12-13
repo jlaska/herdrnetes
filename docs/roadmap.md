@@ -1,6 +1,6 @@
 # MVP implementation roadmap
 
-*Agent-generated (Claude Code). First written on the owner's instruction of 2026-12-12, and the owner authorized that merge on 2026-12-12. **Restructured the same day on the owner's MVP definition update of 2026-12-12**: delivery hierarchy, phase milestones, dependencies and an expanded Definition of MVP done. The restructure takes effect when the owner merges the PR that carries it. Owner decisions recorded here: ADR-0002 accepted as the target MVP architecture; REQ-015 to REQ-017 agreed; REQ-018 to REQ-021 and the REQ-007/REQ-009 MVP scopes specified (see [requirements](requirements.md), where the agent-proposed detail in each row is marked). Items marked as orchestrator defaults or agent-proposed still await owner confirmation.*
+*Agent-generated (Claude Code). First written on the owner's instruction of 2026-12-12, and the owner authorized that merge on 2026-12-12. **Restructured the same day on the owner's MVP definition update of 2026-12-12**: delivery hierarchy, phase milestones, dependencies and an expanded Definition of MVP done. The owner accepted the restructure, including the detail of REQ-009 and REQ-018 to REQ-021, and authorized its squash merge (PR #148, 2026-12-12). **Owner decisions of 2026-12-12 (second instruction):** MVP-D3 to MVP-D10 defaults approved, with qualifications on D3, D4 and D8 (see [Owner decisions](#owner-decisions)). **MVP-D1 and MVP-D2 decided the same day:** D1, the sshd sidecar exposed on the existing private load-balancer pool; D2, option B (in-pod provisioner; ADR-0003 proposed, pending owner acceptance). The MVP user population is a single trusted operator. Owner decisions recorded here: ADR-0002 accepted as the target MVP architecture; REQ-015 to REQ-017 agreed; REQ-018 to REQ-021 and the REQ-007/REQ-009 MVP scopes specified (see [requirements](requirements.md)).*
 
 ## Purpose
 
@@ -32,12 +32,12 @@ A Kubernetes-hosted Herdr used for real daily development. The user reaches it w
 1. Read AGENTS.md, this roadmap, [requirements](requirements.md) and ADR-0002, then the issue and its Delivery block.
 2. Take an issue whose offline criteria you can do now. Blockers gate (live) criteria and closure, and offline work may proceed against `platform/contract/` and fakes (design-of-record decision 11, an orchestrator default). An issue labelled `needs-owner-decision` is open for offline evaluation. Do not implement beyond its stated default until the owner records the decision.
 3. Never run a (live) criterion without an owner authorization record for that run.
-4. Check the open PR stack (below) before writing code: much of the offline implementation already exists unmerged. Build on the branch that owns the paths, and do not duplicate it.
+4. Check main and the open PRs before writing code. The offline implementation stack is merged (see [Offline implementation PR stack](#offline-implementation-pr-stack-merged-2026-12-12)). Build on main and on the PR that owns the paths, and do not duplicate it.
 5. Close nothing yourself: open a PR, link it in the issue, and report to the owner.
 
 ## MVP milestones
 
-Columns: **Blocked by** = GitHub dependencies; **Offline** = agent work now; **Live** = owner-authorized runs. The status of the open PRs is in [Open offline PR stack](#open-offline-pr-stack-and-merge-order).
+Columns: **Blocked by** = GitHub dependencies; **Offline** = agent work now; **Live** = owner-authorized runs. The status of the implementation PRs is in [Offline implementation PR stack](#offline-implementation-pr-stack-merged-2026-12-12).
 
 ### R0 Foundation and decisions
 | Item | Pri | Blocked by | Offline | Live |
@@ -48,7 +48,7 @@ Columns: **Blocked by** = GitHub dependencies; **Offline** = agent work now; **L
 | #140 Select the simplest supported secure transport for native remote (decision MVP-D1) | P0 | none | pinned-source evaluation, decision record | none |
 | #141 Agent start entry point and provisioning identity (decision MVP-D2) | P0 | none | analysis; a proposed ADR only if ADR-0002 decision 1 must change | none |
 
-Exit: the evidence scan reports 0 unreviewed real private-range addresses, and synthetic test data keeps its test semantics (#38 owner decision, 2026-12-12; no history rewrite). The fixture suite passes and rejects a deliberately wrong stub. The owner has recorded MVP-D1 and MVP-D2. The design of record (`docs/design/mvp-platform.md`, PR #130) reflects them: decision 7 (transport) and decision 1 (where `hn` runs). If MVP-D2 chooses provisioning from inside Herdr, a proposed ADR amending ADR-0002 decision 1 is accepted first. #138's items have a home issue each.
+Exit: the evidence scan reports 0 unreviewed real private-range addresses, and synthetic test data keeps its test semantics (#38 owner decision, 2026-12-12; no history rewrite). The fixture suite passes and rejects a deliberately wrong stub. The owner has decided MVP-D1 and MVP-D2. The design of record (`docs/design/mvp-platform.md`, PR #130) reflects them: decision 7 (transport) and decision 1 (where `hn` runs). If MVP-D2 chooses provisioning from inside Herdr, a proposed ADR amending ADR-0002 decision 1 is accepted first. #138's items have a home issue each.
 
 ### R1 Deployable platform
 | Item | Pri | Blocked by | Offline | Live |
@@ -155,22 +155,22 @@ graph LR
 
 #138 has no dependents (P1 tracker). #38 blocks #145 because the acceptance evidence is published and scanned.
 
-## Outstanding owner decisions
+## Owner decisions
 
-MVP-D1 and MVP-D2 have no default that settles them, so their home issues carry the `needs-owner-decision` label. D3 to D10 have defaults that let work proceed, and the owner confirms or overrides each one on its home issue. Defaults are orchestrator defaults for owner confirmation. They are reversible and are not decisions. This table is authoritative; the epic copies it.
+**The owner decided MVP-D1 and MVP-D2 on 2026-12-12** after the #140 and #141 evaluations. #141 keeps the `needs-owner-decision` label until the owner accepts ADR-0003, which is being drafted as a proposal. **The owner approved the defaults of MVP-D3 to MVP-D10 on 2026-12-12**, with the qualifications quoted in the Status column; each is also recorded on its home issue. This table is authoritative; the epic copies it.
 
-| ID | Decision | Home | Default for offline work | Gates |
+| ID | Decision | Home | Status (2026-12-12) | Gates |
 |---|---|---|---|---|
-| MVP-D1 | Native remote transport: the simplest secure transport upstream Herdr supports (owner: no predetermined OpenSSH sidecar or Tailscale) | #140 | None. The evaluation recommends; PR #129's sidecar-plus-Tailscale recommendation is an input only | #25, the remote-access component of #123/PR #132 |
-| MVP-D2 | Agent start entry point and provisioning identity | #141 | The `hn` CLI on the user's client under the operator identity (ADR-0002 decision 1 unchanged). Starting from inside Herdr needs a separate provisioner identity and an ADR amendment | #143 |
-| MVP-D3 | Git credential mechanism | #26 | A per-sandbox OpenShell provider holding a single-repository token with its expiry recorded, pending a live spike of proxy substitution for Git. Fallback: credential-helper delivery with the exposure documented | #26 (live), #112, #143 |
-| MVP-D4 | Accepted residual risks: Herdr identity at OpenShell role `user`; node-wide `ptrace_scope=1` | #126 | Ship with both, recorded as residual risks (#116, #117 post-MVP) | MVP done |
-| MVP-D5 | Deletion-protection details beyond the owner rule: refuse on stash and in-progress merge/rebase; the override also needs `--confirm <exact name>`; a local audit line (timestamp, name, probe verdict, hash; no repository content) suffices | #121 | As stated (each has an offline criterion on #121) | #121 |
-| MVP-D6 | Image publication, installing the `deploy/ci-proposed/` workflows (the agent token has no `workflow` scope), manual first Argo sync | #123 (with #120) | Owner performs them | R1 live |
-| MVP-D7 | Acceptance N for REQ-019 | #144 | Two concurrent agents in one Herdr workspace, plus a third started and deleted while the two continue | #144 (live), #145 |
-| MVP-D8 | A rollback failure is a recorded result and does not block MVP done | #110 | As stated | #110 |
-| MVP-D9 | Cleanup scope: dry-run sweep plus one-at-a-time protected delete; no bulk deletion in the MVP | #118 | As stated | #118 |
-| MVP-D10 | The gateway, controller and RuntimeClass upgrade runbook lives in #123 (not a new issue) | #123 | As stated | #123 |
+| MVP-D1 | Native remote transport: the simplest secure transport upstream Herdr supports (owner: no predetermined OpenSSH sidecar or Tailscale) | #140 | **Decided (owner, 2026-12-12): the sshd sidecar (E2), exposed by a Service on the cluster's existing private load-balancer pool (X1).** Clients are on the LAN and the pool is private by construction; there is no Tailscale or overlay dependency. The evaluation recommended sshd in the Herdr container; the owner chose the runner-up. Evaluation and record: PR #151 (open) | #25, the remote-access component of #123/PR #132 |
+| MVP-D2 | Agent start entry point and provisioning identity | #141 | **Decided (owner, 2026-12-12): option B, an in-pod provisioner.** A native Herdr trigger asks a separate provisioner holding create authority. This amends ADR-0002 decision 1 through ADR-0003, to be drafted as a proposal that needs the owner's explicit acceptance before it governs, and pulls #115 into the MVP. The MVP user population is a single trusted operator. The evaluation recommended A′, `hn` on the workstation. Evaluation and record: PR #150 (open) | #143 |
+| MVP-D3 | Git credential mechanism | #26 | **Approved with qualification.** A per-sandbox OpenShell provider holding a single-repository token with its expiry recorded, pending a live spike of proxy substitution for Git. Fallback: credential-helper delivery with the exposure documented. Owner qualification: **no automatic fallback to agent-readable raw credentials**| #26 (live), #112, #143 |
+| MVP-D4 | Accepted residual risks: Herdr identity at OpenShell role `user`; node-wide `ptrace_scope=1` | #126 | **Approved with qualification.** Ship with both, recorded as residual risks (#116, #117 post-MVP). Owner qualification: the residual risks are **accepted temporarily, for the trusted MVP** | MVP done |
+| MVP-D5 | Deletion-protection details beyond the owner rule: refuse on stash and in-progress merge/rebase; the override also needs `--confirm <exact name>`; a local audit line (timestamp, name, probe verdict, hash; no repository content) suffices | #121 | **Approved** as stated (each has an offline criterion on #121) | #121 |
+| MVP-D6 | Image publication, installing the `deploy/ci-proposed/` workflows (the agent token has no `workflow` scope), manual first Argo sync | #123 (with #120) | **Approved:** the owner performs them | R1 live |
+| MVP-D7 | Acceptance N for REQ-019 | #144 | **Approved:** two concurrent agents in one Herdr workspace, plus a third started and deleted while the two continue | #144 (live), #145 |
+| MVP-D8 | A rollback failure is a recorded result and does not block MVP done | #110 | **Approved with qualification.** Owner qualification: **a rollback failure requires an explicit owner disposition** before MVP done is declared | #110 |
+| MVP-D9 | Cleanup scope: dry-run sweep plus one-at-a-time protected delete; no bulk deletion in the MVP | #118 | **Approved** as stated | #118 |
+| MVP-D10 | The gateway, controller and RuntimeClass upgrade runbook lives in #123 (not a new issue) | #123 | **Approved** as stated | #123 |
 
 ## Offline versus live validation
 
@@ -192,14 +192,14 @@ This sequence comes from #138. It is a suggested order, and each step needs its 
 9. #110: rollback result with an owner disposition.
 10. #114 and #118 against the live namespace, then #145 from a remote client with no Kubernetes credential.
 
-## Open offline PR stack and merge order
+## Offline implementation PR stack (merged 2026-12-12)
 
-All are agent-generated, offline-only and independently reviewed, and none is merged. The owner reviews and squash-merges.
+All are agent-generated, offline-only and independently reviewed. On the owner's instruction of 2026-12-12, the agent squash-merged #128 and the stack #130 to #139 in dependency order. Each merge followed an independent review against the revised requirements and MVP-D3..D10, with no blocker found. Both MAJOR findings were fixed in PR #139, and the minor items were filed on #114, #118, #121 and #123. At every merge step, `tools/check.sh` passed on exactly the merged tree. Merging is not live verification: every (live) criterion remains open.
 
 | PR | Issues | Content |
 |---|---|---|
 | #128 | #38 | Sanitization and private-identifier scanner |
-| #129 | #25 | Stage 1 remote-access research (input to MVP-D1; its sidecar-plus-Tailscale recommendation is no longer presumed) |
+| #129 | #25 | Stage 1 remote-access research (input to MVP-D1; its sidecar-plus-Tailscale recommendation is no longer presumed). **Open**: superseded as the MVP-D1 record by PR #151 (#140) |
 | #130 | #113, #121 | Design of record `docs/design/mvp-platform.md`, contracts, fixture stubs, lints, `hn` skeleton |
 | #131 | #119 | Credential lifecycle |
 | #132 | #123, #25 | GitOps deployment, Herdr image, remote-access kustomize component (sidecar; to be revisited under MVP-D1) |
@@ -210,7 +210,7 @@ All are agent-generated, offline-only and independently reviewed, and none is me
 | #137 | integration | Cross-workstream wiring |
 | #139 | #138, #122, #114 | Smoke fixture mode end to end, `hn doctor` |
 
-Merge order: #130, #131, #132, #136, #135, #134, #133, #137, #139; #128 and #129 independently. When MVP-D1 and MVP-D2 are recorded, update the design of record (decisions 1 and 7) and the remote-access component in a follow-up PR under #140 / #141, not by rewriting merged history.
+Merged in this order: #128, then #130, #131, #132, #136, #135, #134, #133, #137, #139. When MVP-D1 and MVP-D2 are recorded, update the design of record (decisions 1 and 7) and the remote-access component in a follow-up PR under #140 / #141, not by rewriting merged history.
 
 ## Post-MVP (epic #146, milestone Post-MVP)
 
@@ -268,20 +268,20 @@ M3 was DEMONSTRATED at D-T5b (upgrade, about 12 s outage) and was not measurable
 
 ## Definition of MVP done
 
-The goal (owner): a Kubernetes-hosted Herdr usable for real daily development, with multiple independent coding agents, persistent Herdr state, native remote access, transparent agent start, repository workflows, continuity across Herdr disconnects, restarts and upgrades, and safe operations. Items are owner-specified (2026-12-12, including the MVP definition update) unless marked **[agent-proposed, for owner confirmation]**. Their measurable detail follows the requirement rows, which mark agent-proposed detail. Each item is traced to requirements and issues. Criteria are targets (HYP) until a recorded run. (live) criteria need separate owner authorization. The final step, #145, demonstrates them together.
+The goal (owner): a Kubernetes-hosted Herdr usable for real daily development, with multiple independent coding agents, persistent Herdr state, native remote access, transparent agent start, repository workflows, continuity across Herdr disconnects, restarts and upgrades, and safe operations. Items are owner-specified (2026-12-12, including the MVP definition update); the detail was accepted with PR #148 and MVP-D1 to MVP-D10 are decided (see [Owner decisions](#owner-decisions)). Their measurable detail follows the requirement rows, which mark agent-proposed detail. Each item is traced to requirements and issues. Criteria are targets (HYP) until a recorded run. (live) criteria need separate owner authorization. The final step, #145, demonstrates them together.
 
 - [ ] **Deployment.** Herdr is deployed by GitOps from pinned digests in a non-experiment namespace, with egress limited to gateway and IdP. Herdr state (session metadata, pane registrations) is on a PVC that survives a pod restart (REQ-002, REQ-003; #123, #119).
 - [ ] **Deployment extensibility.** Environment-specific values live only in overlays or optional components. The base has no cluster identifiers and assumes no remote-access transport. Extension points are documented. Helm distribution is post-MVP (REQ-021; #123, #147).
-- [ ] **Native remote access (required).** A fresh authorized client uses native `herdr --remote` over the simplest secure transport upstream Herdr supports, as chosen in MVP-D1. There is no user-visible `kubectl` and no Kubernetes credential on the client. Unauthorized access is rejected, and no install, stop or update branch is reachable. No OpenSSH sidecar or Tailscale dependency is presumed (REQ-007; #25, #140, #142).
+- [ ] **Native remote access (required).** A fresh authorized client uses native `herdr --remote` over the sshd sidecar exposed on the cluster's private load-balancer pool (MVP-D1, owner 2026-12-12). There is no user-visible `kubectl` and no Kubernetes credential on the client. Unauthorized access is rejected, and no install, stop or update branch is reachable. There is no Tailscale or overlay dependency (REQ-007; #25, #140, #142).
 - [ ] **Transparent agent start.** One user action provisions an OpenShell sandbox, hydrates the repository, delivers the scoped credential, launches the agent and attaches a Herdr pane. The user runs no `openshell` or `kubectl` command, and a failure at any step leaves nothing unreported (REQ-018; #143, #141, #121, #112, #26, #120).
 - [ ] **Multiple independent agents per Herdr workspace.** Several agents run concurrently in one Herdr workspace, each with its own sandbox, process, conversation, per-sandbox PVC and credential. Starting, deleting or losing one does not affect the others, and an agent conversation resumes after its sandbox pod restarts (REQ-001, REQ-009, REQ-011, REQ-019; #144, #120, #122). Acceptance N per MVP-D7.
 - [ ] **Scoped Git credentials and end-to-end repository workflow (required).** Credentials are delivered per sandbox or per repository, least privilege, short-lived where possible, and never baked into images, committed or present in the Herdr pod. An unrelated repository is denied. The workflow hydrates a repository, edits, commits and pushes, deletes and recreates the sandbox, and recovers the committed work in a fresh sandbox (REQ-008, REQ-016, REQ-003; #26, #112, #121, #143).
-- [ ] **Continuity across Herdr disconnects, restarts and upgrades.** Every agent in the workspace keeps running and its pane reattaches to its own sandbox, with input usable and no cross-wiring, recorded per agent. This holds after a client disconnect and reconnect, after an attach child is lost within the retry budget, and after a graceful restart, a forced pod deletion and an image upgrade (REQ-009, REQ-006; #122, #25). A rollback result is recorded with an owner disposition (#110). **[agent-proposed: a rollback failure does not block MVP done (MVP-D8)]** The earlier agent-proposed item "reconnect keeps pane identity" is now covered by the owner-specified disconnect requirement.
-- [ ] **Safe sandbox cleanup.** Deletion is refused according to the REQ-015 rule: uncommitted changes, untracked files, stashes, unpushed commits, an in-progress merge or rebase, or undeterminable state (fail closed). Discarding requires `--discard-unpushed-work`, and every refusal path is tested. A delete removes the sandbox and its PVC, the per-sandbox credential provider and the pane registration, and touches no other agent. A partial failure reports the exact leftovers. A dry-run sweep detects orphans (REQ-015, REQ-016, REQ-020; #121, #118, #112). The stash and merge/rebase cases and `--confirm` are orchestrator defaults (MVP-D5). **[agent-proposed: no bulk orphan deletion in the MVP (MVP-D9)]**
+- [ ] **Continuity across Herdr disconnects, restarts and upgrades.** Every agent in the workspace keeps running and its pane reattaches to its own sandbox, with input usable and no cross-wiring, recorded per agent. This holds after a client disconnect and reconnect, after an attach child is lost within the retry budget, and after a graceful restart, a forced pod deletion and an image upgrade (REQ-009, REQ-006; #122, #25). A rollback result is recorded with an owner disposition (#110). A rollback failure does not by itself block MVP done, but requires an explicit owner disposition (MVP-D8, owner 2026-12-12). The earlier agent-proposed item "reconnect keeps pane identity" is now covered by the owner-specified disconnect requirement.
+- [ ] **Safe sandbox cleanup.** Deletion is refused according to the REQ-015 rule: uncommitted changes, untracked files, stashes, unpushed commits, an in-progress merge or rebase, or undeterminable state (fail closed). Discarding requires `--discard-unpushed-work`, and every refusal path is tested. A delete removes the sandbox and its PVC, the per-sandbox credential provider and the pane registration, and touches no other agent. A partial failure reports the exact leftovers. A dry-run sweep detects orphans (REQ-015, REQ-016, REQ-020; #121, #118, #112). The stash and merge/rebase cases, `--confirm` and the audit line are MVP-D5, and there is no bulk orphan deletion in the MVP (MVP-D9); both approved by the owner 2026-12-12.
 - [ ] **Operational diagnostics.** `hn status` reports sandbox phase, registration, reattach and cross-wiring per agent, and exits non-zero on a fault. `hn doctor` reports configuration and consistency faults (workspace mismatch, image digest drift, credential expiry). A troubleshooting runbook is keyed by exit code (REQ-020; #114, #16).
 - [ ] **Operator lifecycle.** A user lists, attaches to and deletes agents with the platform CLI from a remote client using documented steps (REQ-015; #121, #25).
 - [ ] **No experiment dependencies.** MVP tooling lives outside `experiments/` and contains no exp008d/exp009 names, sandbox-name schemes, RUN ids, harness scripts or experiment namespaces. Experiment harnesses are neither imported nor wrapped (REQ-015; #121, #123, #120, #122).
-- [ ] **Gateway operations minimum.** A documented upgrade procedure and the credential lifecycle (REQ-017; #123, #119). #123 absorbing the upgrade runbook is an orchestrator default (MVP-D10). Standing audit and backup are hardening (#124).
-- [ ] **Accepted residual risks.** **[agent-proposed, for owner confirmation (MVP-D4)]** The MVP ships with the Herdr identity at OpenShell role `user` and the node-wide `ptrace_scope=1` relaxation as known residual risks (#116, #117), and the owner records acceptance. The authority of a remote-access login, as stated by #140, is recorded with them.
+- [ ] **Gateway operations minimum.** A documented upgrade procedure and the credential lifecycle (REQ-017; #123, #119). #123 holds the upgrade runbook (MVP-D10, approved 2026-12-12). Standing audit and backup are hardening (#124).
+- [ ] **Accepted residual risks.** **(MVP-D4, approved 2026-12-12: accepted temporarily for the trusted MVP)** The MVP ships with the Herdr identity at OpenShell role `user` and the node-wide `ptrace_scope=1` relaxation as known residual risks (#116, #117), and the owner's temporary acceptance is recorded on #126. The authority of a remote-access login, as stated by #140, is recorded with them.
 - [ ] **Evidence discipline.** Every (live) criterion has an owner-authorized run record, and unvalidated items stay labelled HYP.
 - [ ] **MVP acceptance (final step; #145).** (live) From a remote client over the chosen transport: start agents transparently, several in one workspace; hydrate, edit, commit and push; deletion protection refuses an unpushed workspace; delete after push, recreate and recover the commit in a fresh sandbox; disconnect and reconnect; Herdr restart and upgrade with continuity; `hn status` and `hn doctor` clean; the sweep finds no orphans.
