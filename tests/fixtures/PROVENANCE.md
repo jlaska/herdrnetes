@@ -20,7 +20,11 @@ Sanitization applied everywhere: experiment names replaced by product names. San
 | `kubectl/exec-herdr-0.nosession.{out,err,rc}` | Models an unreadable session file (rc 1) | STUB-DERIVED | Workstream E (promoted from its local fixtures). |
 | `openshell/sandbox-list.garbage.{out,rc}` | A listing with an error line instead of rows, to exercise fail-closed parsing | STUB-DERIVED | Workstream E (promoted from its local fixtures). |
 
-Scanner: `scripts/scan-private-identifiers.py` was not on `main` when this index was written (PR #128 adds it); run it on this directory when it lands. The coupling lint (`tools/coupling_lint.py`) exempts only this file.
+Scanner: `scripts/scan-private-identifiers.py` (on `main`; run by `tools/check.sh`) covers this directory. The coupling lint (`tools/coupling_lint.py`) exempts only this file.
+
+### Dropped scope item: `openshell ... logs` timing with a one-read miss (#113)
+
+No fixture is provided, deliberately. The behaviour (FIND-110: a single `openshell logs` read can lack the most recent policy-denial records; the bounded re-read of FIND-110/#89 covers it) was observed only inside the EXP-009 R1 evidence check, whose consumer is experiment harness code that MVP tooling must not import or name. No MVP code path consumes `openshell logs` output: `platform/cli/src/hn/mutation.py` lists `logs` only as a read-only verb in the mutation classifier, and nothing under `platform/` parses its output (checked 2026-12-12 by search). A fixture without a consumer test would be dead weight, and the only recorded evidence is a timing relationship between two reads (not a replayable single output), so a fixture would be invented. Revisit when an MVP component starts reading `logs` (for example an R1 evidence step in a later issue); that issue should add a SOURCE-DERIVED or DEM fixture with its consumer test. The existing `kubectl/exec-herdr-0-server-log.world.*` fixture is a Herdr server log under `kubectl exec`, STUB-DERIVED, and is not a substitute.
 
 ## Stateful world templates and default scenarios (#138, #122)
 
