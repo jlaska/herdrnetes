@@ -31,4 +31,4 @@ assignees: []
 ## Dependencies
 
 ## Done when
-The acceptance criteria are verified, material review findings are addressed or dispositioned, evidence is linked, and follow-ups are recorded. The owner reviews and squash-merges.
+The acceptance criteria are verified, material review findings are addressed or dispositioned, evidence is linked, any stub or fixture is compared with the live shape or pinned source (provenance recorded in `tests/fixtures/PROVENANCE.md`), and follow-ups are recorded. The owner reviews and squash-merges.
