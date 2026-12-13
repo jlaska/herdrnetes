@@ -13,9 +13,9 @@ Interface assumed (taken from the attach script proven in the proven image, whic
   Sandbox name and workspace come from HN_TEST_SANDBOX / HN_TEST_WORKSPACE because E's naming rule
   may differ; if the script refuses them with rc 2 the test skips with a message instead of failing.
 
-Fixtures (local to this test; candidates for tests/fixtures/openshell/ if A adopts them):
-  gateway-login.default.{rc,err}  rc 1, authentication-failure text on stderr (no secret)
-  sandbox-get.default.{rc,err}    rc 1, "Unauthenticated" on stderr (case 2: cached token rejected)
+Fixtures: tests/fixtures/openshell/gateway-login.rejected.* (rc 1, authentication-failure text, no secret) and
+sandbox-get.unauthenticated.* (rc 1, "Unauthenticated": case 2, a cached token rejected at `sandbox get` is
+rc 13 per the FIND-113 decision implemented by hn-attach).
 
 Timeout budget: hn-attach's restored-run retry budget defaults to 120 s; the runs below pass an
 expected-start argument only with HN_ATTACH_RETRY_TOTAL_S=3 so that a (wrongly) retrying script
@@ -157,9 +157,6 @@ def test_login_failure_is_rc13_without_retry(tmp_path: Path) -> None:
 
 
 @needs_script
-@pytest.mark.xfail(strict=False, reason="the proven script maps only a failed login to rc 13; a cached token "
-                   "rejected at `sandbox get` ends rc 3. FIND-113 observed auth_failed at attach; E decides "
-                   "whether to classify an Unauthenticated get as 13 (owner-visible contract question).")
 def test_cached_token_rejected_at_sandbox_get_is_rc13(tmp_path: Path) -> None:
     r, calls = run_attach(HN_ATTACH, tmp_path, get_rc=1, cached_token=True)
     _skip_if_refused(r)

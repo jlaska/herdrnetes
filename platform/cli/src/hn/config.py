@@ -60,7 +60,13 @@ class Config:
     ready_timeout_s: int = 300
     ready_poll_s: int = 2
     audit_log: str = DEFAULT_AUDIT_LOG
+    git_user_name: str | None = None  # [git] identity for hn-hydrate; the email must be a GitHub noreply address
+    git_user_email: str | None = None
     credential_file: str | None = None  # optional: the hn-attach credential file, if visible to hn (workspace cross-check)
+
+
+NOREPLY_RE = re.compile(r"(?:[0-9]+\+)?[A-Za-z0-9][A-Za-z0-9-]*@users\.noreply\.github\.com")
+_GIT_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}")
 
 
 def _table(d: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -179,6 +185,17 @@ def parse(data: Mapping[str, Any]) -> Config:
     sess = _str(herdr, "session_path", "herdr") or DEFAULT_SESSION_PATH
     if not sess.startswith("/") or not re.fullmatch(r"[A-Za-z0-9_./-]+", sess):
         raise ConfigError("herdr.session_path must be an absolute path of [A-Za-z0-9_./-]")
+    git = _table(data, "git")
+    unknown_git = sorted(set(git) - {"user_name", "user_email"})
+    if unknown_git:
+        raise ConfigError(f"[git]: unknown key(s) {', '.join(unknown_git)}")
+    g_name, g_email = _str(git, "user_name", "git"), _str(git, "user_email", "git")
+    if (g_name is None) != (g_email is None):
+        raise ConfigError("[git] user_name and user_email must be set together")
+    if g_name is not None and not _GIT_NAME_RE.fullmatch(g_name):
+        raise ConfigError("git.user_name must be 1-64 characters of letters, digits, space, '.', '_' or '-'")
+    if g_email is not None and not NOREPLY_RE.fullmatch(g_email):
+        raise ConfigError("git.user_email must be a GitHub noreply address (<id>+<login>@users.noreply.github.com)")
     audit = _str(delete, "audit_log", "delete") or DEFAULT_AUDIT_LOG
     rt = create.get("ready_timeout_s", 300)
     rp = create.get("ready_poll_s", 2)
@@ -193,6 +210,7 @@ def parse(data: Mapping[str, Any]) -> Config:
         allowed_flags=tuple(flags_raw), allow_driver_config=allow_dc, scan_roots=tuple(roots),
         probe_timeout_s=timeout, operator_principal=_str(ident, "operator_principal", "identity"),
         herdr_principal=_str(ident, "herdr_principal", "identity"),
+        git_user_name=g_name, git_user_email=g_email,
         credential_file=_str(gw, "credential_file", "gateway"), principal_argv=tuple(pargv), herdr_session_path=sess, ready_timeout_s=rt, ready_poll_s=rp, audit_log=audit,
     )
 

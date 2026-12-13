@@ -147,7 +147,7 @@ def test_real_tree_is_clean() -> None:
 
 def test_sealed_secret_template_exists_and_is_value_free() -> None:
     d = ROOT / "deploy" / "base" / "sealed-secrets"
-    text = (d / "herdr-gateway-credential.sealedsecret.template.yaml").read_text()
+    text = (d / "hn-attach-credential.sealedsecret.template.yaml").read_text()
     assert "kind: SealedSecret" in text and "env: REPLACE_WITH_KUBESEAL_OUTPUT" in text
     assert not list(d.glob("kustomization*")), "templates must not be wired into a kustomization"
 

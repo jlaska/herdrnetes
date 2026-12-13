@@ -86,8 +86,8 @@ def hydrate(ctx: Context, name: str, alias: str, *, branch: str | None = None,
             git_user_name: str | None = None, git_user_email: str | None = None) -> None:
     """Idempotently hydrate `alias` (from config) into the sandbox. Raises HydrateError on any failure.
 
-    Identity defaults to HN_GIT_USER_NAME / HN_GIT_USER_EMAIL (a noreply address; hn-hydrate refuses others)
-    until the config schema gains a [git] table. No credential is passed: the transport authenticates
+    Identity: explicit arguments, then config `[git] user_name/user_email`, then HN_GIT_USER_NAME /
+    HN_GIT_USER_EMAIL (a noreply address; hn-hydrate refuses others). No credential is passed: the transport authenticates
     through whatever the sandbox provides (docs/design/git-credential-delivery.md).
     """
     repo = ctx.cfg.repos.get(alias)
@@ -95,10 +95,11 @@ def hydrate(ctx: Context, name: str, alias: str, *, branch: str | None = None,
         raise HydrateError(f"unknown repo alias {alias!r} (not in config)", 3)
     if not _ALIAS_RE.fullmatch(alias):
         raise HydrateError(f"invalid repo alias {alias!r}", 3)
-    uname = git_user_name or os.environ.get("HN_GIT_USER_NAME")
-    uemail = git_user_email or os.environ.get("HN_GIT_USER_EMAIL")
+    uname = git_user_name or ctx.cfg.git_user_name or os.environ.get("HN_GIT_USER_NAME")
+    uemail = git_user_email or ctx.cfg.git_user_email or os.environ.get("HN_GIT_USER_EMAIL")
     if not uname or not uemail:
-        raise HydrateError("git identity not configured (HN_GIT_USER_NAME / HN_GIT_USER_EMAIL)", 2)
+        raise HydrateError("git identity not configured (config [git] user_name/user_email, or HN_GIT_USER_NAME / "
+                           "HN_GIT_USER_EMAIL)", 2)
     if not _NOREPLY_RE.fullmatch(uemail):
         raise HydrateError("refusing git identity: only a GitHub noreply address is allowed", 3)
     cmd = ["hn-hydrate", "--url", repo.url, "--alias", alias, "--user-name", uname, "--user-email", uemail,

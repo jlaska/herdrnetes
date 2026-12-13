@@ -255,11 +255,7 @@ def test_remote_access_uses_ssh_and_kubectl_failure_is_informational() -> None:
     runner = RecordingRunner(handler=h)
     _, _, repo = make(w)
     assert status.collect(Context(cfg, runner), repo=repo)["healthy"]
-    # The foundation classifier does not know `ssh` (unknown verb = mutating, fail closed), so the remote reads are
-    # counted; every counted call must be exactly the bounded `ssh <target> cat <path>` read and nothing else.
-    # Follow-up: classify `ssh <target> cat <path>` as read-only in hn.mutation.
-    assert runner.mutating_calls
-    assert all(c[:3] == ("ssh", "herdr-host", "cat") and len(c) == 4 for c in runner.mutating_calls)
+    assert runner.mutating_count == 0
 
 
 def test_gateway_failure_raises_and_exit_6() -> None:
@@ -345,3 +341,20 @@ def test_server_log_read_is_bounded_to_recent_lines() -> None:
     w.server_log = 'event="persist.restore" outcome="parse_error"\n' + "x\n" * 5000
     ctx, _, repo = make(w)
     assert status.herdr_state(ctx)[0].restore_outcome is None  # old outcome fell outside the bound
+
+
+def test_table_output_is_sanitized_and_json_is_escaped(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx, _, repo = make(healthy_world())
+    doc, hs = status._collect(ctx, repo, status.StatusPaths())
+    evil = "x\x1b[2Jy\x9b"
+    doc["sandboxes"][0]["name"] = f"hn-{evil}"
+    doc["sandboxes"][0]["problems"] = [f"bad {evil}"]
+    doc["sandboxes"][0]["healthy"] = False
+    doc["healthy"] = False
+    monkeypatch.setattr(status, "_collect", lambda c, r, p: (doc, hs))
+    table, js = io.StringIO(), io.StringIO()
+    assert status.run_status(ctx, json=False, out=table) == 8
+    assert "\x1b" not in table.getvalue() and "\x9b" not in table.getvalue() and "\n" in table.getvalue()
+    assert "bad x?[2Jy?" in table.getvalue()
+    status.run_status(ctx, json=True, out=js)  # JSON escapes control characters itself (control)
+    assert "\x1b" not in js.getvalue() and json.loads(js.getvalue())["sandboxes"][0]["problems"] == [f"bad {evil}"]

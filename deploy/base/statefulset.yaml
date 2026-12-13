@@ -59,7 +59,7 @@ spec:
             - name: HN_ATTACH_CRED_FILE
               value: /var/run/hn-attach/credential/env
             - name: HN_ATTACH_STATE_DIR
-              value: /run/hn-attach/state
+              value: /run/hn-attach
             # Non-secret gateway registry (metadata and public CA) mounted read-only; the overlay supplies the gateway name path.
             - name: OPENSHELL_SYSTEM_GATEWAY_DIR
               value: /etc/openshell-gateway

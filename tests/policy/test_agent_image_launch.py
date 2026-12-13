@@ -47,7 +47,7 @@ class Sandbox:
         (self.root / "work").mkdir()
 
     def marker(self, alias: str | None = "repo-a") -> None:
-        (self.root / ".hn" / "ready").write_text("" if alias is None else alias + "\n")
+        (self.root / ".hn" / "ready").write_text("" if alias is None else f"alias={alias}\npath=/sandbox/work/{alias}\n")
 
     def workdir(self, alias: str = "repo-a") -> Path:
         d = self.root / "work" / alias
@@ -185,7 +185,8 @@ def test_bad_alias_argument(sb: Sandbox, alias: str) -> None:
     assert r.returncode == 2 and "alias" in r.stderr and not started(sb)
 
 
-@pytest.mark.parametrize("content", ["../x\n", "UPPER\n", "a b\n", "\n", ""])
+@pytest.mark.parametrize("content", ["alias=../x\n", "alias=UPPER\n", "alias=a b\n", "alias=\n", "\n", "",
+                                      "repo-a\n", "path=/x\nalias=repo-a\n"])  # bare / not-first-line alias is refused
 def test_bad_alias_in_marker(sb: Sandbox, content: str) -> None:
     (sb.root / ".hn" / "ready").write_text(content)
     r = sb.run()

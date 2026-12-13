@@ -175,6 +175,10 @@ def read_only_remote_command(cmd: Sequence[str]) -> bool:
         return not any(a in _FIND_WRITERS or a.startswith("-fprint") for a in cmd[1:])
     if c == "git":
         return _git_read_only(cmd)
+    if c == "herdr":  # exact read verbs, at most one positional id (safe charset, no options)
+        verb = tuple(cmd[1:3])
+        want = 4 if verb == ("pane", "get") else 3  # `get` takes exactly one id; the `list` verbs take none
+        return verb in READ_VERBS["herdr"] and len(cmd) == want and not any(a.startswith("-") for a in cmd[3:])
     return False
 
 
@@ -195,11 +199,37 @@ def _strip_env(argv: Sequence[str]) -> list[str] | None:
     return list(argv[i:]) or None
 
 
+# Neither the user part nor the host may start with `-` or `.`: ssh would parse `-E.@h` / `-J@h` as options.
+_SSH_TARGET = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _classify_ssh(argv: Sequence[str]) -> str:
+    """`ssh [-T] [-o BatchMode=yes] <target> <remote command...>`: read-only only when the target is a plain
+    host (no leading `-`, no spaces) and the remote command passes read_only_remote_command; every other ssh
+    option or form is unknown. Nothing else is parsed: -J/-o ProxyCommand/-F and friends are refused."""
+    i = 1
+    while i < len(argv) and argv[i] in ("-T", "-o"):
+        if argv[i] == "-o":
+            if i + 1 >= len(argv) or argv[i + 1] != "BatchMode=yes":
+                return UNKNOWN
+            i += 2
+        else:
+            i += 1
+    if i >= len(argv) or not _SSH_TARGET.fullmatch(argv[i]):
+        return UNKNOWN
+    remote = list(argv[i + 1:])
+    if not remote:
+        return UNKNOWN  # an interactive login, not a command
+    return READ if read_only_remote_command(remote) else MUTATING
+
+
 def classify(argv: Sequence[str]) -> str:
     """"0" read-only, "1" known mutating, "?" unknown (treat as mutating)."""
     if not argv:
         return UNKNOWN
     tool = os.path.basename(argv[0])
+    if tool == "ssh":
+        return _classify_ssh(argv)
     if tool == "env":
         inner = _strip_env(argv)
         return classify(inner) if inner else UNKNOWN

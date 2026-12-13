@@ -85,16 +85,16 @@ jobs:
           printf '%s' "$APT_SNAPSHOT" | grep -Eq '^[0-9]{8}T[0-9]{6}Z$' || { echo "bad apt snapshot" >&2; exit 1; }
           for n in 1 2; do
             podman build --no-cache --timestamp 0 --build-arg "APT_SNAPSHOT=$APT_SNAPSHOT" \
-              -f "$CONTAINERFILE" -t "localhost/agent-img:build$n" .
+              -f "$CONTAINERFILE" -t "localhost/agent-image:build$n" .
           done
-          a=$(podman image inspect --format '{{.Id}}' localhost/agent-img:build1)
-          b=$(podman image inspect --format '{{.Id}}' localhost/agent-img:build2)
+          a=$(podman image inspect --format '{{.Id}}' localhost/agent-image:build1)
+          b=$(podman image inspect --format '{{.Id}}' localhost/agent-image:build2)
           [ "$a" = "$b" ] || { echo "builds are not reproducible: $a != $b" >&2; exit 1; }
           echo "image_id=$a" >>"$GITHUB_OUTPUT"
       - name: Image checks (no network, no credential)
         run: |
           set -eu
-          i=localhost/agent-img:build1
+          i=localhost/agent-image:build1
           podman run --rm --network=none "$i" /bin/sh -c '
             set -eu
             for b in git sh hn-launch hn-probe hn-hydrate claude; do command -v "$b" >/dev/null; done
@@ -128,8 +128,8 @@ jobs:
         run: |
           set -eu
           podman build --no-cache --timestamp 0 --build-arg "APT_SNAPSHOT=$APT_SNAPSHOT" \
-            -f "$CONTAINERFILE" -t localhost/agent-img:publish .
-          got=$(podman image inspect --format '{{.Id}}' localhost/agent-img:publish)
+            -f "$CONTAINERFILE" -t localhost/agent-image:publish .
+          got=$(podman image inspect --format '{{.Id}}' localhost/agent-image:publish)
           [ "$got" = "$WANT_ID" ] || { echo "rebuild differs from the validated build" >&2; exit 1; }
       - name: Push by digest (the only step that sees the token)
         env:
@@ -140,6 +140,6 @@ jobs:
           tag="agent-$(date -u +%Y%m%d)-${GITHUB_SHA%"${GITHUB_SHA#???????}"}"
           if podman manifest inspect "$IMAGE:$tag" >/dev/null 2>&1; then echo "tag exists; never overwritten" >&2; exit 1; fi
           printf '%s' "$GH_TOKEN" | podman login ghcr.io -u "$GH_ACTOR" --password-stdin
-          podman push --digestfile /tmp/digest localhost/agent-img:publish "docker://$IMAGE:$tag"
+          podman push --digestfile /tmp/digest localhost/agent-image:publish "docker://$IMAGE:$tag"
           podman logout ghcr.io
           echo "DIGEST $IMAGE@$(cat /tmp/digest) (record in deploy/images.lock.yaml; consumers pin the digest, never the tag)" >>"$GITHUB_STEP_SUMMARY"

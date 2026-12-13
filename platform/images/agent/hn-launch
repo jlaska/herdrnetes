@@ -12,7 +12,7 @@
 #   refuse  partial or inconsistent state, an explicit mode that contradicts the state, or a bad alias: exit nonzero,
 #           message on stderr, agent NOT started. Never falls back to a fresh session.
 #
-# alias: argument, else HN_REPO_ALIAS, else the first line of the ready marker (interface with hn-hydrate; see runbook).
+# alias: argument, else HN_REPO_ALIAS, else the `alias=` first line of the ready marker (interface with hn-hydrate).
 # Exit codes: 1 refuse (state), 2 usage or bad alias, 3 ready marker not seen in time, 4 agent binary missing,
 #             5 credential form refused. On success this process becomes the agent (exec); it never returns 0.
 # No credential is ever read into a file, echoed or logged: the only value inspected is the FORM (prefix) of
@@ -91,6 +91,8 @@ else
   done
   MARK=
   IFS= read -r MARK <"$READY" || true
+  # hn-hydrate writes `alias=<alias>` as the first line (then path=, also=); a bare alias line is not the contract.
+  case $MARK in alias=*) MARK=${MARK#alias=} ;; *) MARK= ;; esac
   if [ -z "$ALIAS" ]; then ALIAS=$MARK; fi
   valid_alias "$ALIAS" || refuse "no valid repository alias (argument, HN_REPO_ALIAS or marker first line)" 2
   [ -z "$MARK" ] || [ "$MARK" = "$ALIAS" ] || refuse "alias differs from the ready marker"

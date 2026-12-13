@@ -3,7 +3,7 @@
 Templates only. This directory holds no values and no ciphertext. It is not referenced by any
 kustomization; workstream D's overlay includes the real SealedSecret.
 
-- `herdr-gateway-credential.sealedsecret.template.yaml`: shape of the single Secret that carries the
+- `hn-attach-credential.sealedsecret.template.yaml`: shape of the single Secret that carries the
   Herdr gateway credential file (key `env`, `KEY=VALUE` lines per `platform/contract/cred-file.md`).
 - Sealing mechanism: Bitnami Sealed Secrets is the **proposed** default (design 4 B names SealedSecret).
   The owner may choose another mechanism (external secrets operator, SOPS); the runbook steps that
