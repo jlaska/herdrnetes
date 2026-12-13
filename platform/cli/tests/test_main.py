@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 import pytest
-from hn.main import COMMANDS, main
+from hn.main import COMMANDS, STUB_COMMANDS, main
 
 
 def test_help_exit0(capsys: pytest.CaptureFixture[str]) -> None:
@@ -14,7 +14,7 @@ def test_help_exit0(capsys: pytest.CaptureFixture[str]) -> None:
     assert "create" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("cmd", COMMANDS)
+@pytest.mark.parametrize("cmd", STUB_COMMANDS)
 def test_stub_commands_exit2(cmd: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert main([cmd]) == 2
     assert "not implemented" in capsys.readouterr().err
@@ -27,3 +27,7 @@ def test_no_command_is_usage() -> None:
 def test_module_entry() -> None:
     p = subprocess.run([sys.executable, "-m", "hn.main", "--help"], capture_output=True, text=True, check=False)
     assert p.returncode == 0 and "usage: hn" in p.stdout
+
+
+def test_all_commands_are_known() -> None:
+    assert set(STUB_COMMANDS) <= set(COMMANDS) and {"create", "list", "attach", "delete", "sweep"} <= set(COMMANDS)
