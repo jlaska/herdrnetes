@@ -11,7 +11,11 @@ Placeholder convention for sanitized real identifiers: <private-ip>, <pod-ip-N>
 (existing <ip> is acceptable); never put real values in the allowlist.
 The scanner and the allowlist are excluded by exact repo-relative path. Stdlib only.
 """
-import os, re, subprocess, sys, tempfile
+import os
+import re
+import subprocess
+import sys
+import tempfile
 
 SELF = "scripts/scan-private-identifiers.py"
 ALLOW_REL = "scripts/private-identifiers-allowlist.txt"
@@ -91,11 +95,13 @@ def self_test():
         assert [h[0] for h in scan(d, os.path.join(d, ALLOW_REL))[0]] == ["sub/ok.txt"]
         open(os.path.join(d, ALLOW_REL), "w").write("*.txt\t10.1.2.3\tr\n")
         try:
-            scan(d, os.path.join(d, ALLOW_REL)); raise AssertionError("glob accepted")
+            scan(d, os.path.join(d, ALLOW_REL))
+            raise AssertionError("glob accepted")
         except SystemExit:
             pass
     with tempfile.TemporaryDirectory() as d:  # unreadable/non-UTF8 counted
-        _mk(d, {"b.bin": ""}); open(os.path.join(d, "b.bin"), "wb").write(b"\xff\xfe\x00")
+        _mk(d, {"b.bin": ""})
+        open(os.path.join(d, "b.bin"), "wb").write(b"\xff\xfe\x00")
         assert scan(d, os.path.join(d, ALLOW_REL))[1] == [("b.bin", "UnicodeDecodeError")]
     rc = main(["--root", repo])
     assert rc == 0, "full scan of this repo must exit 0"
