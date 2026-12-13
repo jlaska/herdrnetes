@@ -437,6 +437,11 @@ def delete(ctx: Context, repo: RepoApi, name: str, discard: bool = False, confir
                 evidence = _canon(probe)
             except Exception as e:  # a result of the wrong shape is never treated as clean
                 causes, rcode, verdict = [f"probe result unusable: {type(e).__name__}: {e}"], rc.UNKNOWN, "unknown"
+    um = getattr(probe, "unmanaged_files", None) if probe is not None else None
+    if not isinstance(um, int) or isinstance(um, bool):
+        err(f"hn delete: warning: files under /sandbox outside any repository could not be counted; any such files will be destroyed with {name}")
+    elif um > 0:
+        err(f"hn delete: warning: {um} file(s) under /sandbox outside any repository will be destroyed with {name} (not covered by the push check)")
     if rcode != rc.OK:
         if not discard:
             err(f"hn delete: refusing to delete {name}: {'work is at risk' if rcode == rc.AT_RISK else 'state is unknown'}")

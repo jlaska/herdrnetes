@@ -20,7 +20,7 @@ from types import ModuleType
 from typing import Any, TextIO
 
 from . import repo as _repo_module
-from .herdrctl import Registration, parse_registrations
+from .herdrctl import Herdr, Registration, parse_registrations
 from .lifecycle import Context
 from .naming import is_valid_attach_name
 from .openshell import ParseError, SandboxInfo, checked, parse_sandbox_get, parse_sandbox_list
@@ -82,9 +82,9 @@ def _herdr_exec(ctx: Context, argv: list[str]) -> Any:
     if cfg.herdr_access == "remote":
         if not cfg.herdr_target:
             raise GatewayError("herdr.target is required for herdr.access = remote")
-        return ctx.runner.run(["ssh", cfg.herdr_target, *argv])
+        return ctx.runner.run(Herdr(cfg, ctx.runner)._wrap(argv))
     base = ["kubectl"] + (["-n", cfg.herdr_namespace] if cfg.herdr_namespace else [])
-    return ctx.runner.run([*base, "exec", cfg.herdr_pod, "--", *argv])
+    return ctx.runner.run([*base, "exec", cfg.herdr_pod, "-c", "herdr", "--", *argv])
 
 
 def _kubectl_json(ctx: Context, kind: str, name: str) -> dict[str, Any]:

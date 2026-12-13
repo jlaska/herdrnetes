@@ -39,7 +39,7 @@ Not covered by the prediction: other files changed between v0.9.4 and v0.9.5 (`s
 
 ## 4. Failed rollback is a recorded result
 
-If any sandbox fails a check: stop; do not retry blindly or edit `session.json` by hand. Record the result with the prediction, observed rows and logs (sanitized) on #110, and ask the owner for a disposition. Recovery options for the owner to choose: restore the saved `session.json` and restart Herdr; roll forward to the previous digest; `hn attach <name>` per row. A failed rollback does not block MVP done (#110).
+If any sandbox fails a check: stop; do not retry blindly or edit `session.json` by hand. Record the result with the prediction, observed rows and logs (sanitized) on #110, and ask the owner for a disposition. Recovery options for the owner to choose: restore the saved `session.json` and restart Herdr; roll forward to the previous digest; `hn attach <name>` per row. A failed rollback does not by itself block MVP done, but it requires the owner's explicit disposition, recorded on #110, before MVP done is declared (MVP-D8, owner 2026-12-12).
 
 ## 5. Result record template
 

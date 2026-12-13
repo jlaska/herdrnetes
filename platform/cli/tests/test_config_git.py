@@ -56,3 +56,9 @@ def test_hydrate_without_any_identity_is_refused_and_runs_nothing(monkeypatch: p
     monkeypatch.delenv("HN_GIT_USER_EMAIL", raising=False)
     code, text, calls = _hydrate_argv(config.parse(BASE), monkeypatch)
     assert code == 2 and "[git]" in text and calls == []
+
+
+@pytest.mark.parametrize("alias", ["my.repo", "a" * 33, "Upper", "a_b"])
+def test_repo_alias_must_match_the_launcher_rule(alias: str) -> None:
+    with pytest.raises(config.ConfigError):
+        config.parse({**BASE, "repos": {alias: {"url": "https://github.com/o/r"}}})
