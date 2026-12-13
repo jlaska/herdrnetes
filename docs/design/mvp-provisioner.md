@@ -1,0 +1,247 @@
+# MVP provisioner design (option B of MVP-D2)
+
+*Agent-generated (Claude Code); offline design for [#141](https://github.com/jlaska/herdrnetes/issues/141). Status: **Proposed**. It implements [ADR-0003](../decisions/ADR-0003-agent-start-provisioner.md), which is itself Proposed and not accepted. Grants no live authority.*
+
+Inputs: [MVP-D2 evaluation](mvp-d2-agent-start.md) (PR #150), [design of record](mvp-platform.md), [Git credential delivery](git-credential-delivery.md), merged `platform/cli/src/hn/*`, `platform/contract/*`, `platform/images/herdr/*` (entrypoint, config, sshd shim), `deploy/base`, `deploy/components/remote-access`, Herdr v0.9.5 source (commit `2ecf19a92fc3a7fff75b6ce3655ef04f4625ec01`).
+
+Labels: **SRC** source-verified (read, not run), **DEM** demonstrated, **INF** inference, **HYP** untested, **P** proposal.
+
+Owner decisions in force (2026-12-12): MVP-D2 = option B; the MVP user population is a single trusted operator; MVP-D1 = sshd sidecar on the private load-balancer pool; MVP-D3 per-sandbox provider with a single-repo token and no automatic raw-credential fallback; D4 Herdr stays at role `user` temporarily; D5 deletion-protection details; D7 N = 2 plus a 3rd started and deleted.
+
+## 1. Components
+
+```text
+ client (LAN)                         Kubernetes namespace (platform)
+ ┌──────────────┐  ssh -T (D1)   ┌──────────────────────── Herdr pod ───────────────────────┐
+ │ herdr --remote│───────────────▶│ sshd sidecar ──(unix socket volume)──▶ herdr container   │
+ │ --remote-     │  bridge only   │  (no credential,                       - herdr server     │
+ │  keybindings  │                │   shim: 3 verbs)                       - hn-attach panes  │
+ │  server       │                │                                        - hn-start trigger │
+ └──────────────┘                │                                        - projected token  │
+                                  └──────────────────────────────┬────────────────────────────┘
+                                         TLS + SA token (aud hn-provisioner)
+                                  ┌──────────────────────────────▼──────────────┐
+                                  │ hn-provisioner Deployment (1 replica)        │
+                                  │  HTTP API + embedded `hn` library            │
+                                  │  gateway credential (own OIDC client)        │
+                                  │  token store (per-alias), state volume       │
+                                  └───────────────┬───────────────┬──────────────┘
+                                                  │ gRPC/HTTPS    │ TokenReview
+                                          OpenShell gateway   kube-apiserver
+```
+
+| Component | New or changed | Role |
+|---|---|---|
+| `hn-provisioner` (service) | **new**, `platform/provisioner/` | HTTP API in front of the `hn` library: start, abort, delete, list, status. Holds create authority and the alias token store |
+| `hn-provisioner` image | **new**, `platform/images/provisioner/` | Python by digest, `openshell` CLI pinned like the Herdr image, the `hn` wheel and the service. Non-root, read-only root filesystem |
+| `deploy/components/provisioner/` | **new** optional kustomize component | Deployment, Service, ServiceAccount, RBAC for TokenReview, NetworkPolicies, state PVC, SealedSecret references, ConfigMap, Herdr StatefulSet patch |
+| `hn-start` trigger | **new**, `platform/trigger/hn-start` (POSIX sh), baked into the Herdr image | The in-pod native trigger: alias menu, API client, local pane flow |
+| Herdr image | **changed** (`platform/images/herdr/`) | adds `curl`, `jq` (from the pinned apt snapshot), `hn-start`, one `[[keys.command]]` entry, a CA bundle mount path |
+| `hn` library | **changed** (`platform/cli`) | seams in section 6 |
+| sshd sidecar shim | **unchanged** | still exactly `status client\|server --json` and `remote-client-bridge [--idle-timeout-v1]`; see section 8 |
+
+**Component or base (REQ-021).** The provisioner is an **optional component**, not part of the base. The base stays a Herdr that holds no create path and no repository tokens; adding the component is what grants create authority, and it is an explicit, reviewable overlay change (like `remote-access`). The Herdr image and its key binding are baked regardless; without the component `hn-start` prints "provisioner not configured" and exits 2.
+
+## 2. Provisioner API (P)
+
+Transport: HTTPS, port 8443, server certificate from a Secret, CA public certificate in a ConfigMap mounted into the Herdr pod (owner supplies both; no cert-manager assumed). Plain HTTP is refused. All endpoints except `GET /healthz` require `Authorization: Bearer <projected token>`.
+
+Common rules: JSON bodies, `Content-Type: application/json`, size limit 4 KiB, unknown fields rejected, strict regexes on every value (the same regexes `hn` already uses: alias `[a-z0-9][a-z0-9-]{0,31}`, sandbox name `^hn-[a-z0-9-]{1,16}$` at most 19 characters, branch `[A-Za-z0-9][A-Za-z0-9._/-]{0,100}`, idempotency key UUID). Nothing from a request is ever interpolated into a shell line or an `openshell` flag; `hn`'s `build_create_argv` and the mutation classifier remain the only way to build argv.
+
+| Method and path | Request | Success response | Purpose |
+|---|---|---|---|
+| `GET /healthz` | none | `200 {"ok":true}` | liveness; no detail, no secrets |
+| `GET /v1/aliases` | none | `200 {"aliases":[{"alias","default_branch"}]}` | alias menu for the trigger |
+| `POST /v1/starts` | `{"alias","branch"?, "idempotency_key"}` | `202 {"request_id","state"}`; same key returns the same record | begin a start |
+| `GET /v1/starts/{id}` | none | `200 {"request_id","state","step","sandbox"?,"started_ms"?,"hn_exit"?,"leftovers":[...]}` | poll |
+| `POST /v1/starts/{id}/ack` | `{"pane"}` (opaque pane id, validated) | `200` | trigger registered the pane |
+| `POST /v1/starts/{id}/abort` | `{}` | `200 {"state":"aborted"}` or `200 {"state":"failed","hn_exit":7,"leftovers":[...]}` | trigger could not register the pane, or the user cancelled |
+| `GET /v1/sandboxes` | none | `200 {"sandboxes":[{"name","phase","created_by_request"?}]}` | gateway-side list, platform prefix only (the trigger joins with local panes) |
+| `DELETE /v1/sandboxes/{name}` | `{"confirm": "<name>"}` | `200 {"deleted":true,"leftovers":[]}` | protected delete, no override |
+| `GET /v1/status` | none | `200` limits in use, credential and token expiry days, gateway reachable, journal health | `hn status`-style health |
+
+**States** of a start: `accepted`, `creating`, `waiting_ready`, `delivering_credential`, `hydrating`, `attach_ready` (carries `sandbox`, `started_ms`), `acknowledged` (terminal, success), `failed` (terminal, with `hn_exit` and `leftovers`), `aborted` (terminal).
+
+**Error body:** `{"error":{"hn_exit":<int|null>,"name":"<exit name>","reason":"<short token>","message":"<text without secrets>"}}`. Mapping to `platform/contract/exit-codes.md` (no new exit code is added; the contract changes only by a PR naming every consumer):
+
+| Situation | HTTP | `hn_exit` / name | Notes |
+|---|---|---|---|
+| Missing or invalid token, wrong ServiceAccount or pod | 401 / 403 | null | the provisioner's own authentication; not an `hn` outcome (rc 13 stays `hn-attach` only) |
+| Malformed request, unknown field, unknown alias | 400 / 404 | 2 usage | |
+| Create-form guard, name rule, identity guard, **limit or rate refused** | 403 / 429 | 3 guard (`reason`: `form`, `identity`, `quota`, `rate`, `busy`) | `busy` = a start is already in flight |
+| Deletion protection: work at risk | 409 | 4 at-risk | message names the cause |
+| Unknown state (fail closed) | 409 | 5 unknown | exactly like 4 |
+| Gateway or authentication failure of the provisioner | 502 | 6 gateway | |
+| Partial failure | 200 on a terminal record (`state: failed`) or 500 on a synchronous delete | 7 partial | `leftovers` is an exact list |
+| Unhealthy status | 200 with `"healthy":false` | 8 unhealthy | |
+| Internal bug | 500 | 1 error | |
+
+**Authentication and authorization** (ADR-0003 decisions 3 and 4):
+1. TLS server certificate; the trigger pins the CA from the mounted ConfigMap.
+2. Bearer token: a projected ServiceAccount token, audience `hn-provisioner`, `expirationSeconds` 600, mounted only into the `herdr` container (not the sshd sidecar) at `/var/run/hn-provisioner/token`. The trigger re-reads the file per call.
+3. The provisioner calls `TokenReview` (its ServiceAccount has only `tokenreviews.authentication.k8s.io` `create`) with the same audience, then requires: authenticated, username equals the Herdr ServiceAccount, and the `authentication.kubernetes.io/pod-name` extra equals the Herdr pod. Anything else is 403. TokenReview results are cached for at most 30 seconds and never beyond token expiry. (HYP: behaviour on this cluster, including egress to the API server.)
+4. Authorization: alias allowlist from the provisioner ConfigMap (the `hn` `[repos]` table, so aliases, URLs and default branches are the same as for the operator CLI); no other input selects what is created.
+5. Limits (config, defaults P): `max_sandboxes = 4` counted from `sandbox list` (prefix `hn-`) at request time, one start in flight (a second returns 429 `busy`), at most 6 accepted starts per hour (in-memory token bucket plus the journal), request body 4 KiB, and a global concurrency cap on the HTTP server.
+6. Every request is logged as one JSON line to stdout: time, request id, route, alias, sandbox, caller pod name, outcome, hn exit. No tokens, headers, repository contents or credential paths (the secret-hygiene tests below assert this).
+
+## 3. Start sequence and who performs each step
+
+Exact order (`platform/cli/src/hn/lifecycle.py` `create` is the proven skeleton: create, `_wait_ready`, hydrate, baseline `sandbox get`, register pane):
+
+| # | Step | Performed by | Detail | On failure |
+|---|---|---|---|---|
+| 0 | Key press, alias chosen | trigger (Herdr server runs it) | `hn-start` lists aliases (`GET /v1/aliases`), user selects; generates an idempotency key | exit 2, nothing created |
+| 1 | `POST /v1/starts` | trigger then provisioner | authenticate, authorize, check limits, write the **intent** to the journal (request id, alias, planned name), return 202 | 4xx, nothing created |
+| 2 | Create sandbox | provisioner (`hn` `build_create_argv`, name from `naming.generate`) | `openshell sandbox create --workspace W --name N --from <digest> --provider <inference> -- hn-launch`; journal `created sandbox N` immediately after success, intent before | create failure: nothing exists; `failed` rc 6 |
+| 3 | Wait `Ready` | provisioner (`_wait_ready`) | bounded by `ready_timeout_s` | cleanup (section 5) |
+| 4 | Provider and credential delivery | provisioner | create provider `<N>-g` from the alias token over stdin (never argv or logs), attach to the sandbox. **HYP:** whether a provider attached after create reaches later processes; if the live spike (#26) shows it must be bound at create, step 4 moves before step 2 inside the provisioner and nothing outside changes | cleanup |
+| 5 | Hydrate | provisioner (`hn.repo` client, `sandbox exec hn-hydrate`) | clone, branch, ready marker | cleanup |
+| 6 | Launch marker | provisioner | `sandbox get`: phase `Ready` and `main_process_started_at_ms` read as the identity baseline (as `create` does after hydration). State `attach_ready` with `sandbox` and `started_ms` | cleanup |
+| 7 | Pane flow | trigger, **in the Herdr pod** | local `herdr`: workspace for the alias (create if absent) or `pane split`; `pane rename` to the sandbox name; `pane send-text hn-attach N MS` and `Enter` (mirrors `herdrctl.open_pane`); verify the registration appears in the local session | trigger closes a half pane (`herdr pane close`), then `POST abort` |
+| 8 | `POST /v1/starts/{id}/ack` | trigger | marks `acknowledged`, closes the journal entry | the TTL path (section 5) |
+
+The trigger never talks to the gateway; the provisioner never talks to Herdr. Pane operations are local socket calls inside the Herdr container (SRC: custom commands receive `HERDR_SOCKET_PATH` and `HERDR_BIN_PATH`, `src/app/custom_commands.rs:244-254`), so the start needs **no ssh, no kubectl and no Kubernetes credential on the client**, before #25 (an operator attached with `kubectl exec -it` can use the same key) and after #25 (the user attached with `herdr --remote`). `herdr.access = kubectl|remote` is an `hn` operator-workstation setting and is not used by this path.
+
+## 4. The in-Herdr trigger (P)
+
+**Form: a `[[keys.command]]` popup, not the plugin.** Minimal native form with one action and alias input:
+
+```toml
+# platform/images/herdr/config.toml (baked; the key itself is to be checked against the 0.9.5 default bindings)
+[[keys.command]]
+key = "prefix+alt+n"
+type = "popup"
+command = "/usr/local/bin/hn-start"
+description = "start an agent"
+width = "80%"
+height = "60%"
+```
+
+Why this and not the thin plugin of #115: a popup is an interactive terminal process, so it takes the alias choice and shows progress; there is no plugin registration state (`herdr plugin link` state lives in the user's Herdr home and needs a registration step at pod start), no manifest, and no extra trust surface (DOC `plugins.mdx`: plugins run with Herdr's full trust and are not sandboxed). SRC and DOC basis: custom commands of types `shell`, `pane`, `popup` and `plugin_action` are executed by the server (`src/app/custom_commands.rs:212-226`), popups receive all terminal input until the command exits (`configuration.mdx` Custom command keybindings), and a popup that exits closes, so `hn-start` waits for Enter on failure so the message stays visible.
+
+**Requirement on the client:** attach with `herdr --remote <target> --remote-keybindings server`. With the default local keybindings the client clears custom commands (`src/client/shell/config.rs:237,325`); with `server` it binds the server's published commands and sends only the opaque id back (`config.rs:228-262,267`; `src/protocol/wire.rs:1006`). A saved-machine client merges the selected server's commands (the Local-source branch, INF). Documented in the start runbook and in the #25 client instructions. **HYP:** the whole path through the sshd bridge with server keybindings (live, #145). The server keybindings replace the user's local ones, so the baked `config.toml` must carry the defaults the operator expects.
+
+**`hn-start` behaviour (POSIX sh + curl + jq):**
+- reads the CA bundle and the token file; refuses to run if either is missing (rc 2);
+- never echoes the token; passes it to `curl` through a header file or `--config -` on stdin, never argv (so it is not in `ps`);
+- validates every value it parses from a response with `case` globs (sandbox name `hn-*`, digits for `started_ms`) before using it in any `herdr` call; it never `eval`s or interpolates response text into a shell line;
+- menu: `[s]tart`, `[d]elete`, `[l]ist`;
+- delete: lists sandboxes, requires the user to retype the sandbox name, calls `DELETE`, then closes the matching pane (found in the local `session.json` with the same `jq` filter the tests compare against `hn.herdrctl.parse_registrations`); a refusal (rc 4 or 5) is printed with the cause and the pointer "override: run `hn delete NAME --discard-unpushed-work --confirm NAME` on the operator workstation";
+- a hard timeout on every call and an overall start timeout slightly above `ready_timeout_s`.
+
+**Image delta:** `curl` and `jq` from the pinned apt snapshot (the Herdr image comment "No python3/git/node" stays true), `hn-start`, the key binding, a CA ConfigMap mount.
+
+## 5. Failure and cleanup (REQ-018, REQ-020)
+
+**Journal.** The provisioner keeps an append-only JSON-lines journal on a small PVC (1 Gi is far more than needed; storage class is an overlay value), fsynced before and after every gateway mutation: `intent{request,alias,name}`, `created{sandbox}`, `provider{name}`, `attach_ready`, `acknowledged`, `aborted`, `cleaned{items}`, `leftover{items}`. It is the source of truth for "what this request created".
+
+**Rules:**
+1. **Only what this request created is ever removed.** Cleanup consults the journal; a sandbox or provider not recorded as created by the request is never touched (negative test: a pre-existing sandbox of the same repository and a pre-existing provider survive every injected failure). This is the #143 criterion.
+2. **A failure before `attach_ready`** (steps 2 to 6): remove the provider then the sandbox unconditionally (no work can exist: no pane was attached and no user input was possible). If a removal fails the record ends `failed` with `hn_exit` 7 and the exact `leftovers` list (for example the `openshell` commands to run), and the leftover list is also written to the journal and shown by `GET /v1/starts/{id}` and `GET /v1/status`.
+3. **A failure after `attach_ready`** (abort from step 7, or the TTL): removal goes through the **protected delete** algorithm (the same code path as `DELETE /v1/sandboxes`, the D5 probe, no override). A probe that is not clean leaves the sandbox in place and reports it.
+4. **TTL:** a start that stays in `attach_ready` for more than 10 minutes without an ack is treated as abandoned (the Herdr popup was lost) and goes through rule 3. A start in `creating` to `hydrating` that has made no progress for `ready_timeout_s` plus a margin goes through rule 2.
+5. **Idempotent retry:** the same `idempotency_key` returns the existing record, whatever its state. A new key after a `failed` record creates a new sandbox only after the earlier request's resources are removed or listed as leftovers; the leftovers do not block a new start but are kept in `GET /v1/status` until cleared.
+6. **Provisioner restart:** on startup the journal is replayed; any non-terminal request without a live worker is advanced to rule 2 or 3 (steps are idempotent: `sandbox get` before `create` retry, `provider list` before `provider create`).
+7. **Single in-flight start** removes the need to reason about interleaved cleanups.
+8. **Orphans** (sandboxes with the platform prefix and no journal entry or no Herdr registration) are reported by `GET /v1/sandboxes` joined by the trigger with the local registrations, and by `hn sweep --dry-run` on the operator workstation (MVP-D9: no bulk delete; removal is one protected delete at a time).
+
+## 6. Reusing the `hn` library (P; concrete seams)
+
+The provisioner is `platform/provisioner/src/hn_provisioner/` depending on the `hn` package by path (one uv workspace; `platform/cli` stays installable on its own). Today `lifecycle.create` and `delete` fuse gateway steps with Herdr pane steps and print to stdout; the provisioner needs only the first. Exact changes (package WP-1):
+
+| Module | Change |
+|---|---|
+| `hn/lifecycle.py` | Split `create` into `provision(ctx, repo, alias, branch, name_hint) -> Provisioned(name, started_ms, created=[...])` (create through the baseline `sandbox get`, raising `HnError` with `leftovers`) and the existing pane step. `create` becomes `provision` plus `_register_pane`, behaviour and output unchanged. Likewise `delete` into `protected_delete(ctx, repo, name) -> DeleteResult` (probe, TOCTOU re-read, sandbox delete, provider delete) and `Herdr` pane release. The override path stays in `delete` and is not reachable from `protected_delete`'s API |
+| `hn/lifecycle.py` | Add **credential delivery** (#26, #143): create the per-sandbox provider from a `TokenSource` protocol. `StdinTokenSource` (operator, prompt) and `FileTokenSource` (provisioner, one file per alias, reads once, never logged). The delivery code is shared by `hn create` and the provisioner. Removal of the provider is already in `_do_delete` |
+| `hn/herdrctl.py` | Add `NullHerdr` (no registrations, no panes) so the provisioner's `Context` needs no `herdr.access`; `Herdr` unchanged |
+| `hn/config.py` | A `[provisioner]` table (listen address, limits, journal path, token-store directory, TTLs). `[repos]`, `[images]`, `[providers]`, `[gateway]`, `[identity]` are reused as they are. For the provisioner, `identity.operator_principal` is the provisioner's gateway principal and `identity.herdr_principal` stays Herdr's, so the existing identity guard (refuse the Herdr principal, require the configured one) is unchanged and still fail-closed |
+| `hn/runner.py`, `hn/mutation.py`, `hn/naming.py`, `hn/openshell.py`, `hn/repo/*` | Reused unchanged: the single `Runner` seam, the mutating-call classifier, the name scheme and 19-character limit, the gateway parsers, hydrate and probe |
+| `hn_provisioner` (new) | HTTP server (stdlib `http.server`, TLS), TokenReview client, limits, journal, worker, JSON schemas; no business logic duplicated from `hn` |
+
+Output discipline: `provision` and `protected_delete` return structured results and raise `HnError`; they do not print. The CLI wrappers print as today.
+
+## 7. Delete, list, status, break-glass
+
+- **Delete (user path):** `DELETE /v1/sandboxes/{name}` runs the D5 protection probe through `hn.repo.probe` (read-only `sandbox exec hn-probe`), the identity re-read just before delete, then removes the sandbox and its provider. Refuses with 4 or 5 and the cause; **no override** is accepted by the API (a body field for it is rejected as an unknown field). The trigger closes the pane after success.
+- **Why delete is in the provisioner and not only on the workstation:** the sshd shim permits no API verbs, so a workstation `hn delete` cannot close the Herdr pane without `kubectl exec`; the day-to-day path must need neither kubectl nor a Kubernetes credential.
+- **Override delete, sweep, doctor, status with Herdr registrations:** `hn` on the operator workstation (operator OIDC identity), as before (design of record decision 1, kubectl fallback operator-only). Owner question in ADR-0003.
+- **List:** `GET /v1/sandboxes` (gateway view, platform prefix) joined by the trigger with the local session; `GET /v1/status` for limits and expiry.
+
+## 8. What the sshd sidecar verb allowlist must and must not permit
+
+Under this design the stock native client needs **exactly** the verbs the shim already allows (`herdr/remote/herdr-shim`): `status client --json`, `status server --json`, `remote-client-bridge`, `remote-client-bridge --idle-timeout-v1`. Nothing is added.
+
+Must **not** be permitted (and the shim tests keep asserting refusal, exit 255): `remote-api-bridge` (not needed: no `herdr --machine` is used because the trigger runs in the pod), `server stop`, `plugin`, `workspace`, `pane`, any `cat`, any shell. The D1 amendment that listed `remote-api-bridge` and `cat session.json` for the option-A path (#151) is **not needed** by option B and should not be adopted for it. The provisioner token is mounted only into the `herdr` container, not the sidecar; the sidecar now sits behind a LoadBalancer Service (PR #153) and shares the pod network namespace, which is why authentication is a container-scoped token and not a NetworkPolicy alone. Residual (inherited, accepted): an SSH identity that can run the bridge is equivalent to a shell in the Herdr container (shim header), hence able to call the provisioner. This is the single-operator assumption.
+
+## 9. Deployment component `deploy/components/provisioner/` (P)
+
+| File | Content |
+|---|---|
+| `kustomization.yaml` | `kind: Component`; resources below; patch on the Herdr StatefulSet; ConfigMap generator for the `hn` provisioner config |
+| `deployment.yaml` | 1 replica, `Recreate`, non-root, `readOnlyRootFilesystem`, drop all capabilities, `seccompProfile: RuntimeDefault`, `automountServiceAccountToken: true` (it needs TokenReview), tmpfs for OpenShell state, image by digest (`images.lock.yaml` entry, digest-pin lint) |
+| `service.yaml` | ClusterIP, port 8443 |
+| `serviceaccount.yaml`, `rbac.yaml` | SA `hn-provisioner`; ClusterRole with `create` on `tokenreviews.authentication.k8s.io` only; ClusterRoleBinding |
+| `networkpolicy.yaml` | Ingress to the provisioner: only pods labelled as the Herdr pod, port 8443. Egress: DNS, the gateway pods (as in `herdr-egress`), the IdP endpoint, the API server for TokenReview; everything else denied (no GitHub egress: provider creation goes through the gateway). Additional egress policy for the Herdr pod to the provisioner Service (policies are additive to `herdr-egress`) |
+| `pvc.yaml` | state volume for the journal |
+| `sealedsecret-gateway-credential.yaml`, `sealedsecret-repo-tokens.yaml`, `sealedsecret-tls.yaml` | file-per-key Secrets (credential file contract, one token per alias, the server certificate and key); placeholders only, the owner seals them. Expiry recorded in the non-secret `credential-meta` |
+| `patch-statefulset.yaml` | adds a **projected** ServiceAccount token volume (audience `hn-provisioner`, 600 s) and the CA ConfigMap volume, mounted **only** into the `herdr` container; `automountServiceAccountToken: false` stays |
+| `configmap` (generated) | `hn` provisioner config: `[gateway]`, `[repos]` allowlist, `[images]`, `[providers]`, `[identity]` principals, `[provisioner]` limits |
+
+Environment-specific values (gateway endpoint, IdP, API-server address, storage class, image digests, alias list) are overlay inputs; the component carries placeholders only. Everything here is offline text; applying it is a live change that needs explicit owner authorization (`docs/runbooks/deploy.md`).
+
+## 10. Work breakdown (file-disjoint packages)
+
+Dependencies: WP-1 defines the interfaces; WP-2 to WP-6 can proceed against fakes in parallel. Each package lists its owned paths; shared files (`platform/contract/`, `deploy/images.lock.yaml`) have a single owner as in design of record section 6.
+
+| WP | Owns (paths) | Content | Depends on |
+|---|---|---|---|
+| **WP-0 contract** | `platform/contract/provisioner-api.md`, `platform/contract/provisioner-api.schema.json`, `tests/fixtures/provisioner/` | API, states, error mapping, JSON schemas, golden request/response fixtures including every error row | none |
+| **WP-1 `hn` seams** | `platform/cli/src/hn/{lifecycle,herdrctl,config}.py`, `platform/cli/tests/` (new tests only) | `provision`/`protected_delete` split, `TokenSource`, `NullHerdr`, `[provisioner]` config; existing `hn` tests unchanged and green | WP-0 |
+| **WP-2 provisioner core** | `platform/provisioner/src/hn_provisioner/{journal,limits,start,remove,worker}.py`, `platform/provisioner/tests/` | journal, limits, start state machine, cleanup rules 1 to 7, idempotency, restart replay | WP-1 interfaces (against fakes) |
+| **WP-3 provisioner API and auth** | `platform/provisioner/src/hn_provisioner/{api,auth,tls,main}.py`, `platform/provisioner/pyproject.toml` | HTTP handlers, strict validation, TokenReview client (fake in tests), TLS, request log | WP-0 |
+| **WP-4 in-Herdr trigger** | `platform/trigger/hn-start`, `platform/trigger/tests/`, `platform/images/herdr/{Containerfile,config.toml}` (additive lines only; owner D) | `hn-start`, key binding, `curl`/`jq`, CA mount path | WP-0 |
+| **WP-5 image and component** | `platform/images/provisioner/`, `deploy/components/provisioner/`, `deploy/images.lock.yaml` (one entry), `tests/policy/provisioner_*` | image, manifests, policy tests (see tests), digest pin | WP-3 for the entrypoint |
+| **WP-6 credentials and runbooks** | `docs/runbooks/{provisioner,start-agent}.md`, `docs/runbooks/credential-rotation.md` (sections), `deploy/credential-meta.yaml` (entries), `platform/contract/cred-file.md` (a provisioner section) | provisioner credential and token-store lifecycle, rotation, expiry check for both, start/delete runbook, client instructions (`--remote-keybindings server`) | WP-0 |
+| **WP-7 integration** | `tests/smoke/` (additive), `tests/stubs/` (additive) | fixture-mode end-to-end: trigger against a fake provisioner, provisioner against replayed `openshell` fixtures, failure matrix | WP-1 to WP-4 |
+
+**Test strategy (all offline):**
+- **Fakes for the provisioner API:** a `FakeProvisioner` HTTP server in `tests/` implementing WP-0 (driven by the golden fixtures) so the trigger (WP-4) and the smoke suite never need the real service; the provisioner's own tests use the shared `Runner` stubs.
+- **Fixture replay for `openshell`:** the existing `tests/stubs` replay mechanism (`tests/fixtures/openshell`) for create, Ready polling, `sandbox exec hn-hydrate`/`hn-probe`, provider create/delete; extend with the provider-attach and name-collision shapes.
+- **Failure injection at every step:** create, Ready timeout, credential or provider setup, hydrate, launch marker (missing `main_process_started_at_ms`), pane registration (trigger side), abort, provisioner restart mid-start (journal replay), and an injected cleanup failure (exit 7, exact `leftovers`).
+- **Negative tests:** pre-existing sandbox and provider are never removed; unknown alias, extra field, bad branch, bad name, oversize body, wrong audience, wrong ServiceAccount, wrong pod, expired token, no token; a start while one is in flight (`busy`), over the sandbox cap, over the rate; delete with a dirty tree, untracked file, unpushed commit, stash, in-progress merge, probe unreachable (4 or 5), delete override field rejected.
+- **Secret hygiene:** synthetic tokens never appear in any argv, log line, response body, journal line, error message or exception text (assert over recorded argv and captured logs).
+- **Parity:** the trigger's `jq` registration filter runs over the existing session fixtures and must equal `hn.herdrctl.parse_registrations`; the trigger's pane calls are asserted by exact argv against a stub `herdr` for each fixture shape (new workspace, split of an existing one, dedupe).
+- **Policy tests (`tests/policy/`):** the Herdr StatefulSet gets the token volume mounted only in the `herdr` container; the sidecar has no token; `automountServiceAccountToken: false` stays on the Herdr SA; the RBAC is only `tokenreviews:create`; provisioner egress allows nothing but DNS, gateway, IdP and API server; the base renders without the component; digest-pin lint passes; the shim test still refuses `remote-api-bridge`.
+
+**Live criteria (each needs a separate owner authorization record; none granted):** TokenReview and projected token on the cluster; the full path (`herdr --remote --remote-keybindings server`, key, start, pane) through the sshd bridge on the load-balancer path (#145); provider delivery timing and placeholder substitution for git (#26 spike); provisioner restart mid-start; one injected real failure; the delete protection probe through the provisioner.
+
+## 11. Issue changes (for the orchestrator to apply; nothing here edits GitHub)
+
+**New work item:** *MVP: Agent-start provisioner service and in-Herdr trigger (REQ-018; ADR-0003)*, parent #126, milestone **R2 Agent start flow and repository workflow**, labels `mvp`, `P0`.
+- **Scope:** WP-0 to WP-7 above (service, image, component, trigger, hn seams, runbooks, tests). Out of scope: multi-user operation, REQ-014 broker, the plugin proper, delete override from the pod, the transport.
+- **Offline criteria:** API contract and golden fixtures; `hn` seams with existing tests green; start state machine and cleanup rules with failure injection at each step; idempotency and restart replay; limits and rate; authentication tests; secret-hygiene tests; trigger tests with a fake provisioner and stub `herdr`; policy tests; runbooks; `tools/check.sh` green.
+- **Live criteria:** the list at the end of section 10.
+- **Blocked by:** acceptance of ADR-0003 (for any live work and for closure; offline proceeds against the draft, design of record decision 11), #121 (hn seams land there or in the same stack), #113 fixtures, #123 (component attachment point), #26 (token store and provider spike for live), #119 (credential lifecycle for the second credential), #25 and #140 decided (D1) for the live end-to-end.
+
+**Re-scope #115** from "Research: thin Herdr plugin (post-MVP P2)" to the MVP item **"In-Herdr trigger (`hn-start` popup, `--remote-keybindings server`)"** (WP-4): moved to milestone R2, priority P0. The plugin proper (picker beyond the popup, read-only diagnostics) stays post-MVP P2 under #146 as a separate research item. #115's acceptance "pinned-source check shows no plugin is on the reattach critical path" is satisfied by the choice of a custom command (no plugin).
+
+**Criteria changes:**
+- **#143** (start flow): "one user action" is one key press in the Herdr TUI; the step-order test is over the provisioner's argv sequence (create, Ready, credential, hydrate, launch marker) **plus** the trigger's local `herdr` argv (workspace/split, rename, send-text, Enter, ack); failure injection adds provisioner restart, pane-registration failure with abort, and unacknowledged TTL; cleanup only of journal-created resources; idempotency key replaces "re-run"; "no kubectl, no Kubernetes credential" holds for both phases (the `herdr.access` criteria apply to operator `hn` only); runbook "start an agent" includes `--remote-keybindings server`.
+- **#121** (platform CLI): add the `hn` library seams (WP-1) as criteria: `provision`/`protected_delete` split with unchanged CLI behaviour, `NullHerdr`, `TokenSource`; the protection algorithm is one implementation shared with the provisioner; the override remains CLI-only; `hn` documented as break-glass.
+- **#144** (multiple agents): naming, one pane per sandbox and workspace-per-alias are enforced across provisioner and trigger; `max_sandboxes` default 4 covers D7 (N = 2 plus a third); concurrent start requests are serialized (`busy` is a defined, user-visible outcome); a test starts two agents and a third and deletes it.
+- **#26** (credential delivery): the token source is the provisioner token store (file per alias) not the operator's stdin; the provider is created by the provisioner; expiry recorded and checked at start (a start refused when the token is expired); no helper fallback in the provisioner; the live spike runs through the provisioner path.
+- **#25** (remote access): the sshd shim allowlist stays exactly three verbs (no `remote-api-bridge`); client instructions include `--remote-keybindings server`; live check that the custom-command popup works through the bridge on the load-balancer path.
+- **#123** (deployment): optional component `deploy/components/provisioner/`; base unchanged and renders without it; StatefulSet patch (projected token, CA) with policy tests; overlay inputs listed; `images.lock.yaml` entry.
+- **#145** (remote client end-to-end): live criterion: from a LAN client, `herdr --remote <target> --remote-keybindings server`, press the key, pick an alias, agent pane appears, no kubectl and no Kubernetes credential; delete from the same TUI refuses a dirty sandbox.
+- **#119** (credential lifecycle) and **#122** (smoke): include the provisioner credential and token store in rotation and expiry checks; extend the smoke suite with a fixture-mode start through the provisioner.
+- **#116** (REQ-014 broker): note that the broker and the provisioner are separate identities; no change to scope.
+- Design of record decision 1 and REQ-018 text: updated by the orchestrator after ADR-0003 is accepted.
+
+## 12. Unverified and open
+
+- **HYP:** TokenReview and projected tokens with `automountServiceAccountToken: false` on the target cluster; API-server egress under the CNI's NetworkPolicy semantics.
+- **HYP:** provider attach after create (WP step 4) and placeholder substitution for git; the credential-delivery record's HYP-1 to HYP-3.
+- **HYP:** a custom-command popup through the sshd bridge with `--remote-keybindings server`, and the choice of key against the 0.9.5 defaults.
+- **HYP:** `jq` filter parity with `hn.herdrctl` on every real session shape; the `session.json` path and shape are the assumptions already recorded in `config.py` (`DEFAULT_SESSION_PATH`).
+- **HYP:** OpenShell 0.1.10 CLI against the 0.1.9 gateway; role mapping for a second OIDC client.
+- **Owner questions:** see ADR-0003 (override reachability, token custody, second create-capable identity, limits, TLS issuance).
