@@ -6,7 +6,8 @@ This repository records evidence-driven architecture discovery toward, and now t
 
 1. Read [README](README.md), [requirements](docs/requirements.md), [architecture](docs/architecture.md), and relevant accepted [ADRs](docs/decisions/), and the [MVP roadmap](docs/roadmap.md).
 2. Read your assigned GitHub issue, its dependencies, current PRs and relevant [experiment](docs/experiments/). Check current Git/issue state; do not rely on stale handoffs.
-3. Load only the relevant repository skills below. An issue carries task-specific facts, acceptance criteria and authorized scope; existing reports are the evidence. Do not reload every experiment or skill.
+3. For MVP work, start from epic [#126](https://github.com/jlaska/herdrnetes/issues/126) and the roadmap's "How an agent picks up MVP work": respect GitHub "blocked by" dependencies and `needs-owner-decision` labels, do offline criteria first, and check the open PR stack before writing code.
+4. Load only the relevant repository skills below. An issue carries task-specific facts, acceptance criteria and authorized scope; existing reports are the evidence. Do not reload every experiment or skill.
 
 ## Repository skills
 
