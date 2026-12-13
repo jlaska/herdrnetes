@@ -89,6 +89,19 @@ Only the server pid was signalled (`podman exec $N kill -<SIG> <server pid>`); t
 
 In every case the container left the running state within the poll window (0.5 s steps, 10 tries); with the new entrypoint the shell exits with the server's status (128+signal for a signalled server), tini exits with the entrypoint's status, and the container's pid namespace ends, so no process remains. The baseline already satisfied this because the server was the entrypoint itself; the change preserves it.
 
+## Review finding F1 (signal dispositions and stdin) and the fix
+
+An independent review found that the first version (`setsid env -i ... herdr server &`) is wrong in one respect: a background job of a non-job-control bash starts with SIGINT and SIGQUIT ignored (`SigIgn` 0x6) and stdin from `/dev/null`. Ignored dispositions survive exec, so the server and anything it spawns outside a pty would inherit them, and the entrypoint's INT forwarding would do nothing. The rehearsal above did not check this (it recorded only session ids and exit status), so its process-chain results stand but did not cover it.
+
+Fix: `( trap - INT QUIT; exec setsid env -i "${env_args[@]}" /usr/local/bin/herdr server ) <&0 &` (the subshell execs, so the pid is preserved). Offline tests: the fake server (a Python script, because a sh/bash script ignores SIGQUIT by itself) asserts the INT and QUIT bits of `SigIgn` are clear and stdin is inherited (a pipe, not `/dev/null`); both tests fail against the first version. Re-check of the real image after the fix (a rebuilt local image, removed afterwards; `--network none`, detached, so container stdin is `/dev/null` by design here):
+
+```
+server pid=15 SigIgn: 0000000000001000 sid=15 stdin=/dev/null     (0x1000 = SIGPIPE, ignored by the Rust runtime; INT and QUIT clear)
+podman stop -t 30: exit_code=0, entrypoint log "herdr server exited with status 0"
+```
+
+Related minor fixes: the exit status of a server that exits right after a trapped signal is no longer replaced by 128+signal (a final `wait` after the loop returns the reaped status; tested over 40 iterations); a signal that reaches Herdr before it installs its handlers takes the default action and ends it (acceptable at pod start, documented in the entrypoint).
+
 ## Verdicts
 
 | Criterion | Baseline entrypoint | New entrypoint |

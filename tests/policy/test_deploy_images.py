@@ -141,7 +141,7 @@ def test_entrypoint_fails_closed_on_bad_values(tmp_path: Path, extra: dict[str, 
 def test_entrypoint_runs_the_server_under_env_i() -> None:
     text = (IMG / "entrypoint.sh").read_text()
     # #142: started as a session leader (setsid) in a supervised background job; still under env -i with the allowlist
-    assert re.search(r"^setsid env -i \"\$\{env_args\[@\]\}\" /usr/local/bin/herdr server &$", text, re.M)
+    assert re.search(r"^\( trap - INT QUIT; exec setsid env -i \"\$\{env_args\[@\]\}\" /usr/local/bin/herdr server \) <&0 &$", text, re.M)
 
 
 # ---- Argo CD ------------------------------------------------------------------------------------------------------------
