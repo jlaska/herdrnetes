@@ -87,13 +87,22 @@ _NAME_ANY = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
 _PHASE_ANY = re.compile(r"[A-Z][A-Za-z]*")
 
 
-def parse_sandbox_list(text: str) -> list[SandboxRow]:
+NO_SANDBOXES = "No sandboxes found."  # OpenShell v0.1.10 run.rs sandbox_list (~L2918), exact single line
+
+
+def parse_sandbox_list(text: str, stderr: str = "") -> list[SandboxRow]:
     """A `NAME PHASE` table (header required unless every row is `<hn name> <known phase>`), or no output.
 
-    Any other line (Error:, Warning:, free text) is rejected: a listing that cannot be recognised as a
-    table must not be read as "no sandboxes".
+    Exactly the single line `No sandboxes found.` is an empty listing. Any other line (Error:, Warning:, free
+    text) is rejected: a listing that cannot be recognised as a table must not be read as "no sandboxes". A
+    `Next page token` line on stderr (OpenShell prints it when more than one page exists) means the listing is
+    incomplete and is refused, so a present sandbox can never look absent.
     """
+    if "Next page token" in stderr:
+        raise ParseError("sandbox list: more than one page (incomplete listing)")
     lines = [ln.split() for ln in text.splitlines() if ln.strip()]
+    if len(lines) == 1 and " ".join(lines[0]) == NO_SANDBOXES:
+        return []
     header = bool(lines) and lines[0][:2] == ["NAME", "PHASE"]
     if header:
         lines = lines[1:]

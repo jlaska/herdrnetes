@@ -218,8 +218,8 @@ def _collect(ctx: Context, repo: Any, paths: StatusPaths) -> tuple[dict[str, Any
     cfg, run = ctx.cfg, ctx.runner
     base = ["openshell", "-g", cfg.gateway_name]
     try:
-        listed = parse_sandbox_list(checked(run.run([*base, "sandbox", "list", "--workspace", cfg.workspace]),
-                                            "sandbox list"))
+        lres = run.run([*base, "sandbox", "list", "--workspace", cfg.workspace])
+        listed = parse_sandbox_list(checked(lres, "sandbox list"), lres.stderr)
     except ParseError as e:
         raise GatewayError(str(e)) from e
     names = [r.name for r in listed if is_valid_attach_name(r.name)]

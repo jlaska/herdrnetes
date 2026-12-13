@@ -112,11 +112,18 @@ def test_sandbox_get_more_negatives(bad: str) -> None:
     "other-prefix Ready\n",                             # headerless rows must be hn names
     "hn-repo-ab12c Bogus\n",                            # headerless rows need a known phase
     "NAME PHASE\nError: boom\n", "NAME PHASE\nUPPER Ready\n", "NAME PHASE\nhn-x ready\n", "NAME PHASE\nhn-x\n",
-    "Error: status: Unavailable\n", "No sandboxes found.\n",
+    "Error: status: Unavailable\n", "No sandboxes found\n", "No sandboxes found.\nextra\n", "no sandboxes found.\n",
+    "No sandboxes found. \nNAME PHASE\n",
 ])
 def test_sandbox_list_more_negatives(bad: str) -> None:
     with pytest.raises(ParseError):
         openshell.parse_sandbox_list(bad)
+
+
+def test_sandbox_list_empty_line_and_paged_listing() -> None:
+    assert openshell.parse_sandbox_list("No sandboxes found.\n") == []  # OpenShell v0.1.10 run.rs ~L2918
+    with pytest.raises(ParseError):
+        openshell.parse_sandbox_list("NAME PHASE\nhn-repo-ab12c Ready\n", "Next page token: t\n")
 
 
 def test_sandbox_list_headerless_known_rows() -> None:

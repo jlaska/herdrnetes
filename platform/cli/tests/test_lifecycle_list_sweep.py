@@ -217,3 +217,38 @@ def test_sweep_never_issues_a_delete_argv() -> None:
         assert c[:3] != ("openshell", "sandbox", "delete") and c[:3] != ("openshell", "provider", "delete")
         assert not (c[0] == "kubectl" and "delete" in c[:4])
         assert "delete" not in c and "close" not in c
+
+
+def test_paged_sandbox_list_is_unknown_never_orphan_for_sweep_list_and_delete_check(capsys: pytest.CaptureFixture[str]) -> None:
+    w = world_two()
+    base = with_providers(w, ORPHAN_TABLE)
+
+    def handler(argv: Sequence[str]) -> Result:
+        r = base(argv)  # type: ignore[operator]
+        if list(argv[:3]) == ["openshell", "sandbox", "list"] and r.rc == 0:
+            return Result(0, r.stdout, "Next page token: abc\n")
+        return r  # type: ignore[no-any-return]
+    ctx0, _, _ = make_ctx(w)
+    rr = RecordingRunner(handler=handler)
+    ctx = Context(ctx0.cfg, rr)
+    with pytest.raises(HnError) as e:
+        sweep(ctx, dry_run=True)
+    assert e.value.rc == UNKNOWN and rr.mutating_count == 0
+    assert "ORPHAN" not in capsys.readouterr().out
+    with pytest.raises(HnError):
+        list_sandboxes(ctx)
+
+
+def test_empty_gateway_still_reports_orphan_providers(capsys: pytest.CaptureFixture[str]) -> None:
+    w = World(list_text="No sandboxes found.\n")
+    ctx, _ = ctx_with(w, ORPHAN_TABLE)
+    assert sweep(ctx, dry_run=True) == 0
+    out = capsys.readouterr().out
+    assert "ORPHAN provider-without-sandbox hn-gone-bbbbb-g" in out and "ORPHAN provider-without-sandbox hn-repo-ab12c-g" in out
+    assert "providers: unknown" not in out
+
+
+def test_non_scheme_prefixed_provider_is_not_reported() -> None:
+    table = "NAME TYPE CREDENTIAL_KEYS CONFIG_KEYS\nhn-shared-g github 1 0\nhn-gone-bbbbb-g github 1 0\n"
+    ctx, _ = ctx_with(world_two(), table)
+    assert [o.name for o in find_orphans(ctx)] == ["hn-gone-bbbbb-g"]

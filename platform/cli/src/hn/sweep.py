@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from . import exitcodes as rc
 from .exitcodes import HnError
 from .lifecycle import Context, _herdr, _os, out, out_json, sandbox_list
+from .naming import is_scheme_name
 from .openshell import ParseError, parse_provider_list
 
 PVC_BREAK_GLASS = (
@@ -44,6 +45,8 @@ def _orphan_providers(ctx: Context, sandbox_names: set[str]) -> list[Orphan]:
         if p.name == ctx.cfg.inference_provider or not p.name.startswith(pre) or not p.name.endswith("-g"):
             continue  # unprefixed, the shared inference provider, or not a per-sandbox git provider: never reported
         owner = p.name[: -len("-g")]
+        if not is_scheme_name(owner):
+            continue  # `hn delete` only removes `<name>-g` for scheme names; reporting others would be unactionable
         if owner not in sandbox_names:
             found.append(Orphan("provider-without-sandbox", p.name, f"per-sandbox git provider; sandbox {owner} no longer exists"))
     return found
