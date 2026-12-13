@@ -2,10 +2,21 @@
 
 *Agent-generated (Claude Code); offline research for [#141](https://github.com/jlaska/herdrnetes/issues/141). Not accepted. No live step was run or is authorized.*
 
-- **Status:** Proposed (agent recommendation); awaiting owner decision MVP-D2.
+- **Status:** Decided: option B (owner 2026-12-12); ADR-0003 proposed. The analysis below is kept as written; it recommended A' and that recommendation was not chosen.
 - **Informs:** REQ-018 (transparent agent start), REQ-015, REQ-020; relates to REQ-014 ([#116](https://github.com/jlaska/herdrnetes/issues/116)) and the thin plugin ([#115](https://github.com/jlaska/herdrnetes/issues/115)). Consumed by [#143](https://github.com/jlaska/herdrnetes/issues/143) and [#121](https://github.com/jlaska/herdrnetes/issues/121). Coordinates with [#140](https://github.com/jlaska/herdrnetes/issues/140) (transport, researched concurrently; nothing here presumes its result).
 - **Governing decisions:** [ADR-0002](../decisions/ADR-0002-openshell-owned-execution.md) decision 1 (Herdr never creates, stops or deletes sandboxes; a convention, not enforcement) and Alternatives E, F, G, H. The design of record is `docs/design/mvp-platform.md` from PR #130 (unmerged), section 5 decision 1 (`hn` on the operator workstation) and section 3 (`herdr.access`).
 - **Labels:** **DEM** demonstrated, **DECIDED** accepted by the owner, **SRC** source-verified at a pinned tag (read, not run), **DOC** upstream documentation at that tag, **INF** inference, **HYP** hypothesis, untested.
+
+## Owner decision (2026-12-12)
+
+Recorded on [#141](https://github.com/jlaska/herdrnetes/issues/141): **MVP-D2 = option B, an in-pod provisioner.** A native Herdr trigger in the Herdr pod asks a separate provisioner component that holds create authority to start an agent. The owner chose B over the recommended A' (section 7, which stays documented as the recommendation that was not chosen). Open question 1 of section 9 is thereby answered "no, a native trigger is required".
+
+The owner also stated that the **MVP user population is a single trusted operator** (the answer to section 9 question 2). B authenticates the Herdr pod, not the person (section 5 B), so this answer is what makes that acceptable for the MVP. It is an MVP assumption, not a design property.
+
+Consequences (section 10, "B chosen"):
+- ADR-0003, amending ADR-0002 decision 1, is drafted as **Proposed**, not accepted: [ADR-0003](../decisions/ADR-0003-agent-start-provisioner.md). The concrete design is [mvp-provisioner.md](mvp-provisioner.md).
+- #115 (thin plugin) is re-scoped into the MVP; a provisioner work item is added under #126; #143, #121 and the design of record decision 1 are updated by the orchestrator.
+- Related owner decisions: MVP-D1 is the sshd sidecar on the existing private load-balancer pool (LAN-only clients); MVP-D3 is a per-sandbox provider with a single-repo token and no automatic raw-credential fallback; D4 accepts the Herdr role-`user` residual risk temporarily.
 
 ## 1. Result in brief
 
