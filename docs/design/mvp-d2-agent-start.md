@@ -14,7 +14,7 @@ Recorded on [#141](https://github.com/jlaska/herdrnetes/issues/141): **MVP-D2 = 
 The owner also stated that the **MVP user population is a single trusted operator** (the answer to section 9 question 2). B authenticates the Herdr pod, not the person (section 5 B), so this answer is what makes that acceptable for the MVP. It is an MVP assumption, not a design property.
 
 Consequences (section 10, "B chosen"):
-- ADR-0003, amending ADR-0002 decision 1, is drafted as **Proposed**, not accepted: [ADR-0003](../decisions/ADR-0003-agent-start-provisioner.md). The concrete design is [mvp-provisioner.md](mvp-provisioner.md).
+- ADR-0003, amending ADR-0002 decision 1, is drafted as **Proposed**, not accepted: ADR-0003 (proposed, PR #156). The concrete design is the provisioner design (PR #156).
 - #115 (thin plugin) is re-scoped into the MVP; a provisioner work item is added under #126; #143, #121 and the design of record decision 1 are updated by the orchestrator.
 - Related owner decisions: MVP-D1 is the sshd sidecar on the existing private load-balancer pool (LAN-only clients); MVP-D3 is a per-sandbox provider with a single-repo token and no automatic raw-credential fallback; D4 accepts the Herdr role-`user` residual risk temporarily.
 
