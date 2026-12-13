@@ -1,4 +1,6 @@
 > **Superseded as the MVP-D1 record by [docs/design/mvp-d1-remote-transport.md](../design/mvp-d1-remote-transport.md) (#140); retained as research input; its recommendation is not a decision.**
+>
+> The labels "Recommendation (P)" and "(RECOMMENDED)" below are historical: they record the position of PR #129 at its time and are not a decision, a default or a presumption of the sidecar or Tailscale.
 
 # Native `herdr --remote` access: options and recommendation (#25 Stage 1)
 
