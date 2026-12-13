@@ -38,7 +38,7 @@ class Hybrid(FixtureRunner):
     def run(self, argv: Sequence[str], *, timeout: float | None = None, stdin: str | None = None) -> Result:
         if "exec" in argv:
             self.calls.append(tuple(argv))
-            body = self.files.get(argv[-1])
+            body = self.files.get(" ".join(argv[-3:]) if argv[-3:] == ["herdr", "pane", "list"] else argv[-1])
             return Result(0, body, "") if body is not None else Result(1, "", "no such file")
         return super().run(argv, timeout=timeout, stdin=stdin)
 
@@ -46,6 +46,7 @@ class Hybrid(FixtureRunner):
 def test_status_through_the_replay_stubs(tmp_path: Path) -> None:
     fx = fixtures(tmp_path)
     runner = Hybrid(fx, {status.HERDR_SESSION_PATH: session([(A, MS[A], A)]),
+                         "herdr pane list": f'{{"result": {{"type": "pane_list", "panes": [{{"pane_id": "w2:p1", "label": "{A}"}}]}}}}',
                          f"{status.ATTACH_STATE_DIR}/{A}.json": '{"last_rc": null, "input_ready": true}'})
     doc = status.collect(Context(CFG, runner), repo=FakeRepo(results={A: clean_probe()}))
     assert doc["healthy"] is True and [r["name"] for r in doc["sandboxes"]] == [A]

@@ -40,7 +40,7 @@ Identity guard (create, delete) is a positive allowlist: `identity.operator_prin
 | `hn attach <name>` | opens a pane if none is registered; no-op if registered with the same identity | name rule 3; identity mismatch 3 (hn-attach would exit 11); not Ready or unreadable 5 |
 | `hn delete <name> [--discard-unpushed-work --confirm <name>]` | see below | see below |
 | `hn sweep --dry-run [--json]` | read-only orphan report | without `--dry-run` 2; unreadable state 5 |
-| `hn status`, `hn repo ...` | wired through the single `EXTERNAL_HANDLERS` hook in `main.py` (see [status](status.md)) | see the exit-codes contract |
+| `hn status`, `hn repo ...` | wired through the single `EXTERNAL_HANDLERS` hook in `main.py` (see [status](status.md)) | see the exit-codes contract and [troubleshooting by exit code](troubleshooting.md) |
 | `hn doctor [--json] [--repo-root DIR]` | read-only consistency checks, see [Doctor](#doctor) | 8 warning or problem; 5 unknown |
 
 Herdr access: `kubectl` runs `kubectl [-n NS] exec POD -c herdr -- herdr ...`; `remote` runs `ssh -T -o BatchMode=yes TARGET herdr ...` with every token checked against a strict allowlist and shell-quoted (the remote end joins argv into a shell line). No local shell string is ever built.

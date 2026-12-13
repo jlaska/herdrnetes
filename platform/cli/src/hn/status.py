@@ -38,12 +38,58 @@ HERDR_SESSION_PATH = "/home/herdr/.config/herdr/session.json"
 HERDR_SERVER_LOG_PATH = "/home/herdr/.config/herdr/herdr-server.log"
 ATTACH_STATE_DIR = "/run/hn-attach"  # tmpfs of the Herdr pod (design section 0)
 
-ATTACH_RC_MEANING = {10: "not attachable in window", 11: "identity differs from registration",
-                     12: "invalid argument or name", 13: "auth_failed"}
+ATTACH_RC_MEANING = {10: "terminal: main process exited", 11: "identity differs from registration",
+                     12: "retries exhausted", 13: "auth_failed"}
 # Herdr `persist.restore` outcomes (src/persist/io.rs, v0.9.5) that mean state was NOT restored.
 RESTORE_BAD = ("read_error", "unsupported_version", "parse_error")
 # NOT source-verified: the log line layout is assumed from the tracing fields in src/persist/io.rs.
 _RESTORE_RE = re.compile(r'event="?persist\.restore"?.*?outcome="?([a-z_]+)"?')
+
+
+def parse_pane_list(text: str) -> list[tuple[str | None, str | None]]:
+    """(label, restore_error) per pane of a `herdr pane list` response.
+
+    Verified against herdrdev/herdr v0.9.5 (2ecf19a92fc3a7fff75b6ce3655ef04f4625ec01): `restore_error` is a field of the
+    API `PaneInfo` (src/api/schema/panes.rs:460), set when a pane's saved directory or shell could not be restored
+    (src/persist/restore.rs:443-450; src/app/agent_resume.rs:260,291) and copied into PaneInfo at src/app/creation.rs:352.
+    It is runtime terminal state: `PaneSnapshot` (src/persist/snapshot.rs:100-113) has no such field, so it is NOT in
+    session.json and only the live pane list can show it. The list is `PaneList { panes: Vec<PaneInfo> }`
+    (src/api/schema/response.rs:120). NOT live-verified: the CLI's JSON envelope (`result.panes`, assumed to match the
+    `result.pane` shape that Herdr.open_pane already reads) and that `label` holds the `hn create` pane label.
+    """
+    try:
+        d = _json.loads(text)
+        panes = d["result"]["panes"]
+        if not isinstance(panes, list):
+            raise TypeError("panes is not a list")
+        out: list[tuple[str | None, str | None]] = []
+        for p in panes:
+            lab, err = p.get("label"), p.get("restore_error")
+            if (lab is not None and not isinstance(lab, str)) or (err is not None and not isinstance(err, str)):
+                raise TypeError("label/restore_error must be strings")
+            out.append((lab, err or None))
+        return out
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise ParseError(f"herdr pane list: unexpected output shape: {e}") from e
+
+
+class Problem(str):
+    """A problem line that carries its class explicitly. `unknown=False` marks a determined problem whose text embeds
+    Herdr-supplied strings (pane label, restore_error reason): its words never steer the exit code."""
+
+    unknown: bool | None = None
+
+    def __new__(cls, text: str, unknown: bool | None = None) -> Problem:
+        o = super().__new__(cls, text)
+        o.unknown = unknown
+        return o
+
+    def prefixed(self, prefix: str) -> Problem:
+        return Problem(prefix + str(self), self.unknown)
+
+
+def _pre(p: str, prefix: str) -> str:
+    return p.prefixed(prefix) if isinstance(p, Problem) else prefix + p
 
 
 @dataclass(frozen=True)
@@ -68,6 +114,8 @@ class HerdrState:
     rollout_in_progress: bool | None = None
     session_readable: bool = False
     restore_outcome: str | None = None  # last `persist.restore` outcome in the server log, if readable
+    # Live panes from `herdr pane list` as (label, restore_error); None when the list was not readable.
+    live_panes: list[tuple[str | None, str | None]] | None = None
     problems: list[str] = field(default_factory=list)
 
     @property
@@ -144,14 +192,27 @@ def herdr_state(ctx: Context, paths: StatusPaths = StatusPaths()) -> tuple[Herdr
             st.session_readable = True
         except ParseError as e:
             st.problems.append(f"herdr session.json unparseable: {e}")
-    # 3. restore outcome in the server log (outside the readiness probe). `tail -n` would be better but the
-    # Runner classifies `tail` as mutating, so the log is read with `cat` and bounded here (last 2000 lines).
+    # 3. restore outcome in the server log (outside the readiness probe). A bounded `tail -n` is allowed by the
+    # classifier (mutation.py), but the log is read with `cat` and bounded here (last 2000 lines) to keep one read path.
     log = _herdr_exec(ctx, ["cat", paths.server_log])
     if log.rc == 0:
         outcomes = _RESTORE_RE.findall("\n".join(log.stdout.splitlines()[-2000:]))
         st.restore_outcome = outcomes[-1] if outcomes else None
         if st.restore_outcome in RESTORE_BAD:
             st.problems.append(f"herdr restore outcome {st.restore_outcome}: layouts/agents were not restored")
+    # 4. live panes (#16; decision: the result goes to `hn status` output, not to an alert). `herdr pane list` is a
+    # read verb in the mutation classifier. restore_error is runtime state and is not in session.json (see parse_pane_list).
+    pl = _herdr_exec(ctx, ["herdr", "pane", "list"])
+    if pl.rc != 0:
+        st.problems.append(f"herdr pane list unreadable (rc {pl.rc}): restore state unknown (a refused or failed read is never healthy)")
+    else:
+        try:
+            st.live_panes = parse_pane_list(pl.stdout)
+        except ParseError as e:
+            st.problems.append(f"herdr pane list unparseable: {e}")
+    for label, err in st.live_panes or []:
+        if err and not (label and is_valid_attach_name(label)):  # labelled panes name their sandbox row instead
+            st.problems.append(Problem(f"pane {(label or '(unlabelled)')[:40]} restore_error: {err[:120]}", unknown=False))
     return st, regs, raw_session
 
 
@@ -268,6 +329,17 @@ def _collect(ctx: Context, repo: Any, paths: StatusPaths) -> tuple[dict[str, Any
                     problems.setdefault(n, []).append(
                         f"cross-wired: registration of {r.sandbox} carries the identity of {other}")
 
+    # #16: restore errors on a sandbox's pane, and registered panes that are absent from the live pane list
+    # (an expected agent that was not restored). Needs a readable session (registrations) and pane list.
+    if hs.live_panes is not None:
+        live = {lab for lab, _ in hs.live_panes if lab}
+        for lab, err in hs.live_panes:
+            if err and lab and is_valid_attach_name(lab):
+                problems.setdefault(lab, []).append(Problem(f"pane restore_error: {err[:120]} (agent not running in this pane)", unknown=False))
+        for n in by_name:
+            if n not in live:
+                problems[n].append("registered agent pane missing from the live Herdr (not restored; hn-attach is not running)")
+
     rows: list[dict[str, Any]] = []
     for n in sorted(problems):
         info = infos.get(n)
@@ -303,7 +375,7 @@ def _collect(ctx: Context, repo: Any, paths: StatusPaths) -> tuple[dict[str, Any
             dirty, unpushed, werr = _work_state(repo, ctx, n)
             if werr:
                 probs.append(werr)
-        probs.extend(f"herdr: {p}" for p in hs.problems)
+        probs.extend(_pre(p, "herdr: ") for p in hs.problems)
         rows.append({
             "name": n, "phase": phase, "registered": registered,
             "reattach": "auto" if registered else None,
@@ -313,7 +385,7 @@ def _collect(ctx: Context, repo: Any, paths: StatusPaths) -> tuple[dict[str, Any
     if not rows and hs.problems:  # Herdr-level problems with no sandbox rows still need a named row
         rows.append({"name": "herdr", "phase": "n/a", "registered": False, "reattach": None, "input_ready": None,
                      "cross_wired": False, "last_attach_rc": None, "dirty": None, "unpushed": None,
-                     "healthy": False, "problems": [f"herdr: {p}" for p in hs.problems]})
+                     "healthy": False, "problems": [_pre(p, "herdr: ") for p in hs.problems]})
     healthy = all(r["healthy"] for r in rows) and hs.healthy
     return {"schema_version": SCHEMA_VERSION, "healthy": healthy, "sandboxes": rows}, hs
 
@@ -347,6 +419,8 @@ _UNKNOWN_MARKERS = ("unknown", "unreadable", "unparseable", "malformed")
 
 def is_unknown(problem: str) -> bool:
     """Problems that mean 'could not be determined' (exit 5) rather than 'determined and bad' (exit 8)."""
+    if isinstance(problem, Problem) and problem.unknown is not None:  # classified from structure, not from words
+        return problem.unknown
     return any(m in problem for m in _UNKNOWN_MARKERS)
 
 

@@ -142,6 +142,16 @@ scenarios() {
   chk "calls: only get / connect / gateway login (never ssh-config, create, delete, exec, forward ...)" '! grep -qv "^sandbox get --workspace herdrnetes -o json -- hn-\|^sandbox connect --workspace herdrnetes -- hn-\|^gateway login -- gw-test\$" "$SIM/os-calls" && ! grep -q "ssh-config" "$SIM/os-calls"'
   chk "calls: OIDC bootstrap uses gateway login (IdP only), once metadata/token absent" 'grep -q "^gateway login -- gw-test\$" "$SIM/os-calls"'
 
+  # hardening: a relative or traversing mTLS dir and a path-like gateway name are ignored (no symlink is created)
+  setup d1badmtls; modes "rc 0"
+  printf 'OPENSHELL_OIDC_CLIENT_SECRET=%s\nOPENSHELL_GATEWAY=gw-test\nOPENSHELL_WORKSPACE=herdrnetes\n' "$SECRET" >"$T/cred"
+  export HN_ATTACH_MTLS_DIR=relative/mtls; runha $S; unset HN_ATTACH_MTLS_DIR
+  chk "hardening: a relative HN_ATTACH_MTLS_DIR is ignored and reported, no mtls symlink" '[ ! -e "$T/state/xdg/openshell/gateways/gw-test/mtls" ] && grep -q "must be absolute" "$T/err"'
+  setup d1badgw; modes "rc 0"
+  printf 'OPENSHELL_OIDC_CLIENT_SECRET=%s\nOPENSHELL_GATEWAY=../evil\nOPENSHELL_WORKSPACE=herdrnetes\n' "$SECRET" >"$T/cred"
+  export HN_ATTACH_MTLS_DIR=/abs/mtls; runha $S; unset HN_ATTACH_MTLS_DIR
+  chk "hardening: a gateway name with a path component is ignored and reported, nothing created outside the gateways dir" '[ ! -e "$T/state/xdg/openshell/evil" ] && [ ! -e "$T/state/xdg/openshell/gateways/../evil" ] && grep -q "invalid OPENSHELL_GATEWAY" "$T/err"'
+
   # ssh shim: forces -F and survives a hostile ~/.ssh/config because ssh never sees one without -F
   setup shim; mkdir -p "$T/real"; printf '#!/bin/sh\necho "$@" >"%s/ssh-argv"\n' "$T" >"$T/real/ssh"; chmod +x "$T/real/ssh"; modes "rc 0"; runha $S
   PATH="$T/state/bin:$T/real:$PATH" HN_ATTACH_SHIM_DIR=$T/state/bin HN_ATTACH_SSH_CONFIG=$T/ssh_config "$T/state/bin/ssh" -o X=1 -tt host cmd

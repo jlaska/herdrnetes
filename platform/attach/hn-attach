@@ -9,8 +9,8 @@
 #   survives) | 130 on SIGINT (user cancel: released). Everything but 3/2/HUP/TERM releases the Herdr resume.
 #
 # Credential/env allowlist (names only; values come from the KEY=VALUE file HN_ATTACH_CRED_FILE, parsed, never sourced):
-ALLOW="OPENSHELL_OIDC_CLIENT_SECRET OPENSHELL_GATEWAY OPENSHELL_WORKSPACE OPENSHELL_SYSTEM_GATEWAY_DIR"
-# HN_ATTACH_MTLS_DIR (optional, path, not secret) is symlinked to the gateway's mtls dir in the tmpfs XDG config.
+ALLOW="OPENSHELL_OIDC_CLIENT_SECRET OPENSHELL_GATEWAY OPENSHELL_WORKSPACE OPENSHELL_SYSTEM_GATEWAY_DIR HN_ATTACH_MTLS_DIR"
+# HN_ATTACH_MTLS_DIR (optional, path, not secret; accepted from the file or the environment, same set as credcheck) is symlinked to the gateway's mtls dir in the tmpfs XDG config.
 # Deliberately NOT allowed: OPENSHELL_GATEWAY_INSECURE (TLS off), OPENSHELL_GATEWAY_ENDPOINT (bypasses metadata).
 # The secret is never in hn-attach's own env or argv. It is in the env of the openshell child (and of its ssh /
 # ssh-proxy children); the OpenShell SESSION TOKEN (not the secret) is visible in ssh/ssh-proxy argv (SECURITY-PREREQS 9.2).
@@ -149,6 +149,11 @@ os_run() (
   PATH=$STATE/bin:$PATH OPENSHELL_NO_BROWSER=1
   export HOME XDG_CONFIG_HOME HN_ATTACH_SHIM_DIR HN_ATTACH_SSH_CONFIG PATH OPENSHELL_NO_BROWSER
   gw=${OPENSHELL_GATEWAY:-}
+  # The gateway name becomes a path component and the mTLS dir a symlink target: accept only [A-Za-z0-9._-]+ without ".."
+  # and an absolute mTLS path, otherwise use neither (fail closed: the login or connect then fails).
+  case $gw in ''|*[!A-Za-z0-9._-]*|*..*) [ -z "$gw" ] || echo "hn-attach: invalid OPENSHELL_GATEWAY name ignored" >&2; gw=;; esac
+  case ${HN_ATTACH_MTLS_DIR:-} in ''|/*) ;; *) echo "hn-attach: HN_ATTACH_MTLS_DIR must be absolute; ignored" >&2; unset HN_ATTACH_MTLS_DIR;; esac
+  case ${HN_ATTACH_MTLS_DIR:-} in */../*|*/..) echo "hn-attach: HN_ATTACH_MTLS_DIR must not contain a '..' component; ignored" >&2; unset HN_ATTACH_MTLS_DIR;; esac
   if [ -n "$gw" ] && [ -n "${HN_ATTACH_MTLS_DIR:-}" ] && [ ! -e "$XDG_CONFIG_HOME/openshell/gateways/$gw/mtls" ]; then
     mkdir -p -- "$XDG_CONFIG_HOME/openshell/gateways/$gw" && ln -s -- "$HN_ATTACH_MTLS_DIR" "$XDG_CONFIG_HOME/openshell/gateways/$gw/mtls"
   fi

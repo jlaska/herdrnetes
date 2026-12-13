@@ -24,8 +24,13 @@ def test_hn_attach_allowlist_matches_the_credential_contract() -> None:
     contract = (ROOT / "platform" / "contract" / "cred-file.md").read_text()
     m = re.search(r'^ALLOW="([^"]+)"', (ATTACH / "hn-attach").read_text(), re.M)
     assert m
-    for key in m.group(1).split():
+    allow = set(m.group(1).split())
+    for key in allow:
         assert key in contract
+    # both directions: credcheck accepts exactly what hn-attach exports from the file (no silently ignored key)
+    cc = re.search(r"^ALLOWED = \(([^)]*)\)", (ATTACH / "credcheck").read_text(), re.M | re.S)
+    assert cc
+    assert allow == set(re.findall(r'"([A-Z_]+)"', cc.group(1)))
     assert "OPENSHELL_GATEWAY_INSECURE" not in m.group(1)
 
 
