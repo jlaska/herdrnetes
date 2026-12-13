@@ -95,7 +95,7 @@ def sandbox_list(ctx: Context) -> list[SandboxRow]:
     if res.rc != 0:
         raise HnError(rc.GATEWAY, f"sandbox list failed (rc={res.rc}): {res.stderr.strip()[:200]}")
     try:
-        rows = parse_sandbox_list(res.stdout)
+        rows = parse_sandbox_list(res.stdout, res.stderr)
     except ParseError as e:
         raise HnError(rc.UNKNOWN, f"cannot parse the sandbox list (failing closed): {e}") from e
     return rows
@@ -493,7 +493,7 @@ def _confirmed_gone(ctx: Context, name: str, stderr: str) -> bool:
     if res.rc != 0:
         return False
     try:
-        return name not in {r.name for r in parse_sandbox_list(res.stdout)}
+        return name not in {r.name for r in parse_sandbox_list(res.stdout, res.stderr)}
     except ParseError:
         return False
 

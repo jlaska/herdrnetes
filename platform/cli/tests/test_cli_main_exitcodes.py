@@ -7,9 +7,11 @@ from pathlib import Path
 import pytest
 from cli_world import Box, World, make_ctx
 from cli_world import BranchFakeRepo as FakeRepo
+from hn.lifecycle import Context
 from hn.main import main
 from hn.repo import FakeRepo as PlainRepo
 from hn.repo import ProbeResult, RepoState
+from hn.runner import RecordingRunner, Result
 
 NAME = "hn-repo-ab12c"
 
@@ -66,8 +68,13 @@ def test_gateway_failure_maps_to_6() -> None:
 
 
 def test_sweep_via_main(capsys: pytest.CaptureFixture[str]) -> None:
-    ctx, w, rr = make_ctx()
+    w = World()
+    ctx0, _, _ = make_ctx(w)
+    rr = RecordingRunner(handler=lambda a: Result(0, "No providers found.\n", "") if list(a[:3]) == ["openshell", "provider", "list"] else w(a))
+    ctx = Context(ctx0.cfg, rr)
     assert main(["sweep", "--dry-run"], ctx=ctx, repo=FakeRepo()) == 0
+    unk, _, _ = make_ctx()  # World serves no `provider list`: unreadable provider state is exit 5, never a clean pass
+    assert main(["sweep", "--dry-run"], ctx=unk, repo=FakeRepo()) == 5
     assert main(["sweep"], ctx=ctx, repo=FakeRepo()) == 2
     assert rr.mutating_count == 0
 

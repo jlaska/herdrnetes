@@ -43,6 +43,14 @@ class ProfileRow:
 
 
 @dataclass(frozen=True)
+class ProviderRow:
+    name: str
+    type: str
+    credential_keys: int
+    config_keys: int
+
+
+@dataclass(frozen=True)
 class NameLimitError:
     length: int
     limit: int
@@ -79,13 +87,22 @@ _NAME_ANY = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
 _PHASE_ANY = re.compile(r"[A-Z][A-Za-z]*")
 
 
-def parse_sandbox_list(text: str) -> list[SandboxRow]:
+NO_SANDBOXES = "No sandboxes found."  # OpenShell v0.1.10 run.rs sandbox_list (~L2918), exact single line
+
+
+def parse_sandbox_list(text: str, stderr: str = "") -> list[SandboxRow]:
     """A `NAME PHASE` table (header required unless every row is `<hn name> <known phase>`), or no output.
 
-    Any other line (Error:, Warning:, free text) is rejected: a listing that cannot be recognised as a
-    table must not be read as "no sandboxes".
+    Exactly the single line `No sandboxes found.` is an empty listing. Any other line (Error:, Warning:, free
+    text) is rejected: a listing that cannot be recognised as a table must not be read as "no sandboxes". A
+    `Next page token` line on stderr (OpenShell prints it when more than one page exists) means the listing is
+    incomplete and is refused, so a present sandbox can never look absent.
     """
+    if "Next page token" in stderr:
+        raise ParseError("sandbox list: more than one page (incomplete listing)")
     lines = [ln.split() for ln in text.splitlines() if ln.strip()]
+    if len(lines) == 1 and " ".join(lines[0]) == NO_SANDBOXES:
+        return []
     header = bool(lines) and lines[0][:2] == ["NAME", "PHASE"]
     if header:
         lines = lines[1:]
@@ -118,6 +135,35 @@ def parse_profile_list(text: str) -> list[ProfileRow]:
         out.append(ProfileRow(*f))
     if not out:
         raise ParseError("profile list: header with no rows (the CLI prints 'No profiles found.' instead)")
+    return out
+
+
+_PROVIDER_HEADER = ["NAME", "TYPE", "CREDENTIAL_KEYS", "CONFIG_KEYS"]
+NO_PROVIDERS = "No providers found."
+
+
+def parse_provider_list(text: str, stderr: str = "") -> list[ProviderRow]:
+    """`openshell provider list` (table form; SOURCE-DERIVED from OpenShell v0.1.10 `provider_list`, not live-captured).
+
+    Header `NAME TYPE CREDENTIAL_KEYS CONFIG_KEYS` plus rows `<name> <type> <int> <int>`, or the single line
+    `No providers found.`. A `Next page token:` line on stderr means the listing is incomplete (100 per page);
+    that is refused, never read as the whole set. Anything else is a ParseError, so an unrecognised listing can
+    never be read as "no providers".
+    """
+    if "Next page token" in stderr:
+        raise ParseError("provider list: more than one page (incomplete listing)")
+    lines = [ln.split() for ln in text.splitlines() if ln.strip()]
+    if len(lines) == 1 and " ".join(lines[0]) == NO_PROVIDERS:
+        return []
+    if not lines or lines[0] != _PROVIDER_HEADER:
+        raise ParseError("provider list: neither the 4-column header nor 'No providers found.'")
+    out: list[ProviderRow] = []
+    for f in lines[1:]:
+        if len(f) != 4 or not _NAME_ANY.fullmatch(f[0]) or not f[2].isdigit() or not f[3].isdigit():
+            raise ParseError(f"provider list: unexpected line {' '.join(f)!r}")
+        out.append(ProviderRow(f[0], f[1], int(f[2]), int(f[3])))
+    if not out:
+        raise ParseError("provider list: header with no rows (the CLI prints 'No providers found.' instead)")
     return out
 
 
