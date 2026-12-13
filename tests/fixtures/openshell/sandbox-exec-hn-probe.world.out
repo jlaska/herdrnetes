@@ -1,0 +1,1 @@
+{"schema_version": 1, "complete": true, "git_available": true, "recorded_repos": ["/sandbox/smoke"], "unmanaged_files": 0, "repos": [{"path": "/sandbox/smoke", "branch": "main", "dirty": false, "untracked": 0, "ignored": 0, "unpushed": 0, "has_remote": true, "remote_verified": false, "stash": 0, "in_progress": false}]}

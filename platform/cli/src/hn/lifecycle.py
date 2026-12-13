@@ -138,19 +138,34 @@ def identity_guard(ctx: Context) -> str:
     return who
 
 
-def warn_workspace_mismatch(ctx: Context) -> None:
-    """Warn if the credential file (when hn can see it) names a different workspace than gateway.workspace."""
-    path = ctx.cfg.credential_file
+def credential_workspace(cfg: Config) -> str | None:
+    """The OPENSHELL_WORKSPACE the hn-attach credential file names, when hn can read it and it names exactly one.
+
+    None when no file is configured, it is unreadable, or it does not name exactly one workspace (callers that need
+    to tell these apart use `credential_file_state`). The value is a workspace name, never a secret.
+    """
+    return credential_file_state(cfg)[0]
+
+
+def credential_file_state(cfg: Config) -> tuple[str | None, str]:
+    """(workspace or None, reason): reason is "" when found, else "not-configured", "unreadable" or "no-single-value"."""
+    path = cfg.credential_file
     if not path:
-        return
+        return None, "not-configured"
     try:
         lines = Path(os.path.expanduser(path)).read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return
+    except (OSError, UnicodeDecodeError):
+        return None, "unreadable"
     vals = [ln.split("=", 1)[1].strip() for ln in lines if ln.startswith("OPENSHELL_WORKSPACE=")]
-    if len(vals) == 1 and vals[0] != ctx.cfg.workspace:
+    return (vals[0], "") if len(vals) == 1 else (None, "no-single-value")
+
+
+def warn_workspace_mismatch(ctx: Context) -> None:
+    """Warn if the credential file (when hn can see it) names a different workspace than gateway.workspace."""
+    ws = credential_workspace(ctx.cfg)
+    if ws is not None and ws != ctx.cfg.workspace:
         err(f"hn: WARNING gateway.workspace is {ctx.cfg.workspace!r} but the hn-attach credential file names "
-            f"{vals[0]!r}; hn and the panes would act on different workspaces")
+            f"{ws!r}; hn and the panes would act on different workspaces")
 
 
 def _registrations(herdr: Herdr) -> list[Registration]:
@@ -422,6 +437,11 @@ def delete(ctx: Context, repo: RepoApi, name: str, discard: bool = False, confir
                 evidence = _canon(probe)
             except Exception as e:  # a result of the wrong shape is never treated as clean
                 causes, rcode, verdict = [f"probe result unusable: {type(e).__name__}: {e}"], rc.UNKNOWN, "unknown"
+    um = getattr(probe, "unmanaged_files", None) if probe is not None else None
+    if not isinstance(um, int) or isinstance(um, bool):
+        err(f"hn delete: warning: files under /sandbox outside any repository could not be counted; any such files will be destroyed with {name}")
+    elif um > 0:
+        err(f"hn delete: warning: {um} file(s) under /sandbox outside any repository will be destroyed with {name} (not covered by the push check)")
     if rcode != rc.OK:
         if not discard:
             err(f"hn delete: refusing to delete {name}: {'work is at risk' if rcode == rc.AT_RISK else 'state is unknown'}")

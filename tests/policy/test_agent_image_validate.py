@@ -163,20 +163,23 @@ def test_provenance_comment_is_exempt(tree: Path) -> None:
 HELPER = SCRIPT / "hn-git-credential"
 
 
+PLACEHOLDER = "openshell:resolve:" + "env:v1_GIT_TOKEN"
+
+
 def helper(stdin: str, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     e = {"PATH": os.environ["PATH"], **(env or {})}
     return subprocess.run(["sh", str(HELPER), *args], input=stdin, env=e, capture_output=True, text=True)
 
 
 def test_helper_prints_only_for_github_https_with_env() -> None:
-    ph = "synthetic-placeholder-value"
+    ph = PLACEHOLDER
     r = helper("protocol=https\nhost=github.com\n\n", "get", env={"HN_GIT_TOKEN": ph})
     assert r.stdout == f"username=x-access-token\npassword={ph}\n" and r.returncode == 0
 
 
 @pytest.mark.parametrize("stdin", ["protocol=https\nhost=example.org\n\n", "protocol=http\nhost=github.com\n\n", "\n"])
 def test_helper_silent_for_other_hosts(stdin: str) -> None:
-    assert helper(stdin, "get", env={"HN_GIT_TOKEN": "x"}).stdout == ""
+    assert helper(stdin, "get", env={"HN_GIT_TOKEN": PLACEHOLDER}).stdout == ""
 
 
 def test_helper_silent_without_variable_and_noop_for_store_erase() -> None:
@@ -188,7 +191,7 @@ def test_helper_silent_without_variable_and_noop_for_store_erase() -> None:
 
 
 def test_helper_rejects_hostile_variable_name() -> None:
-    r = helper("protocol=https\nhost=github.com\n\n", "get", env={"HN_GIT_CREDENTIAL_ENV": "X;touch /nonexistent-hn", "HN_GIT_TOKEN": "x"})
+    r = helper("protocol=https\nhost=github.com\n\n", "get", env={"HN_GIT_CREDENTIAL_ENV": "X;touch /nonexistent-hn", "HN_GIT_TOKEN": PLACEHOLDER})
     assert r.stdout == ""
 
 
@@ -205,3 +208,28 @@ def test_helper_refuses_raw_github_tokens_without_opt_in() -> None:
         assert helper(gh, "get", env={"HN_GIT_TOKEN": raw, "HN_GIT_ALLOW_RAW_TOKEN": "0"}).stdout == ""
         r = helper(gh, "get", env={"HN_GIT_TOKEN": raw, "HN_GIT_ALLOW_RAW_TOKEN": "1"})
         assert r.stdout == f"username=x-access-token\npassword={raw}\n"
+
+
+def test_helper_allowlist_refuses_every_non_placeholder_without_opt_in() -> None:
+    gh = "protocol=https\nhost=github.com\n\n"
+    for raw in ("a" * 40, "arbitrary string", "x", "openshell:resolve:" + "env:vX_A", "openshell:resolve:" + "env:v1", "openshell:resolve:" + "env:v1_A b"):
+        assert helper(gh, "get", env={"HN_GIT_TOKEN": raw}).stdout == ""
+        assert helper(gh, "get", env={"HN_GIT_TOKEN": raw, "HN_GIT_ALLOW_RAW_TOKEN": "0"}).stdout == ""
+        r = helper(gh, "get", env={"HN_GIT_TOKEN": raw, "HN_GIT_ALLOW_RAW_TOKEN": "1"})
+        assert r.stdout == f"username=x-access-token\npassword={raw}\n"
+
+
+def test_helper_never_prints_a_value_with_a_line_break_even_with_opt_in() -> None:
+    gh = "protocol=https\nhost=github.com\n\n"
+    for raw in (PLACEHOLDER + "\npassword=evil", "tok\npassword=evil", "tok\r", PLACEHOLDER + "\n"):
+        for opt in ({}, {"HN_GIT_ALLOW_RAW_TOKEN": "1"}):
+            assert helper(gh, "get", env={"HN_GIT_TOKEN": raw, **opt}).stdout == ""
+
+
+def test_helper_placeholder_name_must_be_an_upper_case_env_name() -> None:
+    gh = "protocol=https\nhost=github.com\n\n"
+    pp = "openshell:resolve:" + "env:v1_"
+    for bad in (pp + "_", pp + "git_token", pp + "1X", pp + "A.B", pp + "A-B"):
+        assert helper(gh, "get", env={"HN_GIT_TOKEN": bad}).stdout == "", bad
+    for good in (pp + "GIT_TOKEN", pp + "GITHUB_TOKEN", pp + "X"):
+        assert helper(gh, "get", env={"HN_GIT_TOKEN": good}).stdout == f"username=x-access-token\npassword={good}\n"

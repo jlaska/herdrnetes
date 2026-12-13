@@ -15,7 +15,7 @@ from .runner import SubprocessRunner
 from .sweep import sweep
 
 EXIT_USAGE = rc.USAGE
-COMMANDS = ("create", "list", "attach", "delete", "status", "sweep", "repo")
+COMMANDS = ("create", "list", "attach", "delete", "status", "sweep", "repo", "doctor")
 STUB_COMMANDS = ("status", "repo")  # have no built-in handler: a missing EXTERNAL_HANDLERS entry is "not implemented"
 
 
@@ -71,6 +71,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     st = sub.add_parser("status", help="per-sandbox health across the gateway, Herdr and the work probe")
     st.add_argument("--json", action="store_true")
+    dr = sub.add_parser("doctor", help="read-only configuration and consistency checks (0 ok, 5 unknown, 8 warning or problem)")
+    dr.add_argument("--json", action="store_true")
+    dr.add_argument("--repo-root", default=".", dest="repo_root",
+                    help="checkout holding deploy/images.lock.yaml and platform/attach/credcheck (default: .)")
     rp = sub.add_parser("repo", help="repository hydration and work-state report")
     rsub = rp.add_subparsers(dest="repo_cmd", metavar="REPO_COMMAND")
     rh = rsub.add_parser("hydrate", help="hydrate a configured repo alias into a sandbox")
@@ -101,6 +105,9 @@ def main(argv: Sequence[str] | None = None, ctx: Context | None = None, repo: Re
         sys.stderr.write(f"hn {ns.command}: unrecognized arguments: {' '.join(extra)}\n")
         return rc.USAGE
     try:
+        if ns.command == "doctor":  # builds its own context: a config that does not load is a reported check, not a crash
+            from .doctor import run_doctor
+            return run_doctor(ns.config, ctx, as_json=ns.json, repo_root=ns.repo_root)
         if ctx is None:
             ctx = Context(config_mod.load(ns.config), SubprocessRunner())
         api = repo if repo is not None else _default_repo()

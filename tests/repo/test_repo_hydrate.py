@@ -137,7 +137,7 @@ def test_non_noreply_identity_refused_before_any_change(env: Env, box: Box, emai
     assert not box.work.exists() and not box.state.exists()
 
 
-@pytest.mark.parametrize("alias", ["../x", "A", "-x", "a/b", "a..b", "", "x" * 41, "a b", "x.lock"])
+@pytest.mark.parametrize("alias", ["../x", "A", "-x", "a/b", "a..b", "", "x" * 41, "x" * 33, "my.repo", "a b", "x.lock"])
 def test_bad_alias_refused(env: Env, box: Box, alias: str) -> None:
     p = box.hydrate(env.bare_remote(), alias=alias or "x/")
     assert p.returncode in (2, 3)

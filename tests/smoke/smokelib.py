@@ -537,12 +537,17 @@ class LiveEnv:
 
 
 class FixtureEnv:
-    """Env actions replayed from tests/smoke/fixtures/env.json; nothing here touches a cluster."""
+    """Env actions replayed from tests/smoke/fixtures/env.json; nothing here touches a cluster.
+
+    `state` is the stub world's state file (HN_STUB_STATE): `make_dirty` records the dirty tree there so that the
+    replayed work probe of that sandbox reports it (the real dirtying is an in-sandbox exec in live mode).
+    """
 
     mode = "fixture"
 
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(self, path: Path | None = None, state: Path | None = None) -> None:
         self.d = json.loads((path or Path(__file__).resolve().parent / "fixtures" / "env.json").read_text(encoding="utf-8"))
+        self.state = state
         self.upgraded = False
         self.pushed = False
         self.restarts = 0
@@ -579,16 +584,54 @@ class FixtureEnv:
         return self.pushed
 
     def make_dirty(self, sandbox: str) -> None:
-        return None
+        if self.state is None:
+            raise Blocked("fixture mode needs the stub world state file to record a dirty tree")
+        st = json.loads(self.state.read_text(encoding="utf-8"))
+        if sandbox not in st["sandboxes"]:
+            raise AssertionError(f"cannot dirty {sandbox}: not in the stub world")
+        st["sandboxes"][sandbox]["dirty"] = True
+        self.state.write_text(json.dumps(st, sort_keys=True), encoding="utf-8")
 
 
-def hn_driver(tmp: Path) -> SubprocessHn:
-    """Real `hn` with the shared replay stubs first on PATH (fixture mode); config and HOME live in tmp."""
-    cfg = tmp / "config.toml"
-    cfg.write_text('[gateway]\nname = "gw"\nworkspace = "smokews"\n[herdr]\naccess = "kubectl"\nnamespace = "hns"\n'
-                   '[repos.smoke]\nurl = "https://example.invalid/owner/repo"\n', encoding="utf-8")
-    env = {"PATH": f"{ROOT / 'tests' / 'stubs'}{os.pathsep}{os.environ['PATH']}", "HOME": str(tmp),
-           "HN_CONFIG": str(cfg), "HN_STUB_FIXTURES": str(ROOT / "tests" / "fixtures"), "HN_STUB_SCENARIO": "default",
-           "PYTHONPATH": str(ROOT / "platform" / "cli" / "src")}
-    return SubprocessHn(env, [sys.executable, "-m", "hn.main"], timeout=60)
+class FixtureHn(SubprocessHn):
+    """Real `hn` with the shared replay stubs first on PATH (fixture mode); config, HOME and the stub world live in tmp."""
 
+    def __init__(self, tmp: Path, faults: Sequence[str] = ()) -> None:
+        cfg = tmp / "config.toml"
+        cfg.write_text(FIXTURE_CONFIG, encoding="utf-8")
+        self.state = tmp / "world.json"
+        self.state.write_text(json.dumps({"counter": 0, "sandboxes": {}, "workspaces": [], "faults": list(faults)}), encoding="utf-8")
+        self.stub_log = tmp / "stub.log"
+        env = {"PATH": f"{ROOT / 'tests' / 'stubs'}{os.pathsep}{os.environ['PATH']}", "HOME": str(tmp),
+               "HN_CONFIG": str(cfg), "HN_STUB_FIXTURES": str(ROOT / "tests" / "fixtures"), "HN_STUB_SCENARIO": "default",
+               "HN_STUB_STATE": str(self.state), "HN_STUB_LOG": str(self.stub_log),
+               "PYTHONPATH": str(ROOT / "platform" / "cli" / "src")}
+        super().__init__(env, [sys.executable, "-m", "hn.main"], timeout=60)
+
+
+FIXTURE_CONFIG = """[gateway]
+name = "gw"
+workspace = "smokews"
+[herdr]
+access = "kubectl"
+namespace = "hns"
+[images]
+agent = "registry.example.invalid/agent@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+[identity]
+operator_principal = "operator"
+herdr_principal = "herdr"
+principal_argv = ["hn-principal"]
+[git]
+user_name = "Smoke Fixture"
+user_email = "1+smoke@users.noreply.github.com"
+[repos.smoke]
+url = "https://example.invalid/owner/repo"
+"""
+
+
+def hn_driver(tmp: Path, faults: Sequence[str] = ()) -> FixtureHn:
+    return FixtureHn(tmp, faults)
+
+
+def fixture_env(hn: FixtureHn) -> FixtureEnv:
+    return FixtureEnv(state=hn.state)

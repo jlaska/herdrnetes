@@ -22,7 +22,8 @@ category: scm
 credentials:
   - name: token
     description: Fine-grained personal access token limited to ONE repository (Contents read/write); expiry recorded by the operator
-    env_vars: [GIT_TOKEN]
+    env_vars: [GIT_TOKEN]       # NOTE: hn-git-credential reads HN_GIT_TOKEN by default (or the name in HN_GIT_CREDENTIAL_ENV);
+                                # the mismatch is deliberate and unresolved pending the #26 spike. Fail-closed: the helper prints nothing.
     required: true
     auth_style: header          # HYP-1: Basic placement unverified; see header comment
     header_name: Authorization

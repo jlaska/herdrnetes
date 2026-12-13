@@ -21,3 +21,15 @@ Sanitization applied everywhere: experiment names replaced by product names. San
 | `openshell/sandbox-list.garbage.{out,rc}` | A listing with an error line instead of rows, to exercise fail-closed parsing | STUB-DERIVED | Workstream E (promoted from its local fixtures). |
 
 Scanner: `scripts/scan-private-identifiers.py` was not on `main` when this index was written (PR #128 adds it); run it on this directory when it lands. The coupling lint (`tools/coupling_lint.py`) exempts only this file.
+
+## Stateful world templates and default scenarios (#138, #122)
+
+Added so that `tests/smoke` fixture mode can run a whole lifecycle through the real `hn` CLI. Everything in this section is **STUB-DERIVED** and not live-verified; replace the shapes on the first authorized live capture (issue #138, live step 4).
+
+| Fixture | Source | Label | Notes |
+| --- | --- | --- | --- |
+| `openshell/sandbox-list.world.*`, `sandbox-create.world.*`, `sandbox-create.world-exists.*`, `sandbox-get.world.*`, `sandbox-delete.world.*`, `sandbox-missing.world.*`, `provider-delete.world.*` | the shapes of `sandbox-list.two`, `sandbox-get.ready`, and `sandbox-create.name-too-long` (rc 1, stderr only); the `NotFound` text follows the shape the `hn delete` NotFound handler recognises (not live-captured) | STUB-DERIVED | Templates with `{{NAME}}`, `{{MS}}`, `{{PHASE}}`, `{{ROWS}}` placeholders filled by `tests/stubs/_world.py` from its state file (`HN_STUB_STATE`). `sandbox create` and `delete` print nothing and exit 0 (the live success output has not been captured). |
+| `openshell/sandbox-exec-hn-probe.world*`, `sandbox-exec-hn-hydrate.world.*` | `platform/contract/probe-schema.json` (clean and dirty documents); `hn-hydrate` prints nothing on success (the proven script's contract) | STUB-DERIVED | The probe output is a stand-in valid against the contract schema, one repository `/sandbox/smoke`. |
+| `kubectl/get-pod.default.*`, `get-statefulset.default.*` | shapes read by `hn status` (`platform/cli/src/hn/status.py`); the digest and registry are placeholders | STUB-DERIVED | A ready pod and a settled StatefulSet. |
+| `kubectl/exec-herdr-0-session.world.*` | the default workspace of `herdr/session.default-and-named.json` (DEM, FIND-111) plus workspaces built by the world from `herdr pane` calls | STUB-DERIVED | `{{SESSION}}` is generated; registrations use the recorded `agent_resume` shape. |
+| `kubectl/exec-herdr-0-{workspace-create,pane-split,pane-edit,pane-missing,no-file,attach-state,server-log}.world.*` | the pane id form `<workspace id>:p<n>` and the JSON paths `hn` reads (`result.root_pane.pane_id`, `result.pane.pane_id`); attach state shape from `docs/runbooks/cli.md` | STUB-DERIVED | **The herdr pane create/split/rename/send forms are unverified**; the live capture is owner-gated (#138 step 4). |

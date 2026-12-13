@@ -205,3 +205,15 @@ def test_pane_close_failure_and_unreadable_registrations_are_partial(capsys: pyt
 def test_no_registration_means_no_pane_call() -> None:
     ctx, w, rr, repo = setup(ms=None)
     assert delete(ctx, repo, NAME) == 0 and not any("close" in c for c in rr.calls)
+
+
+def test_delete_warns_about_unmanaged_files_without_changing_refusal(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    probe = replace(CLEAN, unmanaged_files=7)
+    ctx, w, rr, repo = setup(probe, tmp=tmp_path)
+    assert delete(ctx, repo, NAME) == 0
+    assert "7 file(s) under /sandbox outside any repository will be destroyed" in capsys.readouterr().err
+    ctx, w, rr, repo = setup(CLEAN, tmp=tmp_path)
+    assert delete(ctx, repo, NAME) == 0
+    assert "warning" not in capsys.readouterr().err
+    ctx, w, rr, repo = setup(ProbeResult.ok(repos=(RepoState.pristine("/sandbox/work/repo", dirty=True),)), tmp=tmp_path)
+    assert delete(ctx, repo, NAME) == AT_RISK

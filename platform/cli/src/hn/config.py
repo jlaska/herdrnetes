@@ -15,6 +15,7 @@ from .naming import PREFIX
 
 DEFAULT_CONFIG_PATH = "~/.config/herdrnetes/config.toml"
 DIGEST_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
+ALIAS_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")  # matches hn-launch valid_alias and hn-hydrate
 IDENT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 TARGET_RE = re.compile(r"(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9._-]*")
 DEFAULT_SESSION_PATH = "/home/herdr/.config/herdr/session.json"  # assumed location; verify on the first live run
@@ -151,7 +152,7 @@ def parse(data: Mapping[str, Any]) -> Config:
             raise ConfigError(f"repos.{alias} must be a table")
         url = _str(rt, "url", f"repos.{alias}", True)
         assert url is not None
-        check_ident(alias, f"repos.{alias}")
+        check_ident(alias, f"repos.{alias}", ALIAS_RE)
         check_https_url(url, f"repos.{alias}.url")
         cred = _str(rt, "credential", f"repos.{alias}")
         if cred is not None:

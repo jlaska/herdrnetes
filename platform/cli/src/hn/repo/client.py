@@ -23,7 +23,7 @@ EXIT_GUARD = 3
 EXIT_GATEWAY = 6
 EXIT_PARTIAL = 7  # git operation failed inside the sandbox: report, nothing changed outside it
 
-_ALIAS_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
+_ALIAS_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 _NOREPLY_RE = re.compile(r"(?:[0-9]+\+)?[A-Za-z0-9][A-Za-z0-9-]*@users\.noreply\.github\.com")
 
 

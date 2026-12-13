@@ -156,6 +156,15 @@ def test_hydrate_argv(monkeypatch: pytest.MonkeyPatch) -> None:
     assert all("token" not in x.lower() for x in a)
 
 
+@pytest.mark.parametrize("alias", ["my.repo", "a" * 40, "UP"])
+def test_hydrate_rejects_alias_the_launcher_would_refuse(alias: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx, r = ctx_with("")
+    ctx.cfg.repos[alias] = ctx.cfg.repos["demo"]
+    with pytest.raises(HydrateError, match="invalid repo alias"):
+        hydrate(ctx, NAME, alias, git_user_name="A", git_user_email=NOREPLY)
+    assert r.calls == []
+
+
 def test_hydrate_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HN_GIT_USER_NAME", "Agent")
     monkeypatch.setenv("HN_GIT_USER_EMAIL", "owner@example.com")

@@ -246,8 +246,8 @@ def test_remote_access_uses_ssh_and_kubectl_failure_is_informational() -> None:
 
     def h(argv):  # type: ignore[no-untyped-def]
         if argv[0] == "ssh":
-            assert argv[1] == "herdr-host" and argv[2] == "cat"
-            return w.handle(["kubectl", "exec", "--", *argv[2:]])
+            assert argv[1:5] == ["-T", "-o", "BatchMode=yes", "herdr-host"] and argv[5] == "cat"
+            return w.handle(["kubectl", "exec", "--", *argv[5:]])
         if argv[0] == "kubectl":
             return Result(1, "", "no kubectl here")
         return w.handle(argv)
@@ -256,6 +256,27 @@ def test_remote_access_uses_ssh_and_kubectl_failure_is_informational() -> None:
     _, _, repo = make(w)
     assert status.collect(Context(cfg, runner), repo=repo)["healthy"]
     assert runner.mutating_count == 0
+
+
+def test_kubectl_access_execs_in_the_herdr_container() -> None:
+    from hn import config
+    from hn.lifecycle import Context
+    from hn.runner import RecordingRunner
+    cfg = config.parse({"gateway": {"name": "gw", "workspace": "ws"}, "herdr": {"access": "kubectl", "pod": "herdr-0"}})
+    runner = RecordingRunner()
+    status._herdr_exec(Context(cfg, runner), ["cat", "/x"])
+    assert runner.calls[0][:6] == ("kubectl", "exec", "herdr-0", "-c", "herdr", "--")
+
+
+def test_remote_access_refuses_unsafe_token_before_running() -> None:
+    from hn import config
+    from hn.lifecycle import Context
+    from hn.runner import RecordingRunner
+    cfg = config.parse({"gateway": {"name": "gw", "workspace": "ws"}, "herdr": {"access": "remote", "target": "herdr-host"}})
+    runner = RecordingRunner()
+    res = status._herdr_exec(Context(cfg, runner), ["cat", "/x; id"])
+    assert res.rc != 0 and "refused unsafe herdr argument" in res.stderr
+    assert runner.calls == []
 
 
 def test_gateway_failure_raises_and_exit_6() -> None:

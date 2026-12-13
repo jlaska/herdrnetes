@@ -1,0 +1,10 @@
+{
+  "id": "sid",
+  "name": "{{NAME}}",
+  "phase": "{{PHASE}}",
+  "exit_code": null,
+  "main_process_started_at_ms": {{MS}},
+  "provisioning": {
+    "phase": "ready"
+  }
+}

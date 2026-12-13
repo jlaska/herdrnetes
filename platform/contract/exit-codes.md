@@ -14,10 +14,12 @@ Owned by workstream A; changed only by a PR that names every consumer. Design: [
 | 5 | unknown | State could not be determined (fails closed; refused exactly like 4) |
 | 6 | gateway | Gateway or authentication failure |
 | 7 | partial | Partial failure; the cleanup list is printed |
-| 8 | unhealthy | `hn status` reports one or more unhealthy rows (7 stays partial failure) |
+| 8 | unhealthy | `hn status` reports one or more unhealthy rows; `hn doctor` reports a warning or problem (7 stays partial failure) |
 | 13 | auth-failed | Passed through only from `hn-attach`; `hn` never generates 13 itself |
 
 `hn status` returns 8 (named row on stdout) for a missing registration, a cross-wired pane or `hn-attach` rc 13.
+
+`hn doctor` (read-only; adds no code): 0 every check is ok (a skipped check is shown as `skip`); 8 any check is a warning or a problem (including a configuration that does not load); 5 a check could not determine its answer (unreadable credential file, missing expiry metadata, unparseable Herdr session, unparseable `sandbox list`), which wins over 8 and fails closed. It never returns 13 or 7.
 
 ## `hn-attach`
 

@@ -51,8 +51,7 @@ for v in "$url" "$alias" "$uname_" "$uemail" "$branch" "$depth"; do
 done
 
 # --- validation (all refusals happen before any filesystem change) ---------------------------------
-printf '%s' "$alias" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$' || die 3 "invalid alias (want [a-z0-9][a-z0-9._-]{0,39})"
-case $alias in *..*|*.lock) die 3 "invalid alias" ;; esac
+printf '%s' "$alias" | grep -Eq '^[a-z0-9][a-z0-9-]{0,31}$' || die 3 "invalid alias (want [a-z0-9][a-z0-9-]{0,31})"
 printf '%s' "$uemail" | grep -Eq '^([0-9]+\+)?[A-Za-z0-9][A-Za-z0-9-]*@users\.noreply\.github\.com$' \
   || die 3 "refusing git identity: only a GitHub noreply address is allowed"
 case $uname_ in *[!A-Za-z0-9\ ._-]*|'') die 3 "invalid user name" ;; esac
@@ -116,9 +115,9 @@ fi
 primary=$alias; also=""
 if [ -f "$state_dir/ready" ]; then
   first=$(sed -n '1s/^alias=//p' "$state_dir/ready")
-  if printf '%s' "$first" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$'; then
+  if printf '%s' "$first" | grep -Eq '^[a-z0-9][a-z0-9-]{0,31}$'; then
     primary=$first
-    also=$(sed -n 's/^also=//p' "$state_dir/ready" | grep -Ex '[a-z0-9][a-z0-9._-]{0,39}' | grep -vFx -- "$primary")
+    also=$(sed -n 's/^also=//p' "$state_dir/ready" | grep -Ex '[a-z0-9][a-z0-9-]{0,31}' | grep -vFx -- "$primary")
   fi
 fi
 if [ "$alias" != "$primary" ]; then

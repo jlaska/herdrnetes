@@ -11,7 +11,7 @@ Operator procedures for workstream G (REQ-016, REQ-015 deletion protection, REQ-
 
 | Task | Command | Notes |
 |---|---|---|
-| Hydrate / re-hydrate | `hn repo hydrate <sandbox> <alias> [--branch B]` | Identity from `HN_GIT_USER_NAME` / `HN_GIT_USER_EMAIL` (noreply only) until the config gains a git table |
+| Hydrate / re-hydrate | `hn repo hydrate <sandbox> <alias> [--branch B]` | Identity from `HN_GIT_USER_NAME` / `HN_GIT_USER_EMAIL` (noreply only) or the config `[git]` table (`user_name`, `user_email`, set together; the email must be a GitHub noreply address). Precedence: explicit option, then `[git]`, then the environment variables. Repository aliases (`[repos.<alias>]`) must match `[a-z0-9][a-z0-9-]{0,31}` |
 | See what blocks deletion | `hn repo status <sandbox> [--json]` | exit 0 clean, 4 at risk, 5 unknown |
 | Delete | `hn delete <sandbox>` | Probe first; override only with `--discard-unpushed-work --confirm <exact name>` |
 
@@ -42,8 +42,8 @@ A probe without `--verify-remote` trusts local remote-tracking refs (`remote_ver
 
 1. Create one fine-grained PAT for exactly one repository (Contents read/write), with an expiry. Record the expiry date. Never use a classic token or the owner's SSH/GPG/YubiKey identities.
 2. Give it to `hn` on stdin or the no-echo prompt only. Never as an argument, never in config, never in a ticket or log.
-3. **(live; needs owner authorization)** `hn create` creates provider `<sandbox>-g`; `hn delete` deletes it. Revoke the PAT on GitHub when the sandbox is deleted or the expiry passes; the provider deletion does not revoke it.
-4. If the git-host provider cannot substitute the credential (spike outcome), the owner decides on the documented fallback; do not improvise a token in the environment.
+3. **Current state (offline-verified only).** `hn delete` removes a per-sandbox provider named `<sandbox>-g` if one exists (cleanup only). `hn create` does **not** yet create it: creating the per-sandbox git provider from a token on stdin, with the expiry recorded and creation refused when no expiry is given, is planned under #26 / #143 after the live spike and is **not implemented**. Until then REQ-008 / REQ-018 credential delivery is not met and no credential reaches the sandbox from `hn`. Revoke the PAT on GitHub when the sandbox is deleted or the expiry passes; the provider deletion does not revoke it.
+4. If the git-host provider cannot substitute the credential (spike outcome), the owner decides on the documented fallback; do not improvise a token in the environment. There is no automatic fallback to an agent-readable raw credential: any such mode is an explicit operator opt-in (MVP-D3, owner 2026-12-12), and `hn-git-credential` refuses any value that is not an OpenShell placeholder unless `HN_GIT_ALLOW_RAW_TOKEN=1`.
 
 ## Recovery after delete
 
