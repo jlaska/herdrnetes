@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from cli_world import PRINCIPAL_ARGV, Box, BranchFakeRepo, World, make_cfg, make_ctx
 from hn import config
-from hn.exitcodes import AT_RISK, GUARD, UNKNOWN, HnError, sanitize
+from hn.exitcodes import AT_RISK, GUARD, UNKNOWN, USAGE, HnError, sanitize
 from hn.herdrctl import parse_registrations
 from hn.lifecycle import Context, _confirmed_gone, create, delete
 from hn.main import EXTERNAL_HANDLERS, main
@@ -194,12 +194,62 @@ def test_pane_label_is_the_sandbox_name_and_alias_is_the_workspace_title() -> No
 
 def test_external_handler_hook_is_the_only_wiring_point() -> None:
     ctx, w, rr = make_ctx()
-    assert main(["status"], ctx=ctx, repo=BranchFakeRepo()) == 2
-    EXTERNAL_HANDLERS["status"] = lambda c, ns: 0
+    assert {"status", "repo"} <= set(EXTERNAL_HANDLERS)  # wired at integration (H, G)
+    saved = EXTERNAL_HANDLERS.pop("status")
     try:
+        assert main(["status"], ctx=ctx, repo=BranchFakeRepo()) == 2  # no handler: stub, usage exit
+        EXTERNAL_HANDLERS["status"] = lambda c, ns: 0
         assert main(["status"], ctx=ctx, repo=BranchFakeRepo()) == 0
     finally:
-        del EXTERNAL_HANDLERS["status"]
+        EXTERNAL_HANDLERS["status"] = saved
+
+
+def test_status_and_repo_subcommands_dispatch_to_their_owners(monkeypatch: pytest.MonkeyPatch,
+                                                              capsys: pytest.CaptureFixture[str]) -> None:
+    import hn.repo as repo_mod
+    import hn.status as status_mod
+    ctx, _, _ = make_ctx()
+    seen: list[tuple[object, ...]] = []
+    monkeypatch.setattr(status_mod, "run_status", lambda c, json: seen.append(("status", json)) or 8)
+    monkeypatch.setattr(repo_mod, "repo_hydrate_cmd", lambda c, n, a, b=None: seen.append(("hydrate", n, a, b)) or (3, "refused\x1b[2J"))
+    monkeypatch.setattr(repo_mod, "repo_status_cmd", lambda c, n, j=False, v=False: seen.append(("rstatus", n, j)) or (4, "x: dirty"))
+    assert main(["status", "--json"], ctx=ctx, repo=BranchFakeRepo()) == 8
+    assert main(["status"], ctx=ctx, repo=BranchFakeRepo()) == 8
+    assert main(["repo", "hydrate", NAME, "repo", "--branch", "dev"], ctx=ctx, repo=BranchFakeRepo()) == 3
+    assert main(["repo", "hydrate", NAME, "repo"], ctx=ctx, repo=BranchFakeRepo()) == 3
+    out = capsys.readouterr()
+    assert "\x1b" not in out.err and "refused" in out.err  # sanitized, refusal text goes to stderr
+    assert main(["repo", "status", NAME, "--json"], ctx=ctx, repo=BranchFakeRepo()) == 4
+    assert "x: dirty" in capsys.readouterr().out  # the report is stdout at every exit code
+    assert seen == [("status", True), ("status", False), ("hydrate", NAME, "repo", "dev"), ("hydrate", NAME, "repo", None),
+                    ("rstatus", NAME, True)]
+
+
+def test_repo_hydrate_is_identity_guarded_and_warns_on_workspace_mismatch(tmp_path: Path,
+                                                                          capsys: pytest.CaptureFixture[str]) -> None:
+    ctx, w, rr = make_ctx(World(principal="herdr-svc"))
+    assert main(["repo", "hydrate", NAME, "repo"], ctx=ctx, repo=BranchFakeRepo()) == GUARD
+    assert not any("hn-hydrate" in " ".join(c) for c in rr.calls), "hn-hydrate must never run for the Herdr principal"
+    assert rr.mutating_count == 0
+    # operator principal: the hydrate command runs, after the workspace warning
+    cred = tmp_path / "env"
+    cred.write_text("OPENSHELL_WORKSPACE=other\n")
+    ctx, w, rr = make_ctx(World(), gateway={"name": "gw", "workspace": "herdrnetes", "credential_file": str(cred)})
+    capsys.readouterr()
+    main(["repo", "hydrate", NAME, "repo"], ctx=ctx, repo=BranchFakeRepo())
+    assert "WARNING" in capsys.readouterr().err
+    # negative control: repo status is read-only and does not need the guard
+    ctx, _, rr = make_ctx(World(principal="herdr-svc"))
+    main(["repo", "status", NAME], ctx=ctx, repo=BranchFakeRepo())
+    assert PRINCIPAL_ARGV not in rr.calls
+
+
+def test_repo_subcommand_requires_a_verb_and_rejects_unknown_ones(capsys: pytest.CaptureFixture[str]) -> None:
+    ctx, _, _ = make_ctx()
+    assert main(["repo"], ctx=ctx, repo=BranchFakeRepo()) == USAGE
+    with pytest.raises(SystemExit) as e:
+        main(["repo", "frobnicate"], ctx=ctx, repo=BranchFakeRepo())
+    assert e.value.code == 2
 
 
 # ---- round 2: N1 not-found fast path must name this sandbox AND be confirmed absent from a successful list
@@ -272,6 +322,21 @@ def test_pane_rename_failure_lists_the_half_created_pane(capsys: pytest.CaptureF
     assert create(ctx, BranchFakeRepo(), "repo") == 7
     err = capsys.readouterr().err
     assert "herdr pane close w2:p1" in err and "hn delete hn-repo-" in err
+
+
+def test_status_warns_on_workspace_mismatch_without_touching_stdout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    import hn.status as status_mod
+    monkeypatch.setattr(status_mod, "run_status", lambda c, json: (print('{"healthy": true}'), 0)[1])
+    cred = tmp_path / "env"
+    cred.write_text("OPENSHELL_WORKSPACE=other\n")
+    ctx, _, _ = make_ctx(gateway={"name": "gw", "workspace": "herdrnetes", "credential_file": str(cred)})
+    assert main(["status", "--json"], ctx=ctx, repo=BranchFakeRepo()) == 0
+    o = capsys.readouterr()
+    assert "WARNING" in o.err and o.out == '{"healthy": true}\n'
+    cred.write_text("OPENSHELL_WORKSPACE=herdrnetes\n")  # negative control: matching workspace, no warning
+    assert main(["status", "--json"], ctx=ctx, repo=BranchFakeRepo()) == 0
+    assert "WARNING" not in capsys.readouterr().err
 
 
 # ---- NB11

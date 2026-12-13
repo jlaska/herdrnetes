@@ -118,3 +118,15 @@ def test_cli_exit_codes(tmp_path: Path) -> None:
     assert coupling_lint.main([str(tmp_path)]) == 1
     assert coupling_lint.main([str(ROOT)]) == 0
     assert digest_pin_lint.main(["a", "b"]) == 2
+
+
+def test_digest_image_key_anchor(tmp_path: Path) -> None:
+    """`image:` inside an identifier or a command (`agent-image:build1`, `podman image inspect`) is not a YAML key."""
+    put(tmp_path, "deploy/ci/w.yml",
+        "run: podman build -t localhost/agent-image:build1 . && podman image inspect localhost/agent-image:build2\n")
+    assert digest_pin_lint.scan(tmp_path) == []
+    # positive controls: the real key forms are still checked
+    for text in ("image: r.example.invalid/a:1\n", "  - image: r.example.invalid/a:1\n", "c: {image: r.example.invalid/a:1}\n",
+                 "c: {x: 1, image: r.example.invalid/a:1}\n"):
+        put(tmp_path, "deploy/ci/w.yml", text)
+        assert digest_pin_lint.scan(tmp_path) != [], text

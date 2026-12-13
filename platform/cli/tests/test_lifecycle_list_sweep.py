@@ -8,13 +8,11 @@ from pathlib import Path
 
 import pytest
 from cli_world import Box, World, make_ctx
-from helpers import FIXTURES, ROOT, STUBS, make_cfg_for_stub
+from helpers import FIXTURES, STUBS, make_cfg_for_stub
 from hn.exitcodes import GATEWAY, UNKNOWN, USAGE, HnError
 from hn.lifecycle import Context, list_sandboxes
 from hn.runner import FixtureRunner, RecordingRunner
 from hn.sweep import find_orphans, sweep
-
-LOCAL = ROOT / "platform" / "cli" / "tests" / "fixtures"
 
 
 def world_two() -> World:
@@ -116,7 +114,6 @@ def test_negative_control_the_mutation_counter_would_catch_a_delete() -> None:
 def _fixture_dir(tmp: Path) -> Path:
     d = tmp / "fx"
     shutil.copytree(FIXTURES, d)
-    shutil.copytree(LOCAL, d, dirs_exist_ok=True)
     return d
 
 

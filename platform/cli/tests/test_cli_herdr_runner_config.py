@@ -16,11 +16,10 @@ from hn.runner import RecordingRunner, Result, is_mutating
 @pytest.mark.parametrize(("argv", "mut"), [
     (["ssh", "-T", "-o", "BatchMode=yes", "h", "herdr", "pane", "close", "w2:p1"], True),
     (["ssh", "-T", "h", "herdr", "workspace", "create", "--label", "x"], True),
-    # the foundation classifier is allowlist-only and does not know `ssh`: unknown counts as mutating (fail closed)
-    (["ssh", "-T", "h", "cat", "/x/session.json"], True),
+    (["ssh", "-T", "h", "cat", "/x/session.json"], False),
     (["ssh", "h", "rm", "-rf", "x"], True),
     (["kubectl", "-n", "ns", "exec", "herdr-0", "-c", "herdr", "--", "herdr", "pane", "send-keys", "p", "Enter"], True),
-    (["kubectl", "-n", "ns", "exec", "herdr-0", "-c", "herdr", "--", "herdr", "pane", "list"], True),  # remote herdr is not allowlisted
+    (["kubectl", "-n", "ns", "exec", "herdr-0", "-c", "herdr", "--", "herdr", "pane", "list"], False),
     (["kubectl", "-n", "ns", "exec", "herdr-0", "-c", "herdr", "--", "cat", "/x/session.json"], False),
     (["openshell", "sandbox", "list", "--workspace", "w"], False),
 ])
@@ -29,7 +28,7 @@ def test_runner_classifies_remote_herdr_calls(argv: list[str], mut: bool) -> Non
 
 
 def test_registrations_expose_public_pane_refs() -> None:
-    text = (FIXTURES.parent.parent / "platform/cli/tests/fixtures/kubectl/exec-herdr-0.sessionids.out").read_text()
+    text = (FIXTURES / "kubectl/exec-herdr-0.sessionids.out").read_text()
     regs = parse_registrations(text)
     assert [(r.sandbox, r.ref) for r in regs] == [("hn-repo-ab12c", "w2:p1"), ("hn-docs-q7r8s", "w2:p2")]
     assert [(w.name, w.pane_refs) for w in parse_workspaces(text)] == [(None, ("w1:p1",)), ("herdrnetes", ("w2:p1", "w2:p2"))]

@@ -36,7 +36,7 @@ FORBIDDEN_NAMES = re.compile(
 )
 SECRETY_ASSIGN = re.compile(r"(?i)^\s*(?:ENV|ARG)\s+\w*(?:KEY|TOKEN|SECRET|PASSWORD)\w*\s*=\s*\S+")
 REQUIRED_DENY = ("Bash(git credential:*)", "Bash(*GIT_TRACE*)")
-REQUIRED_BINARIES = ("git", "sh", "awk", "od", "find", "sort", "hn-launch", "hn-probe", "hn-hydrate", "claude")
+REQUIRED_BINARIES = ("git", "sh", "awk", "od", "find", "sort", "grep", "sed", "wc", "tr", "hn-launch", "hn-probe", "hn-hydrate", "claude")
 REQUIRED_LABELS = ("io.herdrnetes.agent-image.version", "io.herdrnetes.claude-code.version",
                    "io.herdrnetes.codex.version")
 

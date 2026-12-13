@@ -101,7 +101,9 @@ def test_cli_exit_codes(tree: Path) -> None:
     (CF, "USER ${SANDBOX_UID}:${SANDBOX_GID}", "USER root", "root"),
     (CF, "USER ${SANDBOX_UID}:${SANDBOX_GID}", "USER 1000:1000", "fixed non-root uid"),
     (CF, "for b in git sh awk od", "for b in git sh od", "awk"),
-    (CF, "od find sort hn-launch", "od sort hn-launch", "find"),
+    (CF, "od find sort grep sed wc tr hn-launch", "od sort grep sed wc tr hn-launch", "find"),
+    (CF, "sort grep sed wc tr hn-launch", "sort sed wc tr hn-launch", "grep"),  # hn-probe needs grep, sed, wc, tr
+    (CF, "sort grep sed wc tr hn-launch", "sort grep wc tr hn-launch", "sed"),
     (CF, "# No ENTRYPOINT or CMD", 'ENTRYPOINT ["x"]\n# No ENTRYPOINT or CMD', "ENTRYPOINT"),
     (CF, 'io.herdrnetes.codex.version="${CODEX_VERSION}" \\\n', "", "codex.version"),
     (CF, "APT_SNAPSHOT is unset or the placeholder", "something else", "refuses an unset"),

@@ -195,8 +195,10 @@ def _work_state(repo: Any, ctx: Context, name: str) -> tuple[bool | None, int | 
         return None, None, f"work state unknown: {type(e).__name__}: {e}"
     if not p.complete or not p.git_available:
         return None, None, "work state unknown: probe incomplete"
-    dirty = any(r.dirty or r.stash or r.in_progress or r.error for r in p.repos)
-    unpushed = sum(max(r.unpushed, 0 if r.has_remote else 1) for r in p.repos)
+    dirty = any(r.dirty or r.untracked or r.stash or r.in_progress or r.error for r in p.repos)
+    if any(r.unpushed is None for r in p.repos):  # an unknown count is never reported as zero
+        return dirty, None, "work state unknown: unpushed commit count unavailable"
+    unpushed = sum(max(r.unpushed or 0, 0 if r.has_remote else 1) for r in p.repos)
     err = next((r.error for r in p.repos if r.error), None)
     return dirty, unpushed, (f"work state unknown: repo error {err}" if err else None)
 
@@ -343,16 +345,29 @@ def is_unknown(problem: str) -> bool:
     return any(m in problem for m in _UNKNOWN_MARKERS)
 
 
+class _LineSanitizer:
+    """Wraps a text stream; control characters inside a line are replaced, line breaks are kept."""
+
+    def __init__(self, inner: TextIO) -> None:
+        self.inner = inner
+
+    def write(self, text: str) -> int:
+        from .exitcodes import sanitize
+        return self.inner.write("\n".join(sanitize(ln) for ln in text.split("\n")))
+
+
 def run_status(ctx: Context, json: bool, *, repo: Any | None = None, paths: StatusPaths = StatusPaths(),
                out: TextIO | None = None, err: TextIO | None = None) -> int:
     """Print the status and return the exit code: 0 healthy; 5 any unknown-class problem; 6 gateway; 8 named unhealthy row(s)."""
-    out, err = out or sys.stdout, err or sys.stderr
+    base, err = out or sys.stdout, err or sys.stderr
+    # the table carries names and problem strings from the gateway/Herdr/sandbox: never raw to a terminal
+    w: Any = base if json else _LineSanitizer(base)
     try:
         doc, hs = _collect(ctx, repo, paths)
     except GatewayError as e:
         err.write(f"hn status: gateway read failed: {e}\n")
         return EXIT_GATEWAY
-    out.write(_json.dumps(doc, indent=2, sort_keys=True) + "\n" if json else render_table(doc, hs))
+    w.write(_json.dumps(doc, indent=2, sort_keys=True) + "\n" if json else render_table(doc, hs))
     if doc["healthy"]:
         return EXIT_OK
     if not hs.session_readable or any(is_unknown(p) for r in doc["sandboxes"] for p in r["problems"]):

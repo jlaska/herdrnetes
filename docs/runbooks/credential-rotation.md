@@ -59,8 +59,8 @@ decision (D1 below).
 ## Procedure: seal and deploy
 
 5. (live; needs owner authorization) Seal on the owner's workstation against the cluster sealing
-   certificate, strict scope, for the Secret `herdr-gateway-credential` and the deployed namespace, single key
-   `env` (shape: `deploy/base/sealed-secrets/herdr-gateway-credential.sealedsecret.template.yaml`). If the owner
+   certificate, strict scope, for the Secret `hn-attach-credential` and the deployed namespace, single key
+   `env` (shape: `deploy/base/sealed-secrets/hn-attach-credential.sealedsecret.template.yaml`). If the owner
    chooses another mechanism (D2), steps 5-7 change but the mount path, mode and metadata do not.
 6. Commit only the sealed output, in the overlay, via an owner-reviewed PR (agents never see the plaintext).
    `tests/policy/test_cred_no_plaintext.py` must stay green.

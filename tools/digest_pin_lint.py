@@ -24,7 +24,7 @@ LATEST = re.compile(r":latest\b")
 FROM = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$", re.IGNORECASE)
 ARG = re.compile(r"^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)(?:=(\S*))?\s*$")
 VAR = re.compile(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$")
-IMAGE = re.compile(r"""\bimage:\s*(?P<v>[^\s,}]*)""")
+IMAGE = re.compile(r"""(?:^|[\s{,])image:\s*(?P<v>[^\s,}]*)""")  # a YAML key, not `agent-image:tag`
 NEWTAG = re.compile(r"^\s*-?\s*newTag:")
 SKIP_PARTS = {".venv", "__pycache__", "node_modules"}
 YAML_SUFFIXES = (".yaml", ".yml", ".tmpl")

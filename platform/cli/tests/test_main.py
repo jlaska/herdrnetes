@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 import pytest
-from hn.main import COMMANDS, STUB_COMMANDS, main
+from hn.main import COMMANDS, EXTERNAL_HANDLERS, STUB_COMMANDS, main
 
 
 def test_help_exit0(capsys: pytest.CaptureFixture[str]) -> None:
@@ -15,7 +15,10 @@ def test_help_exit0(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 @pytest.mark.parametrize("cmd", STUB_COMMANDS)
-def test_stub_commands_exit2(cmd: str, capsys: pytest.CaptureFixture[str]) -> None:
+def test_stub_commands_exit2_without_a_registered_handler(cmd: str, monkeypatch: pytest.MonkeyPatch,
+                                                          capsys: pytest.CaptureFixture[str]) -> None:
+    assert cmd in EXTERNAL_HANDLERS  # integration registers status (H) and repo (G)
+    monkeypatch.delitem(EXTERNAL_HANDLERS, cmd)
     assert main([cmd]) == 2
     assert "not implemented" in capsys.readouterr().err
 
