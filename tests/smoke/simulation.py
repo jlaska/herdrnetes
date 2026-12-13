@@ -9,7 +9,16 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from smokelib import AuditEvent, CliResult, Egress
+from smokelib import (
+    DEFAULT_MODEL_CFG,
+    AgentModel,
+    AgentObs,
+    AuditEvent,
+    CliResult,
+    ConvObs,
+    Egress,
+    PvcObs,
+)
 
 
 @dataclass
@@ -30,6 +39,7 @@ class Faults:
     status_rc_nonzero_but_healthy: bool = False
     audit_only_foreign: bool = False  # the audit source returns only other sandboxes' events
     list_omits_created: bool = False
+    agent_faults: tuple[str, ...] = ()  # AgentModel fault names (continuity steps)
     foreign_audit_events: bool = False  # herdr creates on someone else's sandbox (out of scope; must be ignored)
 
 
@@ -47,6 +57,10 @@ class Sim:
     n: int = 0
     uid: int = 0
     adopted: set[str] = field(default_factory=set)
+    model: AgentModel = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.model = AgentModel(DEFAULT_MODEL_CFG, self.faults.agent_faults)
 
     # ---- hn
     def run(self, *args: str) -> CliResult:
@@ -73,7 +87,10 @@ class Sim:
             if self.faults.delete_not_refused:
                 self.sandboxes.remove(args[1])
                 return CliResult(0, "", "")
-            return CliResult(4 if args[1] in self.dirty else 0, "", "work at risk\n")
+            if args[1] in self.dirty:
+                return CliResult(4, "", "work at risk\n")
+            self.sandboxes.remove(args[1])
+            return CliResult(0, "", "")
         if cmd == "repo":
             return CliResult(4 if args[2] in self.dirty else 0, "", "")
         return CliResult(2, "", "usage\n")
@@ -94,6 +111,32 @@ class Sim:
     # ---- env
     def adopt(self, sandbox: str) -> None:
         self.adopted.add(sandbox)
+        self.model.adopt(sandbox)
+
+    def release(self, sandbox: str) -> None:
+        self.model.release(sandbox)
+
+    def agent_obs(self, sandbox: str) -> AgentObs | None:
+        return self.model.obs(sandbox)
+
+    def pvc_bound(self, sandbox: str) -> PvcObs:
+        return self.model.pvc(sandbox)
+
+    def conversation_resumes(self, sandbox: str) -> ConvObs:
+        return self.model.conv(sandbox)
+
+    def client_reconnect(self) -> None:
+        self.model.reconnect()
+
+    def kill_attach_child(self, sandbox: str) -> None:
+        self.model.kill_attach_child(sandbox)
+
+    def force_delete_herdr_pod(self) -> None:
+        self.uid += 1
+        self.model.force_delete()
+
+    def forced_delete_layout(self) -> str:
+        return self.model.layout()
 
     def restart_herdr(self) -> None:
         if not self.faults.no_restart:

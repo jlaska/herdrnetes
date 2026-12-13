@@ -23,7 +23,7 @@ Agent-generated; offline procedure. Implements part of #122. Live steps are mark
 | Event | How it differs |
 | --- | --- |
 | graceful restart (rollout) | SIGTERM, saved layout written, same PVC; the expected path here (HYP: Herdr's v0.9.4 changelog says the server log records why it stopped; that the layout is saved on SIGTERM is not source-verified here) |
-| forced restart | pod deleted/killed without grace; the saved layout may be older |
+| forced restart | pod deleted/killed without grace; the saved layout may be older. Expected (ADR-0002): agents keep running in their sandboxes, panes reattach after the pod returns. Check and per-agent result slots: `smoke.md` "Forced Herdr pod deletion" |
 | upgrade | new binary reads the saved layout (SNAPSHOT_VERSION must not be lower than the file's, see `rollback.md`) |
 
 Report each separately; do not call a restart evidence for an upgrade.

@@ -152,6 +152,26 @@ class AuditEvent:
     sandbox: str = ""
 
 
+@dataclass(frozen=True)
+class AgentObs:
+    """What the Herdr side and the sandbox report about one agent: its pane, workspace and process start time."""
+    pane: str
+    workspace: str
+    started: str
+
+
+@dataclass(frozen=True)
+class PvcObs:
+    claim: str
+    bound: bool
+
+
+@dataclass(frozen=True)
+class ConvObs:
+    state: str  # "resumes" | "lost" | "unknown" (unknown is NOT a pass)
+    conv_id: str = ""
+
+
 class Env(Protocol):
     mode: str
 
@@ -165,6 +185,14 @@ class Env(Protocol):
     def commit_and_push(self, sandbox: str, marker: str, branch: str) -> bool: ...
     def marker_present(self, sandbox: str, marker: str) -> bool: ...
     def make_dirty(self, sandbox: str) -> None: ...
+    def release(self, sandbox: str) -> None: ...  # the sandbox was deleted by this run
+    def agent_obs(self, sandbox: str) -> AgentObs | None: ...
+    def pvc_bound(self, sandbox: str) -> PvcObs: ...
+    def conversation_resumes(self, sandbox: str) -> ConvObs: ...
+    def client_reconnect(self) -> None: ...
+    def kill_attach_child(self, sandbox: str) -> None: ...
+    def force_delete_herdr_pod(self) -> None: ...
+    def forced_delete_layout(self) -> str: ...  # "saved" | "older" | "unknown"; informational, never a claim of currency
 
 
 @dataclass(frozen=True)
@@ -193,13 +221,14 @@ class Report:
     results: list[StepResult] = field(default_factory=list)
     sandboxes: list[str] = field(default_factory=list)
     cleanup: list[str] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)  # deleted by this run on purpose (the D7 third agent)
 
     def add(self, step: str, sandbox: str | None, ok: bool, detail: str = "") -> bool:
         self.results.append(StepResult(step, sandbox, "pass" if ok else "fail", detail))
         return ok
 
-    def block(self, step: str, why: str) -> None:
-        self.results.append(StepResult(step, None, "blocked", why))
+    def block(self, step: str, why: str, sandbox: str | None = None) -> None:
+        self.results.append(StepResult(step, sandbox, "blocked", why))
 
     @property
     def ok(self) -> bool:
@@ -326,6 +355,136 @@ def cleanup_lines(names: Sequence[str], branch: str) -> list[str]:
     return out
 
 
+def _guard(rep: Report, step: str, names: Sequence[str], fn: Callable[[], None], *, slots: bool = False) -> None:
+    """Run one continuity step; Blocked (a missing live input or an undefined probe) is recorded and the suite goes
+    on, so one blocked step cannot hide the others. `slots` adds a blocked result per agent (a named result slot)."""
+    try:
+        fn()
+    except Blocked as e:
+        rep.block(step, str(e))
+        if slots:
+            for n in names:
+                rep.block(f"{step}:agent_running", str(e), n)
+                rep.block(f"{step}:pane_reattached", str(e), n)
+                rep.block(f"{step}:conversation_resumes", str(e), n)
+
+
+def _observe(env: Env, names: Sequence[str]) -> dict[str, AgentObs]:
+    return {n: o for n in names if (o := env.agent_obs(n)) is not None}
+
+
+def _storage_checks(rep: Report, env: Env, names: Sequence[str]) -> None:
+    """Criterion 3: per sandbox its own bound PVC and its own agent conversation that still resumes."""
+    obs = _observe(env, names)
+    for n in names:
+        o = obs.get(n)
+        rep.add("same_workspace", n, o is not None and len({x.workspace for x in obs.values()}) == 1 and bool(o.workspace),
+                f"workspace={o.workspace if o else None} (agents: {sorted({x.workspace for x in obs.values()})})")
+        rep.add("distinct_pane", n, o is not None and sum(1 for x in obs.values() if x.pane == o.pane) == 1,
+                f"pane={o.pane if o else None}")
+    pvcs = {n: env.pvc_bound(n) for n in names}
+    convs = {n: env.conversation_resumes(n) for n in names}
+    for n in names:
+        rep.add("pvc_bound", n, pvcs[n].bound and bool(pvcs[n].claim), f"claim={pvcs[n].claim} bound={pvcs[n].bound}")
+        rep.add("conversation_resumes", n, convs[n].state == "resumes" and bool(convs[n].conv_id),
+                f"state={convs[n].state} id={convs[n].conv_id}")
+    rep.add("pvc_distinct", None, len({p.claim for p in pvcs.values()}) == len(names),
+            f"claims: {sorted(p.claim for p in pvcs.values())}")
+    rep.add("conversation_distinct", None, len({c.conv_id for c in convs.values()}) == len(names),
+            f"conversations: {sorted(c.conv_id for c in convs.values())}")
+
+
+def _unchanged(rep: Report, step: str, names: Sequence[str], before: dict[str, AgentObs], after: dict[str, AgentObs]) -> None:
+    for n in names:
+        b, a = before.get(n), after.get(n)
+        rep.add(f"{step}:same_pane", n, b is not None and a is not None and a.pane == b.pane,
+                f"pane {b.pane if b else None} -> {a.pane if a else None}")
+        rep.add(f"{step}:same_process", n, b is not None and a is not None and a.started == b.started,
+                f"agent start {b.started if b else None} -> {a.started if a else None}")
+    rep.add(f"{step}:no_cross_wiring", None, len({o.pane for o in after.values()}) == len(after) == len(names),
+            f"panes after: {sorted(o.pane for o in after.values())}")
+
+
+def _d7_third_agent(rep: Report, hn: HnDriver, env: Env, cfg: SmokeConfig, sleep: Callable[[float], None],
+                    names: list[str]) -> None:
+    """MVP-D7 (N=2 concurrent agents in one Herdr workspace + a 3rd started and deleted while the two continue)."""
+    before = _observe(env, names)
+    third = _create(rep, hn, env, cfg.alias, "--name-hint", "c")
+    t = env.agent_obs(third)
+    others = {o.pane for o in before.values()}
+    ws = {o.workspace for o in before.values()}
+    rep.add("d7:third_started", third, t is not None and t.pane not in others and ws == {t.workspace},
+            f"third pane={t.pane if t else None} workspace={t.workspace if t else None}; two share {sorted(ws)}")
+    r = _hn(hn, "delete", third)  # a clean tree: deletion protection must allow it, nothing is forced or discarded
+    gone = third not in list_names(hn)
+    rep.add("d7:third_deleted", third, r.rc == 0 and gone, f"hn delete rc={r.rc} no_longer_listed={gone}")
+    if r.rc == 0 and gone:
+        env.release(third)
+        rep.deleted.append(third)
+    after = _observe(env, names)
+    _unchanged(rep, "d7", names, before, after)
+    _reattach_checks(rep, "after_d7", *settle(hn, names, cfg, sleep), names)
+
+
+def _reconnect(rep: Report, hn: HnDriver, env: Env, cfg: SmokeConfig, sleep: Callable[[float], None],
+               names: list[str]) -> None:
+    """Criterion 9: a Herdr client disconnects and reconnects; panes and agent start times are unchanged."""
+    before = _observe(env, names)
+    env.client_reconnect()
+    _unchanged(rep, "reconnect", names, before, _observe(env, names))
+    _reattach_checks(rep, "after_reconnect", *settle(hn, names, cfg, sleep), names)
+
+
+def _attach_kill(rep: Report, hn: HnDriver, env: Env, cfg: SmokeConfig, sleep: Callable[[float], None],
+                 names: list[str]) -> None:
+    """Criterion 10: kill one hn-attach child; within the retry budget it reattaches to the SAME pane."""
+    target = names[0]
+    before = _observe(env, names)
+    env.kill_attach_child(target)
+    rc, doc = settle(hn, names, cfg, sleep)  # bounded polls are the retry budget
+    after = _observe(env, names)
+    b, a = before.get(target), after.get(target)
+    rep.add("attach_kill:same_pane", target, b is not None and a is not None and a.pane == b.pane,
+            f"pane {b.pane if b else None} -> {a.pane if a else None}")
+    rep.add("attach_kill:same_process", target, b is not None and a is not None and a.started == b.started,
+            f"agent start {b.started if b else None} -> {a.started if a else None}")
+    other = names[1]
+    bo, ao = before.get(other), after.get(other)
+    rep.add("attach_kill:other_unchanged", other, bo is not None and ao == bo, f"{bo} -> {ao}")
+    _reattach_checks(rep, "after_attach_kill", rc, doc, names)
+
+
+def _forced_pod_delete(rep: Report, hn: HnDriver, env: Env, cfg: SmokeConfig, sleep: Callable[[float], None],
+                       names: list[str]) -> None:
+    """Criterion 11 (ADR-0002; docs/runbooks/upgrade.md 'forced restart'). Expected: the Herdr pod is deleted without
+    grace; every agent keeps running in its sandbox (same process start, conversation still resumes); panes reattach
+    after the pod returns (the pane id may be new); the restored layout may be older than the last save, which is
+    recorded, never asserted current. One result slot per agent: agent_running, pane_reattached, conversation_resumes."""
+    before = _observe(env, names)
+    uid0 = env.herdr_pod_uid()
+    env.force_delete_herdr_pod()
+    uid1 = env.herdr_pod_uid()
+    rep.add("forced_pod_delete:happened", None, uid0 is not None and uid1 is not None and uid0 != uid1, f"pod uid {uid0} -> {uid1}")
+    rc, doc = settle(hn, names, cfg, sleep)
+    after = _observe(env, names)
+    rows = {r["name"]: r for r in doc["sandboxes"]}
+    for n in names:
+        b, a, row = before.get(n), after.get(n), rows.get(n)
+        rep.add("forced_pod_delete:agent_running", n, b is not None and a is not None and a.started == b.started,
+                f"agent start {b.started if b else None} -> {a.started if a else None}")
+        rep.add("forced_pod_delete:pane_reattached", n,
+                row is not None and row["registered"] is True and row["reattach"] == "auto" and row["cross_wired"] is False
+                and row["healthy"] is True and a is not None,
+                f"row={None if row is None else (row['registered'], row['reattach'], row['cross_wired'])}")
+        conv = env.conversation_resumes(n)
+        rep.add("forced_pod_delete:conversation_resumes", n, conv.state == "resumes", f"state={conv.state}")
+    layout = env.forced_delete_layout()
+    rep.add("forced_pod_delete:layout_recorded", None, layout in ("saved", "older"),
+            f"restored layout is {layout} (older than the last save is an accepted outcome; unknown fails)")
+    rep.add("forced_pod_delete:no_cross_wiring", None, len({o.pane for o in after.values()}) == len(after) == len(names)
+            and rc == 0 and doc["healthy"] is True, f"rc={rc} healthy={doc['healthy']} panes={sorted(o.pane for o in after.values())}")
+
+
 def run_smoke(hn: HnDriver, env: Env, cfg: SmokeConfig = SmokeConfig(), *, authorization: str | None = None,
               sleep: Callable[[float], None] = time.sleep) -> Report:
     rep = Report(env.mode, authorization)
@@ -336,8 +495,8 @@ def run_smoke(hn: HnDriver, env: Env, cfg: SmokeConfig = SmokeConfig(), *, autho
         rep.block("suite", str(e))
     except AssertionError as e:
         rep.add("suite", None, False, str(e))
-    finally:  # always list what this run created; nothing is deleted automatically
-        rep.cleanup = cleanup_lines(rep.sandboxes, branch) if rep.sandboxes else []
+    finally:  # always list what this run created and did not already delete; nothing else is deleted automatically
+        rep.cleanup = cleanup_lines([n for n in rep.sandboxes if n not in rep.deleted], branch) if rep.sandboxes else []
     return rep
 
 
@@ -399,6 +558,12 @@ def _steps(rep: Report, hn: HnDriver, env: Env, cfg: SmokeConfig, sleep: Callabl
     d1 = env.upgrade_herdr_image()
     rep.add("upgrade:image_changed", None, d0 is not None and d1 != d0, f"digest {d0} -> {d1}")
     _reattach_checks(rep, "after_upgrade", *settle(hn, names, cfg, sleep), names)
+    # 5b. continuity: storage, conversation, same-workspace, D7 third agent, reconnect, attach-child kill
+    _guard(rep, "continuity:storage", names, lambda: _storage_checks(rep, env, names))
+    _guard(rep, "d7", names, lambda: _d7_third_agent(rep, hn, env, cfg, sleep, names))
+    _guard(rep, "reconnect", names, lambda: _reconnect(rep, hn, env, cfg, sleep, names))
+    _guard(rep, "attach_kill", names, lambda: _attach_kill(rep, hn, env, cfg, sleep, names))
+    _guard(rep, "forced_pod_delete", names, lambda: _forced_pod_delete(rep, hn, env, cfg, sleep, names), slots=True)
     # 6. end-to-end Git workflow on a branch unique to this run
     a, b = names
     pushed = env.commit_and_push(a, cfg.marker, branch)
@@ -532,8 +697,154 @@ class LiveEnv:
         if self._exec(sandbox, "sh", "-c", f"echo dirty > {shlex.quote(self.repo_dir)}/smoke-dirty").rc != 0:
             raise AssertionError("could not dirty the working tree")
 
+    # ---- continuity probes (read-only except kill_attach_child / client_reconnect / force_delete_herdr_pod).
+    # TODO(live capture): the probe commands below are operator-supplied because the real pane listing, PVC naming and
+    # conversation store are not captured yet; an unset probe is Blocked, never pass.
+
+    def release(self, sandbox: str) -> None:
+        self.owned.discard(sandbox)
+
+    def _probe(self, var: str) -> list[str]:
+        cmd = self.environ.get(var, "")
+        if not cmd:
+            raise Blocked(f"set {var} (continuity probe; see docs/runbooks/smoke.md)")
+        return shlex.split(cmd)
+
+    def agent_obs(self, sandbox: str) -> AgentObs | None:
+        """HN_SMOKE_PANE_CMD runs in the Herdr pod with the sandbox name appended and prints {"pane","workspace"};
+        HN_SMOKE_AGENT_START_CMD runs in the sandbox and prints the agent process start time. Read-only."""
+        pane_cmd, start_cmd = self._probe("HN_SMOKE_PANE_CMD"), self._probe("HN_SMOKE_AGENT_START_CMD")
+        p = self._run(["kubectl", "-n", self.ns, "exec", self.pod, "--", *pane_cmd, sandbox])
+        d = _json_or_none(p.out) if p.rc == 0 else None
+        st = self._exec(sandbox, *start_cmd)
+        if not (isinstance(d, dict) and isinstance(d.get("pane"), str) and isinstance(d.get("workspace"), str)) or st.rc != 0:
+            return None
+        return AgentObs(d["pane"], d["workspace"], st.out.strip())
+
+    def pvc_bound(self, sandbox: str) -> PvcObs:
+        """Read-only. ASSUMPTION (unverified): the sandbox's PVC carries the label openshell.io/sandbox=<name>."""
+        r = self._run(["kubectl", "-n", self.ns, "get", "pvc", "-l", f"openshell.io/sandbox={sandbox}", "-o", "json"])
+        d = _json_or_none(r.out) if r.rc == 0 else None
+        items = d.get("items") if isinstance(d, dict) else None
+        if not isinstance(items, list) or len(items) != 1:
+            return PvcObs("", False)  # zero or several claims: cannot be attributed to this sandbox; fails
+        return PvcObs(str(items[0].get("metadata", {}).get("name", "")), items[0].get("status", {}).get("phase") == "Bound")
+
+    def conversation_resumes(self, sandbox: str) -> ConvObs:
+        """HN_SMOKE_CONV_CMD runs in the sandbox, read-only, and prints {"id": str, "resumes": bool}."""
+        r = self._exec(sandbox, *self._probe("HN_SMOKE_CONV_CMD"))
+        d = _json_or_none(r.out) if r.rc == 0 else None
+        if not (isinstance(d, dict) and isinstance(d.get("id"), str) and isinstance(d.get("resumes"), bool)):
+            return ConvObs("unknown")
+        return ConvObs("resumes" if d["resumes"] else "lost", d["id"])
+
+    def client_reconnect(self) -> None:
+        """BLOCKED on #25 (transport decided: sshd sidecar). HN_SMOKE_RECONNECT_CMD is the operator's command that
+        disconnects the native `herdr --remote` client and reconnects it. Needs the live authorization like every step."""
+        r = self._run(self._probe("HN_SMOKE_RECONNECT_CMD"))
+        if r.rc != 0:
+            raise AssertionError(f"client reconnect command rc={r.rc}")
+
+    def kill_attach_child(self, sandbox: str) -> None:
+        """Kills only the hn-attach child of this run's sandbox (names match hn-[a-z0-9-]+, safe in the pattern)."""
+        if sandbox not in self.owned or not _NAME_RE.fullmatch(sandbox):
+            raise AssertionError(f"refusing to kill the attach child of {sandbox}")
+        r = self._run(["kubectl", "-n", self.ns, "exec", self.pod, "--", "pkill", "-f", f"connect.*{sandbox}"])
+        if r.rc != 0:
+            raise AssertionError(f"no attach child to kill for {sandbox} (pkill rc={r.rc})")
+
+    def force_delete_herdr_pod(self) -> None:
+        """Forced deletion (no grace). Extra gate: HN_SMOKE_ALLOW_FORCED_POD_DELETE=1, on top of the authorization."""
+        if self.environ.get("HN_SMOKE_ALLOW_FORCED_POD_DELETE") != "1":
+            raise Blocked("set HN_SMOKE_ALLOW_FORCED_POD_DELETE=1 (the owner authorization must cover a forced pod deletion)")
+        r = self._run(["kubectl", "-n", self.ns, "delete", "pod", self.pod, "--grace-period=0", "--force"])
+        if r.rc != 0:
+            raise AssertionError(f"forced pod deletion failed rc={r.rc}")
+        w = self._run(["kubectl", "-n", self.ns, "wait", "--for=condition=Ready", f"pod/{self.pod}", "--timeout=300s"])
+        if w.rc != 0:
+            raise AssertionError(f"Herdr pod did not return Ready rc={w.rc}")
+
+    def forced_delete_layout(self) -> str:
+        """HN_SMOKE_LAYOUT_CMD runs in the Herdr pod and prints `saved` or `older` (restored vs. last save). Read-only."""
+        r = self._run(["kubectl", "-n", self.ns, "exec", self.pod, "--", *self._probe("HN_SMOKE_LAYOUT_CMD")])
+        v = r.out.strip()
+        return v if r.rc == 0 and v in ("saved", "older") else "unknown"
+
 
 # ---------------------------------------------------------------- fixture Env (offline)
+
+
+class AgentModel:
+    """Deterministic model of per-agent pane/process/PVC/conversation state for fixture mode and the simulation.
+
+    Replays recorded shapes (`cfg`, from fixtures/env.json); it observes nothing. `faults` break exactly one
+    behaviour each so the matching step can be shown to fail (negative controls): reconnect_crosswire,
+    reconnect_restarts_agent, attach_kill_new_pane, d7_disturbs, forced_delete_kills_agent, workspace_split,
+    pvc_shared, pvc_unbound, conversation_lost, layout_unknown.
+    """
+
+    def __init__(self, cfg: dict[str, Any], faults: Sequence[str] = ()) -> None:
+        self.c, self.f = cfg, set(faults)
+        self.agents: dict[str, AgentObs] = {}
+        self.idx: dict[str, int] = {}
+        self.n = 0
+        self.pod_deletions = 0
+        self.gen = 0
+
+    def adopt(self, sandbox: str) -> None:
+        i, self.n = self.n, self.n + 1
+        self.idx[sandbox] = i
+        ws = str(self.c["workspace"]) + ("-split" if "workspace_split" in self.f and i == 1 else "")
+        self.agents[sandbox] = AgentObs(f"{self.c['pane_prefix']}{i}", ws, self.c["started"][i % len(self.c["started"])])
+
+    def release(self, sandbox: str) -> None:
+        self.agents.pop(sandbox, None)
+        if "d7_disturbs" in self.f:
+            self._restart_first()
+
+    def _restart_first(self) -> None:
+        self.gen += 1
+        first = min(self.agents, key=lambda k: self.idx[k], default=None)
+        if first:
+            o = self.agents[first]
+            self.agents[first] = AgentObs(o.pane, o.workspace, f"restarted-{self.gen}")
+
+    def obs(self, sandbox: str) -> AgentObs | None:
+        return self.agents.get(sandbox)
+
+    def reconnect(self) -> None:
+        if "reconnect_crosswire" in self.f and len(self.agents) >= 2:
+            a, b = sorted(self.agents, key=lambda k: self.idx[k])[:2]
+            self.agents[a], self.agents[b] = (AgentObs(self.agents[b].pane, self.agents[a].workspace, self.agents[a].started),
+                                              AgentObs(self.agents[a].pane, self.agents[b].workspace, self.agents[b].started))
+        if "reconnect_restarts_agent" in self.f:
+            self._restart_first()
+
+    def kill_attach_child(self, sandbox: str) -> None:
+        o = self.agents[sandbox]
+        if "attach_kill_new_pane" in self.f:
+            self.agents[sandbox] = AgentObs(o.pane + "-new", o.workspace, o.started)
+
+    def force_delete(self) -> None:
+        self.pod_deletions += 1
+        if "forced_delete_kills_agent" in self.f:
+            self._restart_first()
+
+    def pvc(self, sandbox: str) -> PvcObs:
+        i = self.idx[sandbox]
+        return PvcObs(f"{self.c['pvc_prefix']}{0 if 'pvc_shared' in self.f and i == 1 else i}", not ("pvc_unbound" in self.f and i == 1))
+
+    def conv(self, sandbox: str) -> ConvObs:
+        i = self.idx[sandbox]
+        return ConvObs("lost" if "conversation_lost" in self.f and i == 1 else "resumes", f"{self.c['conv_prefix']}{i}")
+
+    def layout(self) -> str:
+        return "unknown" if "layout_unknown" in self.f else str(self.c["forced_layout"])
+
+
+DEFAULT_MODEL_CFG: dict[str, Any] = {"workspace": "ws-1", "pane_prefix": "pane-", "pvc_prefix": "pvc-", "conv_prefix": "conv-",
+                                     "started": ["2026-01-01T00:00:01Z", "2026-01-01T00:00:02Z", "2026-01-01T00:00:03Z",
+                                                 "2026-01-01T00:00:04Z"], "forced_layout": "older"}
 
 
 class FixtureEnv:
@@ -545,15 +856,41 @@ class FixtureEnv:
 
     mode = "fixture"
 
-    def __init__(self, path: Path | None = None, state: Path | None = None) -> None:
+    def __init__(self, path: Path | None = None, state: Path | None = None, faults: Sequence[str] = ()) -> None:
         self.d = json.loads((path or Path(__file__).resolve().parent / "fixtures" / "env.json").read_text(encoding="utf-8"))
+        self.model = AgentModel(self.d["continuity"], faults)
         self.state = state
         self.upgraded = False
         self.pushed = False
         self.restarts = 0
 
     def adopt(self, sandbox: str) -> None:
-        return None
+        self.model.adopt(sandbox)
+
+    def release(self, sandbox: str) -> None:
+        self.model.release(sandbox)
+
+    def agent_obs(self, sandbox: str) -> AgentObs | None:
+        return self.model.obs(sandbox)
+
+    def pvc_bound(self, sandbox: str) -> PvcObs:
+        return self.model.pvc(sandbox)
+
+    def conversation_resumes(self, sandbox: str) -> ConvObs:
+        return self.model.conv(sandbox)
+
+    def client_reconnect(self) -> None:
+        self.model.reconnect()
+
+    def kill_attach_child(self, sandbox: str) -> None:
+        self.model.kill_attach_child(sandbox)
+
+    def force_delete_herdr_pod(self) -> None:
+        self.restarts += 1
+        self.model.force_delete()
+
+    def forced_delete_layout(self) -> str:
+        return self.model.layout()
 
     def restart_herdr(self) -> None:
         self.restarts += 1
@@ -633,5 +970,5 @@ def hn_driver(tmp: Path, faults: Sequence[str] = ()) -> FixtureHn:
     return FixtureHn(tmp, faults)
 
 
-def fixture_env(hn: FixtureHn) -> FixtureEnv:
-    return FixtureEnv(state=hn.state)
+def fixture_env(hn: FixtureHn, faults: Sequence[str] = ()) -> FixtureEnv:
+    return FixtureEnv(state=hn.state, faults=faults)
