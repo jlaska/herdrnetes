@@ -8,6 +8,17 @@
 set -euo pipefail
 umask 077
 
+# Signal handling (see the end of this file): a signal that arrives before the server exists is held and
+# delivered to it right after it starts, instead of killing this script with nothing to stop.
+server_pid=
+early_signal=
+forward_signal() {
+  if [ -n "$server_pid" ]; then kill -s "$1" "$server_pid" 2>/dev/null || true; else early_signal=$1; fi
+}
+trap 'forward_signal TERM' TERM
+trap 'forward_signal INT' INT
+trap 'forward_signal HUP' HUP
+
 log() { printf '%s herdr-entrypoint: %s\n' "$(date -u +%FT%T.%3NZ)" "$*" >&2; }
 
 : "${HOME:=/home/herdr}"
@@ -93,5 +104,28 @@ if [ "${HN_ENTRYPOINT_DRYRUN:-}" = 1 ]; then
   exit 0
 fi
 
-log "exec herdr server"
-exec env -i "${env_args[@]}" /usr/local/bin/herdr server
+# Session leader (#142). Herdr shows a `detached_server_daemon` restart prompt to a remote client unless the
+# server is a session leader (upstream check: getsid(0) == getpid(), herdr v0.9.5 src/platform/mod.rs and
+# src/api/server.rs). tini starts this script as a process-group leader, and setsid(1) would then fork
+# (parent exits at once; with --wait the parent does not forward SIGTERM). So the server is started as a
+# BACKGROUND job instead: bash gives it this script's process group (no job control), it is not a group
+# leader, and setsid(1) calls setsid(2) and execs in place with no fork. The server therefore keeps the pid
+# of the background job and is its own session leader. This shell stays as the supervisor:
+#   - it forwards SIGTERM/SIGINT/SIGHUP from tini to the server (tini signals only this script, no -g);
+#   - it exits with the server's exit status, so the container exits exactly when the server exits;
+#   - tini (pid 1) still reaps any orphaned pane descendants.
+# A later component (for example an sshd, #140/#25) may be started above as another setsid'd background
+# job; keep the server last, with `wait` on it as the only thing that decides this script's exit status.
+log "exec herdr server (session leader)"
+setsid env -i "${env_args[@]}" /usr/local/bin/herdr server &
+server_pid=$!
+# A signal that arrived before the pid was known is delivered now.
+[ -z "$early_signal" ] || forward_signal "$early_signal"
+# `wait` returns early (status > 128) when a trapped signal arrives; wait again until the server is gone.
+status=0
+while :; do
+  wait "$server_pid" && status=0 || status=$?
+  kill -0 "$server_pid" 2>/dev/null || break
+done
+log "herdr server exited with status $status"
+exit "$status"
