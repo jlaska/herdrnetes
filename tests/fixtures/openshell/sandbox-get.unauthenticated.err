@@ -1,0 +1,1 @@
+Error: status: Unauthenticated, message: "OIDC credentials are missing; run openshell gateway login"

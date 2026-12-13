@@ -1,0 +1,10 @@
+{
+  "id": "sid",
+  "name": "hn-repo-ab12c",
+  "phase": "Error",
+  "exit_code": null,
+  "main_process_started_at_ms": 1796952754387,
+  "provisioning": {
+    "phase": "ready"
+  }
+}

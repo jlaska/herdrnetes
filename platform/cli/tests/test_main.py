@@ -1,0 +1,29 @@
+from __future__ import annotations
+
+import subprocess
+import sys
+
+import pytest
+from hn.main import COMMANDS, main
+
+
+def test_help_exit0(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as e:
+        main(["--help"])
+    assert e.value.code == 0
+    assert "create" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("cmd", COMMANDS)
+def test_stub_commands_exit2(cmd: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main([cmd]) == 2
+    assert "not implemented" in capsys.readouterr().err
+
+
+def test_no_command_is_usage() -> None:
+    assert main([]) == 2
+
+
+def test_module_entry() -> None:
+    p = subprocess.run([sys.executable, "-m", "hn.main", "--help"], capture_output=True, text=True, check=False)
+    assert p.returncode == 0 and "usage: hn" in p.stdout
