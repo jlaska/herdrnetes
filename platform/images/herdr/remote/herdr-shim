@@ -8,6 +8,8 @@
 # to a shell in the Herdr container (single-operator MVP).
 # TODO(#141, ADR-0003 draft): whether client-side `hn` pane verbs must pass this shim is decided by the provisioner design (MVP-D2). The
 # allowlist below is intentionally unchanged: status client|server --json and remote-client-bridge only.
+# KNOWN GAP: the 0.9.5 client sends `herdr --session <name> remote-client-bridge` when a session name is given (attach.rs:419). The shim
+# keeps refusing it (it pins the socket, so a named session cannot be honoured); clients must use the default session.
 set -eu
 
 # Fixed paths. Tests rewrite these two marked lines in a COPY of this file; there is no environment override on purpose.

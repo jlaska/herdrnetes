@@ -50,14 +50,23 @@ def test_networkpolicy_ranges_equal_service_ranges_and_pool_annotation_is_an_ove
     rules = np(docs)["spec"]["ingress"]
     assert len(rules) == 1 and [(p["protocol"], p["port"]) for p in rules[0]["ports"]] == [("TCP", 2222)]
     assert sorted(f["ipBlock"]["cidr"] for f in rules[0]["from"]) == sorted(svc(docs)["spec"]["loadBalancerSourceRanges"])
-    # the pool-selection annotation is a placeholder the owner fills (REQ-021); no real pool name lives in the repository
+    # the pool-selection annotation is an overlay input (REQ-021): a placeholder in the repository, filled in the owner's overlay
     ann = svc(docs)["metadata"]["annotations"]
-    assert ann and all("REPLACE-" in k + v for k, v in ann.items())
+    assert ann and all(k.strip() and v.strip() for k, v in ann.items())
+    placeholder = any("REPLACE-" in k + v for k, v in ann.items())
+    ranges = svc(docs)["spec"]["loadBalancerSourceRanges"]
+    if P.filled_mode():
+        assert not placeholder and P._cidrs_private_only(ranges) == [] and not any(r.startswith("192.0.2.") for r in ranges)
+    else:
+        assert placeholder
 
 
-def test_component_and_overlay_placeholders_are_flagged_by_the_release_gate() -> None:
-    text = (P.DEPLOY / "overlays" / "prod-remote" / "kustomization.yaml").read_text()
-    assert {"REPLACE-", "192.0.2."} <= set(P.unfilled_markers(text))
+def test_overlay_placeholder_state_matches_the_release_gate_mode() -> None:
+    text = (P.overlay_dir("prod-remote") / "kustomization.yaml").read_text()
+    if P.filled_mode():
+        assert P.unfilled_markers(text) == []
+    else:
+        assert {"REPLACE-", "192.0.2."} <= set(P.unfilled_markers(text))
 
 
 @needs_kubectl
@@ -154,14 +163,42 @@ def test_neg_sshd_policy_mutations_are_caught(name: str, edit: Any) -> None:
 
 @needs_kubectl
 def test_neg_sshd_socket_env_must_match_the_herdr_container(docs: list[dict[str, Any]]) -> None:
+    assert P.check_remote_access(docs) == []
     bad = copy.deepcopy(docs)
     P.env(P.container(P.one(bad, "StatefulSet", "herdr"), "herdr"))["HERDR_SOCKET_PATH"]["value"] = "/run/herdr-sock/other.sock"
-    herdr = P.container(P.one(bad, "StatefulSet", "herdr"), "herdr")
-    assert P.env(herdr)["HERDR_SOCKET_PATH"]["value"] != dict(
-        kv.split("=", 1) for kv in " ".join(P.sshd_directives(SSHD_CONFIG)["SetEnv"]).split())["HERDR_SOCKET_PATH"]
+    assert any("HERDR_SOCKET_PATH" in m for m in P.check_remote_access(bad))
+    bad = copy.deepcopy(docs)
+    cm = [d for d in P.by_kind(bad, "ConfigMap") if d["metadata"]["name"].startswith("herdr-sshd-config-")][0]
+    cm["data"]["sshd_config"] = cm["data"]["sshd_config"].replace("PasswordAuthentication no", "PasswordAuthentication yes")
+    assert P.check_remote_access(bad)
 
 
 def test_cidr_helper_negative_controls() -> None:
-    assert P._cidrs_private_only(["192.0.2.0/24", "10.0.0.0/8", "192.168.1.0/24"]) == []
-    for bad in ("0.0.0.0/0", "8.8.8.0/24", "not-a-cidr", "::/0"):
+    assert P._cidrs_private_only(["192.0.2.0/24", "10.0.0.0/16", "192.168.1.0/24", "fd00::/64", "172.16.5.0/28"]) == []
+    for bad in ("0.0.0.0/0", "8.8.8.0/24", "not-a-cidr", "::/0", "10.0.0.0/8", "127.0.0.0/24", "169.254.0.0/24", "0.0.0.0/16",
+                "2606:4700::/48", "2606:4700::/32", "224.0.0.0/24"):
         assert P._cidrs_private_only([bad]), bad
+
+
+@needs_kubectl
+@pytest.mark.parametrize("name,mutate", [
+    ("empty source ranges (allow-all in Kubernetes)", lambda d: svc(d)["spec"].__setitem__("loadBalancerSourceRanges", [])),
+    ("no pool annotation", lambda d: svc(d)["metadata"].pop("annotations")),
+    ("empty annotation map", lambda d: svc(d)["metadata"].__setitem__("annotations", {})),
+    ("empty annotation value", lambda d: svc(d)["metadata"].__setitem__("annotations", {"pool.example.test/name": ""})),
+    ("ipv6 public range", lambda d: svc(d)["spec"].__setitem__("loadBalancerSourceRanges", ["2606:4700::/48"])),
+])
+def test_neg_owner_overlay_inputs_are_checked(docs: list[dict[str, Any]], name: str, mutate: Any) -> None:
+    bad = copy.deepcopy(docs)
+    mutate(bad)
+    assert P.check_remote_exposure(bad), name
+
+
+@needs_kubectl
+def test_filled_mode_rejects_a_placeholder_annotation(docs: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HN_REQUIRE_FILLED", "1")
+    bad = copy.deepcopy(docs)
+    svc(bad)["metadata"]["annotations"] = {"pool.example.test/REPLACE-key": "REPLACE-pool"}
+    assert any("REPLACE-" in m for m in P.check_remote_exposure(bad))
+    svc(bad)["metadata"]["annotations"] = {"pool.example.test/name": "lan-pool"}
+    assert not any("REPLACE-" in m for m in P.check_remote_exposure(bad))

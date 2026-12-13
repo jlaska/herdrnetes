@@ -28,15 +28,23 @@ def kubectl_skip_allowed() -> bool:
     return not have_kubectl() and os.environ.get("CI") != "true"
 
 
+def overlay_dir(overlay: str) -> Path:
+    """HN_OVERLAY_DIR replaces the `prod-remote` overlay with the owner's own overlay directory (owner-held values, REQ-021)."""
+    ext = os.environ.get("HN_OVERLAY_DIR")
+    if ext and overlay == "prod-remote":
+        return Path(ext).resolve()
+    return DEPLOY / "overlays" / overlay
+
+
 def render(overlay: str) -> list[Doc]:
-    r = subprocess.run(["kubectl", "kustomize", str(DEPLOY / "overlays" / overlay)], capture_output=True, text=True, check=False)
+    r = subprocess.run(["kubectl", "kustomize", str(overlay_dir(overlay))], capture_output=True, text=True, check=False)
     if r.returncode != 0:
         raise RuntimeError(f"kubectl kustomize {overlay} failed: {r.stderr}")
     return [d for d in miniyaml.load_all(r.stdout) if isinstance(d, dict)]
 
 
 def render_text(overlay: str) -> str:
-    return subprocess.run(["kubectl", "kustomize", str(DEPLOY / "overlays" / overlay)], capture_output=True, text=True, check=True).stdout
+    return subprocess.run(["kubectl", "kustomize", str(overlay_dir(overlay))], capture_output=True, text=True, check=True).stdout
 
 
 def by_kind(docs: list[Doc], kind: str) -> list[Doc]:
@@ -252,9 +260,10 @@ SECRET_PATTERNS = [
 IPV4 = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")
 
 
-def scan_text(text: str) -> list[str]:
+def scan_text(text: str, *, check_ips: bool = True) -> list[str]:
+    """Secret patterns always; IP literals only for repository content (an owner-held overlay legitimately carries real LAN ranges)."""
     out = [f"{why}" for rx, why in SECRET_PATTERNS if rx.search(text)]
-    for m in IPV4.finditer(text):
+    for m in IPV4.finditer(text if check_ips else ""):
         try:
             ip = ipaddress.ip_address(m.group(1))
         except ValueError:
@@ -355,6 +364,13 @@ def check_remote_access(docs: list[Doc]) -> list[str]:
         if sc.get("runAsUser") != 1000 or sc.get("runAsGroup") != 1000:
             out.append(f"{c['name']}: must run as uid/gid 1000")
     out += check_remote_exposure(docs)
+    cms = [d for d in by_kind(docs, "ConfigMap") if d["metadata"]["name"].startswith("herdr-sshd-config-")]
+    if len(cms) != 1:
+        out.append("exactly one rendered herdr-sshd-config ConfigMap expected")
+    elif not sock_path:
+        out.append("cannot check sshd_config without HERDR_SOCKET_PATH in the herdr container")
+    else:
+        out += check_sshd_config(cms[0]["data"].get("sshd_config", ""), sock_path)
     # SSH secret placeholder and no operator install
     ss = one(docs, "SealedSecret", "herdr-ssh")
     if set(ss["spec"]["encryptedData"]) != {"ssh_host_ed25519_key", "authorized_keys"}:
@@ -368,8 +384,10 @@ def check_remote_access(docs: list[Doc]) -> list[str]:
 
 
 def _cidrs_private_only(cidrs: list[str]) -> list[str]:
+    """Each source range must be a CIDR of a private (RFC 1918 / ULA) or documentation network, /16 or narrower (IPv6: /48 or narrower)."""
     import ipaddress
 
+    docs_nets = [ipaddress.ip_network(x) for x in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32")]
     out = []
     for c in cidrs:
         try:
@@ -377,12 +395,18 @@ def _cidrs_private_only(cidrs: list[str]) -> list[str]:
         except ValueError:
             out.append(f"{c!r} is not a CIDR")
             continue
-        if n.prefixlen == 0 or n.num_addresses > 2**24:
-            out.append(f"{c}: source range is too wide")
-        elif not (n.is_private or n.subnet_of(ipaddress.ip_network("192.0.2.0/24")) or n.subnet_of(ipaddress.ip_network("198.51.100.0/24"))
-                  or n.subnet_of(ipaddress.ip_network("203.0.113.0/24"))):
+        limit = 16 if n.version == 4 else 48
+        if n.prefixlen < limit:
+            out.append(f"{c}: source range is too wide (need /{limit} or narrower)")
+        elif n.is_loopback or n.is_link_local or n.is_unspecified or n.is_multicast or (n.version == 4 and n.subnet_of(ipaddress.ip_network("0.0.0.0/8"))):  # type: ignore[arg-type]
+            out.append(f"{c}: loopback, link-local, unspecified or multicast range")
+        elif not (n.is_private or any(n.version == d.version and n.subnet_of(d) for d in docs_nets)):  # type: ignore[arg-type]
             out.append(f"{c}: not a private or documentation range")
     return out
+
+
+def filled_mode() -> bool:
+    return os.environ.get("HN_REQUIRE_FILLED", "") == "1"
 
 
 def check_remote_exposure(docs: list[Doc]) -> list[str]:
@@ -408,6 +432,11 @@ def check_remote_exposure(docs: list[Doc]) -> list[str]:
         for k in s["metadata"].get("annotations") or {}:
             if "tailscale" in k.lower():
                 out.append(f"Service {n}: Tailscale annotation {k} is not part of the MVP-D1 transport")
+    ann = one(docs, "Service", "herdr-ssh")["metadata"].get("annotations") or {}
+    if not ann or any(not str(k).strip() or not str(v).strip() for k, v in ann.items()):
+        out.append("herdr-ssh needs the private load-balancer pool annotation (non-empty key and value; an overlay input)")
+    if filled_mode() and any("REPLACE-" in f"{k}{v}" for k, v in ann.items()):
+        out.append("pool annotation still carries a REPLACE- placeholder")
     if by_kind(docs, "Ingress"):
         out.append("Ingress is not allowed")
     nps = {d["metadata"]["name"]: d for d in by_kind(docs, "NetworkPolicy")}

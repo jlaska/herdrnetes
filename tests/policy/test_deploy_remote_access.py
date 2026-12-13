@@ -41,7 +41,7 @@ def test_component_invariants_hold_and_base_checks_still_pass(docs: list[dict[st
                   P.check_no_plaintext_secrets):
         assert check(docs) == [], check.__name__
     assert P.check_namespace(docs, "herdrnetes") == []
-    assert P.scan_text(P.render_text("prod-remote")) == []
+    assert P.scan_text(P.render_text("prod-remote"), check_ips="HN_OVERLAY_DIR" not in os.environ) == []
 
 
 def test_the_default_overlay_does_not_include_the_component() -> None:

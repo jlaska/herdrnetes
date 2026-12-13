@@ -33,14 +33,20 @@ An SSH identity that can run the bridge is equivalent to a shell in the Herdr co
    (`deploy/images.lock.yaml`). Confirm the pool is private by construction (not routed publicly).
 2. Generate an ed25519 host key and your client public keys yourself, on your own machine. Agents never see key material:
    `ssh-keygen -t ed25519 -N '' -f herdr-host-key` and one `restrict ssh-ed25519 AAAA... device` line per operator device.
-3. Seal them into `deploy/components/remote-access/sealedsecret-ssh.yaml` (`ssh_host_ed25519_key`, `authorized_keys`; exactly these two
+3. Before sealing, verify that every `authorized_keys` line starts with `restrict` (`grep -vc '^restrict ' authorized_keys` must print 0) and
+   that it holds only public keys. Then seal them into `deploy/components/remote-access/sealedsecret-ssh.yaml` (`ssh_host_ed25519_key`, `authorized_keys`; exactly these two
    keys) with your cluster's sealing key. Record the host key fingerprint (`ssh-keygen -lf herdr-host-key.pub`) and delete the plaintext.
-4. Review the render: `kubectl kustomize deploy/overlays/prod-remote` has no `REPLACE-`, `192.0.2.` or `PLACEHOLDER` left, and
-   `HN_REQUIRE_FILLED=1 uv run pytest -q tests/policy` passes.
+4. Review and check the render of YOUR overlay (the repository overlay only holds placeholders). Keep the owner overlay in a directory of
+   your checkout that is not committed and run the policy suite against it:
+   `HN_OVERLAY_DIR=<your-overlay-dir> HN_REQUIRE_FILLED=1 uv run pytest -q tests/policy/test_remote_access_lb.py tests/policy/test_deploy_remote_access.py`.
+   It renders your overlay with the same helper and fails on empty `loadBalancerSourceRanges` (allow-all in Kubernetes), a source range that
+   is not private or is wider than /16, a missing or placeholder pool annotation, a NetworkPolicy that differs from the Service ranges, and any
+   remaining `REPLACE-` marker. Also read the render once (`kubectl kustomize <your-overlay-dir>`).
 5. Point the Argo CD Application at `deploy/overlays/prod-remote` in an owner-authored commit. (live; needs owner authorization: replaces the Herdr pod)
 
 ## Client prerequisites
 
+- Use the default Herdr session: the 0.9.5 client sends `--session <name>` for a named session and the shim refuses it (known gap, #141).
 - OpenSSH client and the private key matching a sealed public key; a Herdr client at the tested version (0.9.5, equal to the server's).
 - Reach to the pool address from an allowed LAN range (off-LAN clients are out of scope for MVP-D1).
 - Pin the host key before first use: add the sealed host key's public half to `known_hosts` for the pool address and port 2222

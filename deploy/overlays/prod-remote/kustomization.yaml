@@ -1,6 +1,6 @@
 # Production overlay WITH remote access (owner-gated, live; docs/runbooks/remote-access.md). Not referenced by the Argo CD Application
 # until the owner changes its path in an owner-authored commit. MVP-D1: sshd sidecar on a LoadBalancer Service in the cluster's
-# private pool; no Tailscale or overlay dependency. Every REPLACE-* / 192.0.2.* value below is an owner input (REQ-021).
+# private pool; no Tailscale or overlay dependency. Every placeholder value below is an owner input (REQ-021).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 # Same namespace as ../prod (a test asserts equality): the namespace transformer must also cover the component's resources.
