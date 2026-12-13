@@ -35,6 +35,41 @@ def render(overlay: str) -> list[Doc]:
     return [d for d in miniyaml.load_all(r.stdout) if isinstance(d, dict)]
 
 
+def render_base() -> list[Doc]:
+    """Render deploy/base alone: it must stay a renderable, identifier-free skeleton (REQ-021)."""
+    r = subprocess.run(["kubectl", "kustomize", str(DEPLOY / "base")], capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        raise RuntimeError(f"kubectl kustomize base failed: {r.stderr}")
+    return [d for d in miniyaml.load_all(r.stdout) if isinstance(d, dict)]
+
+
+def render_base_text() -> str:
+    return subprocess.run(["kubectl", "kustomize", str(DEPLOY / "base")], capture_output=True, text=True, check=True).stdout
+
+
+def flatten(doc: Any, prefix: str = "") -> dict[str, Any]:
+    """Flatten a document to {path: leaf}. List items are keyed by their `name` (or `key`) field when they have one, so a
+    path is stable under reordering and names the item, not its position; unnamed items use their index."""
+    out: dict[str, Any] = {}
+    if isinstance(doc, dict):
+        for k, v in doc.items():
+            out.update(flatten(v, f"{prefix}.{k}" if prefix else str(k)))
+    elif isinstance(doc, list):
+        for i, v in enumerate(doc):
+            ident = str(v.get("name") or (v.get("metadata") or {}).get("name") or v.get("key") or i) if isinstance(v, dict) else str(i)
+            out.update(flatten(v, f"{prefix}[{ident}]"))
+    else:
+        out[prefix] = doc
+    return out
+
+
+def flatten_docs(docs: list[Doc]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for d in docs:
+        out.update(flatten(d, f"{d['kind']}/{d['metadata']['name']}"))
+    return out
+
+
 def render_text(overlay: str) -> str:
     return subprocess.run(["kubectl", "kustomize", str(DEPLOY / "overlays" / overlay)], capture_output=True, text=True, check=True).stdout
 
@@ -444,3 +479,86 @@ def lock_unfilled(lock: dict[str, Any]) -> list[str]:
         if img["status"] != "published" or "sha256:" + "0" * 60 in img["digest"]:
             out.append(f"images.lock.yaml: {name} is still a placeholder")
     return out
+
+
+# ---- REQ-021: identifier-free base, no transport in the base, environment values register ------------------------------
+
+BASE_PLACEHOLDER = re.compile(r"REPLACE-[A-Za-z0-9-]+|[a-z0-9.-]+\.invalid\b|sha256:0{64}|\b192\.0\.2\.\d{1,3}(?:/\d+)?")
+
+
+def check_base_identifier_free(text: str) -> list[str]:
+    """The rendered base may only carry documented placeholder forms: REPLACE-* tokens, `.invalid` hosts, an all-zero digest."""
+    out = scan_text(text)
+    for m in re.finditer(r"\b(?:[a-z0-9-]+\.)+(?:io|com|org|net|dev|local|lan|internal|svc)\b", text):
+        if not BASE_PLACEHOLDER.fullmatch(m.group(0)) and not m.group(0).endswith(("kubernetes.io", "k8s.io", "herdrnetes.io")):
+            out.append(f"hostname-like value {m.group(0)!r} is not a documented placeholder")
+    for m in IPV4.finditer(text):
+        out.append(f"IP literal {m.group(1)} in the base (environment topology belongs in an overlay)")
+    if re.search(r"^\s+namespace:", text, re.M) and "namespaceSelector" not in text:
+        out.append("namespace set in the base")
+    for m in re.finditer(r"(?:ghcr\.io|quay\.io|docker\.io|registry\.[a-z0-9.-]+)/[^\s@:]+", text):
+        if ".invalid/" not in m.group(0):
+            out.append(f"real-looking registry reference {m.group(0)!r}")
+    for m in re.finditer(r"sha256:([0-9a-f]{64})", text):
+        if set(m.group(1)) != {"0"}:
+            out.append("non-placeholder digest in the base")
+    return out
+
+
+def check_base_no_transport(docs: list[Doc], text: str) -> list[str]:
+    """Remote access is an optional component; the base carries no transport surface."""
+    out = []
+    if re.search(r"sshd|\bssh\b|tailscale|tailnet|\b2222\b", text, re.I):
+        out.append("ssh, sshd, tailscale or port 2222 mentioned in the base render")
+    for d in docs:
+        if d["kind"] in ("Ingress", "Route", "Gateway", "HTTPRoute", "TCPRoute"):
+            out.append(f"{d['kind']} in the base")
+        if d["kind"] == "Service":
+            sp = d["spec"]
+            if sp.get("type") not in (None, "ClusterIP") or sp.get("clusterIP") != "None" or sp.get("ports"):
+                out.append(f"Service {d['metadata']['name']} must be headless with no ports")
+        if any("tailscale" in str(k) for k in (d["metadata"].get("annotations") or {})):
+            out.append(f"{d['kind']}/{d['metadata']['name']} carries a tailscale annotation")
+        if d["kind"] == "StatefulSet":
+            for c in all_containers(d):
+                if c.get("ports"):
+                    out.append(f"container {c['name']} declares ports")
+            if [c["name"] for c in all_containers(d)] != ["herdr"]:
+                out.append("base pod must hold only the herdr container")
+        if d["kind"] == "NetworkPolicy" and (d["spec"].get("ingress") or []):
+            out.append(f"NetworkPolicy {d['metadata']['name']} allows ingress in the base")
+    return out
+
+
+# Register of every environment-specific input an overlay supplies (docs/runbooks/deploy.md "Extension points (REQ-021)").
+# name -> regex over flattened paths (see flatten()) in which the prod render differs from the base render.
+ENV_VALUE_REGISTER: dict[str, re.Pattern[str]] = {
+    "namespace": re.compile(r"^(?:Namespace/[^.]+\..*|[A-Za-z]+/[^.]+\.metadata\.namespace)$"),
+    "image-repository-and-digest": re.compile(r"^StatefulSet/herdr\.spec\.template\.spec\.containers\[herdr\]\.image$"),
+    "storage-class": re.compile(r"^StatefulSet/herdr\.spec\.volumeClaimTemplates\[home\]\.spec\.storageClassName$"),
+    "gateway-egress": re.compile(r"^NetworkPolicy/herdr-egress\.spec\.egress\[1\]\..*$"),
+    "idp-egress": re.compile(r"^NetworkPolicy/herdr-egress\.spec\.egress\[2\]\..*$"),
+    "gateway-registry": re.compile(
+        r"^(?:ConfigMap/herdr-gateway-config-[a-z0-9]+\..*"
+        r"|StatefulSet/herdr\.spec\.template\.spec\.volumes\[gateway-config\]\.configMap\..*"
+        r"|StatefulSet/herdr\.spec\.template\.spec\.containers\[herdr\]\.env\[HN_ATTACH_MTLS_DIR\]\..*)$"),
+    "gateway-credential": re.compile(r"^SealedSecret/hn-attach-credential\..*$"),
+}
+
+
+def values_diff(base: list[Doc], overlay: list[Doc]) -> set[str]:
+    b, o = flatten_docs(base), flatten_docs(overlay)
+    return {k for k in set(b) | set(o) if b.get(k, "<absent>") != o.get(k, "<absent>")}
+
+
+def classify_values(paths: set[str]) -> tuple[dict[str, set[str]], set[str]]:
+    """Map differing paths to register entries; the second result is the paths no entry documents."""
+    hit: dict[str, set[str]] = {n: set() for n in ENV_VALUE_REGISTER}
+    unknown: set[str] = set()
+    for p in paths:
+        names = [n for n, rx in ENV_VALUE_REGISTER.items() if rx.match(p)]  # first entry wins (namespace is listed first)
+        if names:
+            hit[names[0]].add(p)
+        else:
+            unknown.add(p)
+    return hit, unknown

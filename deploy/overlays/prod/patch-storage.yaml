@@ -1,0 +1,19 @@
+# Environment value (REQ-021): the StorageClass of the Herdr home PVC. Its reclaimPolicy must be Retain (docs/runbooks/deploy.md).
+# volumeClaimTemplates has no merge key, so a strategic merge replaces the whole template: accessModes and the size are
+# therefore restated here and must be kept equal to the base defaults (tests/policy/test_deploy_extensibility.py checks this).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: herdr
+spec:
+  volumeClaimTemplates:
+    - metadata:
+        name: home
+        labels:
+          app.kubernetes.io/name: herdr
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: REPLACE-storage-class
+        resources:
+          requests:
+            storage: 10Gi

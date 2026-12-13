@@ -1,0 +1,27 @@
+# Environment topology (REQ-021): the gateway Service pods and the IdP token endpoint. JSON6902 append to the named policy;
+# NetworkPolicy applies after Service DNAT, so the gateway rule selects the gateway PODS (namespace and label), not the ClusterIP.
+# Values below are owner-supplied placeholders (REPLACE-* tokens, RFC 5737 documentation address). Order: DNS (base), gateway, IdP.
+- op: add
+  path: /spec/egress/-
+  value:
+    # Gateway
+    to:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: REPLACE-gateway-namespace
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: REPLACE-gateway
+    ports:
+      - protocol: TCP
+        port: 8080
+- op: add
+  path: /spec/egress/-
+  value:
+    # IdP token endpoint (credential option (a): client-credentials); a single /32 address
+    to:
+      - ipBlock:
+          cidr: 192.0.2.10/32
+    ports:
+      - protocol: TCP
+        port: 443

@@ -86,10 +86,10 @@ def test_containerfiles_are_hardened_and_reproducible() -> None:
 def test_overlay_digests_equal_the_lock_and_render_matches() -> None:
     for overlay, key in (("prod", "herdr"), ("prod-remote", "herdr-sshd")):
         kust = miniyaml.load((P.DEPLOY / "overlays" / overlay / "kustomization.yaml").read_text())
-        mine = {i["name"]: i for i in kust["images"]}
+        # the base names a placeholder repository (REQ-021); the overlay maps it to the real one by newName
+        mine = {i["newName"]: i for i in kust["images"]}
         lock = LOCK["images"][key]
         assert mine[lock["repository"]]["digest"] == lock["digest"]
-        assert mine[lock["repository"]]["newName"] == lock["repository"]
         assert not any("newTag" in i for i in kust["images"])
 
 
