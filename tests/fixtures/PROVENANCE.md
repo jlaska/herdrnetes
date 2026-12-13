@@ -37,3 +37,11 @@ Added so that `tests/smoke` fixture mode can run a whole lifecycle through the r
 | `kubectl/get-pod.default.*`, `get-statefulset.default.*` | shapes read by `hn status` (`platform/cli/src/hn/status.py`); the digest and registry are placeholders | STUB-DERIVED | A ready pod and a settled StatefulSet. |
 | `kubectl/exec-herdr-0-session.world.*` | the default workspace of `herdr/session.default-and-named.json` (DEM, FIND-111) plus workspaces built by the world from `herdr pane` calls | STUB-DERIVED | `{{SESSION}}` is generated; registrations use the recorded `agent_resume` shape. |
 | `kubectl/exec-herdr-0-{workspace-create,pane-split,pane-edit,pane-missing,no-file,attach-state,server-log}.world.*` | the pane id form `<workspace id>:p<n>` and the JSON paths `hn` reads (`result.root_pane.pane_id`, `result.pane.pane_id`); attach state shape from `docs/runbooks/cli.md` | STUB-DERIVED | **The herdr pane create/split/rename/send forms are unverified**; the live capture is owner-gated (#138 step 4). |
+
+## Provider list (#118)
+
+| Fixture | Source | Label | Notes |
+| --- | --- | --- | --- |
+| `openshell/provider-list.{empty,default,orphan}.*` | OpenShell `v0.1.10` (tag, commit `152c59d`), `crates/openshell-cli/src/commands/provider.rs` `provider_list` (table form: header `NAME TYPE CREDENTIAL_KEYS CONFIG_KEYS`, rows name/type/credential count/config count; empty prints `No providers found.`; a further page prints `Next page token: ...` on stderr) and `openshell provider list --help` of the installed CLI 0.1.10 | **SOURCE-DERIVED**, not live-captured | Synthetic names (`hn-repo-ab12c-g`, `hn-gone-bbbbb-g`, unprefixed `team-shared-g`, shared inference `hn-anthropic`). `default` is the empty listing for stub scenarios that name no provider-list scenario. **Re-capture on the first live run** (#118 live step). |
+| `openshell/provider-list.garbage.*` | An error line instead of a table (rc 0) | negative control | The parser must reject it. |
+| `openshell/provider-list.wrong-shape.*` | A copy of the `profile list` table (header `NAME TYPE CATEGORY SOURCE SCOPE`) | negative control | Deliberately wrong shape; the parser must reject it. |

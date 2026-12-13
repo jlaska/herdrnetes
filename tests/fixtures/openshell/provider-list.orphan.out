@@ -1,0 +1,5 @@
+NAME                   TYPE       CREDENTIAL_KEYS  CONFIG_KEYS
+hn-anthropic           anthropic  1                0
+hn-gone-bbbbb-g        github     1                1
+hn-repo-ab12c-g        github     1                1
+team-shared-g          github     1                0
