@@ -1,0 +1,318 @@
+#!/bin/sh
+# hn-probe: read-only deletion-protection probe (MVP design 3.3; workstream G, REQ-015/REQ-016).
+# Emits exactly ONE JSON document on stdout matching platform/contract/probe-schema.json.
+# POSIX sh + git + find/awk/od/sed/tr/sort/grep/wc only. It never modifies a repository: no fetch,
+# no index refresh (git --no-optional-locks, GIT_OPTIONAL_LOCKS=0), no hooks, fsmonitor disabled.
+# The network is touched only with --verify-remote (git ls-remote).
+#
+# usage: hn-probe [--scan-root DIR]... [--state-dir DIR] [--max-depth N] [--verify-remote [--remote-timeout S]]
+# exit:  0 document emitted (read "complete"); 2 usage error (no document).
+# The document ends with "complete":true only when the probe ran to the end; truncated output
+# is not valid JSON, so a consumer fails closed.
+
+LC_ALL=C
+export LC_ALL
+GIT_OPTIONAL_LOCKS=0
+GIT_TERMINAL_PROMPT=0
+GIT_PAGER='cat'
+export GIT_OPTIONAL_LOCKS GIT_TERMINAL_PROMPT GIT_PAGER
+
+SCHEMA_VERSION=1
+state_dir=/sandbox/.hn
+max_depth=4
+verify_remote=0
+remote_timeout=20
+roots=""
+nl='
+'
+
+usage() { echo "usage: hn-probe [--scan-root DIR]... [--state-dir DIR] [--max-depth N] [--verify-remote [--remote-timeout S]]" >&2; exit 2; }
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --scan-root) [ $# -ge 2 ] || usage; roots="$roots$2$nl"; shift 2 ;;
+    --state-dir) [ $# -ge 2 ] || usage; state_dir=$2; shift 2 ;;
+    --max-depth) [ $# -ge 2 ] || usage; max_depth=$2; shift 2 ;;
+    --verify-remote) verify_remote=1; shift ;;
+    --remote-timeout) [ $# -ge 2 ] || usage; remote_timeout=$2; shift 2 ;;
+    *) usage ;;
+  esac
+done
+[ -n "$roots" ] || roots="/sandbox$nl"
+case $max_depth in ''|*[!0-9]*) usage ;; esac
+case $remote_timeout in ''|*[!0-9]*) usage ;; esac
+# A scan root that starts with '-' could be read as a find option; refuse it (no document, rc 2).
+while IFS= read -r r; do
+  case $r in -*) usage ;; esac
+done <<HN_END
+$roots
+HN_END
+
+# --- encoding helpers (paths may contain any byte except NUL, including newlines) ---------------
+# enc: path -> one line of octal escapes usable as a printf format; dec reverses it.
+enc() { printf '%s' "$1" | od -An -v -to1 | tr -d '\n' | sed 's/  */\\/g'; }
+# shellcheck disable=SC2059  # $1 is our own octal-escape encoding, used as a printf format on purpose
+dec() { printf "$1"; printf x; }   # caller strips the trailing x (keeps trailing newlines)
+
+# json_str: print a JSON string (pure ASCII output; UTF-8 decoded to \u escapes; invalid bytes -> U+FFFD).
+json_str() {
+  printf '%s' "$1" | od -An -v -tu1 | awk '
+    { for (i = 1; i <= NF; i++) b[n++] = $i + 0 }
+    function cont(k) { return (k < n && b[k] >= 128 && b[k] <= 191) }
+    function u(cp) { return sprintf("\\u%04x", cp) }
+    END {
+      out = "\""; i = 0
+      while (i < n) {
+        c = b[i]
+        if (c < 128) {
+          if (c == 34) out = out "\\\""
+          else if (c == 92) out = out "\\\\"
+          else if (c < 32 || c == 127) out = out u(c)
+          else out = out sprintf("%c", c)
+          i++; continue
+        }
+        ok = 0
+        if (c >= 194 && c <= 223 && cont(i + 1)) { cp = (c - 192) * 64 + (b[i+1] - 128); L = 2; ok = 1 }
+        else if (c >= 224 && c <= 239 && cont(i + 1) && cont(i + 2)) {
+          cp = (c - 224) * 4096 + (b[i+1] - 128) * 64 + (b[i+2] - 128); L = 3
+          if (cp >= 2048 && !(cp >= 55296 && cp <= 57343)) ok = 1
+        } else if (c >= 240 && c <= 244 && cont(i + 1) && cont(i + 2) && cont(i + 3)) {
+          cp = (c - 240) * 262144 + (b[i+1] - 128) * 4096 + (b[i+2] - 128) * 64 + (b[i+3] - 128); L = 4
+          if (cp >= 65536 && cp <= 1114111) ok = 1
+        }
+        if (!ok) { out = out "\\ufffd"; i++; continue }
+        if (cp > 65535) { v = cp - 65536; out = out u(55296 + int(v / 1024)) u(56320 + v % 1024) }
+        else out = out u(cp)
+        i += L
+      }
+      printf "%s\"", out
+    }'
+}
+json_strn() { if [ -n "$1" ]; then json_str "$1"; else printf null; fi; }
+
+g() { git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+
+complete=1
+sep=""
+
+# --- git availability -----------------------------------------------------------------------------
+git_ok=1
+command -v git >/dev/null 2>&1 || { git_ok=0; complete=0; }
+
+# --- recorded repos ---------------------------------------------------------------------------------
+recorded=""
+if [ -r "$state_dir/repos" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] && recorded="$recorded$line$nl"
+  done < "$state_dir/repos"
+fi
+
+printf '{"schema_version":%s,"git_available":' "$SCHEMA_VERSION"
+if [ "$git_ok" = 1 ]; then printf true; else printf false; fi
+printf ',"recorded_repos":['
+rsep=""
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  printf '%s' "$rsep"; json_str "$line"; rsep=","
+done <<HN_END
+$recorded
+HN_END
+printf '],"repos":['
+
+# --- discovery ----------------------------------------------------------------------------------------
+# A repository is found by a `.git` entry (directory, or file for linked worktrees) or by the layout of a bare
+# repository (HEAD file + objects/ + refs/). Linked worktrees listed by a found repository are added even when
+# they live outside the scan roots. Directories still open at exactly max-depth that are not inside a found
+# repository could hide deeper repositories: the probe is then incomplete (fails closed), never silently clean.
+list=""
+if [ "$git_ok" = 1 ]; then
+  while IFS= read -r root; do
+    [ -n "$root" ] || continue
+    if [ ! -d "$root" ]; then complete=0; continue; fi
+    found=$(find -H "$root" -maxdepth "$max_depth" \( -name .git -prune -o -name HEAD -type f \) -exec sh -c '
+      for p do
+        case $p in
+          */.git) d=${p%/.git} ;;
+          */HEAD) d=${p%/HEAD}
+                  [ -f "$p" ] && [ -d "$d/objects" ] && [ -d "$d/refs" ] || continue ;;
+          *) continue ;;
+        esac
+        printf "%s" "$d" | od -An -v -to1 | tr -d "\n" | sed "s/  */\\\\/g"
+        echo
+      done' sh {} + 2>/dev/null)
+    [ $? -eq 0 ] || complete=0
+    list="$list$found$nl"
+  done <<HN_END
+$roots
+HN_END
+  while IFS= read -r line; do
+    [ -n "$line" ] && list="$list$(enc "$line")$nl"
+  done <<HN_END
+$recorded
+HN_END
+  list=$(printf '%s\n' "$list" | grep -v '^$' | sort -u)
+
+  # linked worktrees (also those outside the scan roots); deduplicated by physical path
+  known=""
+  while IFS= read -r e; do
+    [ -n "$e" ] || continue
+    d=$(dec "$e"); d=${d%x}
+    [ -d "$d" ] && known="$known$(enc "$(cd -P -- "$d" 2>/dev/null && pwd -P)")$nl"
+  done <<HN_END
+$list
+HN_END
+  extra=""
+  while IFS= read -r e; do
+    [ -n "$e" ] || continue
+    d=$(dec "$e"); d=${d%x}
+    [ -d "$d" ] || continue
+    wl=$(cd -- "$d" 2>/dev/null && g worktree list --porcelain 2>/dev/null) || continue
+    while IFS= read -r wline; do
+      case $wline in
+        # a quoted path, or a path/reason with an embedded newline (leaves a stray line): cannot be followed safely
+        'worktree "'*) complete=0 ;;
+        '') ;;
+        'HEAD '*|'branch '*|detached|bare|locked*|prunable*) ;;
+        'worktree '*)
+          wp=${wline#worktree }
+          [ -d "$wp" ] || continue
+          pe=$(enc "$(cd -P -- "$wp" 2>/dev/null && pwd -P)")
+          case "$nl$known$extra$nl" in *"$nl$pe$nl"*) ;; *) extra="$extra$pe$nl"; list="$list$nl$(enc "$wp")" ;; esac ;;
+        *) complete=0 ;;
+      esac
+    done <<HN_END
+$wl
+HN_END
+  done <<HN_END
+$list
+HN_END
+  list=$(printf '%s\n' "$list" | grep -v '^$' | sort -u)
+fi
+
+# directories at max depth outside known repositories. Only node_modules, .cache and .npm are exempt (residual:
+# repositories deeper than max-depth below those three are not detected); .local, .config, .claude, .hn are scanned.
+depth_hidden=0
+if [ "$git_ok" = 1 ]; then
+  rd=""
+  while IFS= read -r e; do
+    [ -n "$e" ] || continue
+    d=$(dec "$e"); rd="$rd${d%x}$nl"
+  done <<HN_END
+$list
+HN_END
+  while IFS= read -r root; do
+    [ -n "$root" ] && [ -d "$root" ] || continue
+    r=${root%/}; [ -n "$r" ] || r=/
+    n=$(find -H "$root" -maxdepth "$max_depth" \( -name .git -o -name node_modules -o -name .cache -o -name .npm \) -prune -o -type d -print 2>/dev/null \
+        | HN_REPOS="$rd" HN_ROOT="$r" HN_DEPTH="$max_depth" awk '
+          BEGIN { n = split(ENVIRON["HN_REPOS"], rp, "\n"); R = ENVIRON["HN_ROOT"]; D = ENVIRON["HN_DEPTH"] + 0 }
+          { rest = substr($0, length(R) + (R == "/" ? 1 : 2)); depth = (rest == "") ? 0 : gsub("/", "/", rest) + 1
+            if (depth != D) next
+            for (i = 1; i <= n; i++) if (rp[i] != "" && ($0 == rp[i] || index($0, rp[i] "/") == 1)) next
+            c++ }
+          END { print c + 0 }')
+    [ "${n:-1}" -eq 0 ] 2>/dev/null || depth_hidden=1
+  done <<HN_END
+$roots
+HN_END
+  [ "$depth_hidden" = 0 ] || complete=0
+fi
+
+# --- per-repo probe (runs in a subshell: cd is isolated) -------------------------------------------------
+emit_repo() { # path branch dirty untracked ignored unpushed has_remote verified stash inprog error
+  printf '{"path":'; json_str "$1"
+  printf ',"branch":'; json_strn "$2"
+  up=$6; [ -n "$up" ] || up=null
+  printf ',"dirty":%s,"untracked":%s,"ignored":%s,"unpushed":%s,"has_remote":%s,"remote_verified":%s,"stash":%s,"in_progress":%s,"error":' \
+    "$3" "$4" "$5" "$up" "$7" "$8" "$9" "${10}"
+  json_strn "${11}"
+  printf '}'
+}
+
+probe_repo() {
+  d=$(dec "$1"); d=${d%x}
+  if [ ! -d "$d" ]; then emit_repo "$d" "" false 0 0 "" false false 0 false "path missing"; return; fi
+  cd -- "$d" 2>/dev/null || { emit_repo "$d" "" false 0 0 "" false false 0 false "cannot enter path"; return; }
+  if ! g rev-parse --git-dir >/dev/null 2>&1; then
+    emit_repo "$d" "" false 0 0 "" false false 0 false "not a usable git repository"; return
+  fi
+  err=""
+  bare=$(g rev-parse --is-bare-repository 2>/dev/null) || bare=false
+  tracked=0; untracked=0; ignored=0
+  if [ "$bare" != true ]; then
+    st=$(g status --porcelain=v2 --branch --untracked-files=all --ignored 2>/dev/null) || err="git status failed"
+    counts=$(printf '%s\n' "$st" | awk '/^[12u] /{t++} /^\? /{u++} /^! /{i++} END{print t+0, u+0, i+0}')
+    # shellcheck disable=SC2086
+    set -- $counts
+    tracked=$1; untracked=$2; ignored=$3
+  fi
+  dirty=false; [ "$tracked" -gt 0 ] && dirty=true
+  branch=$(g symbolic-ref -q --short HEAD 2>/dev/null) || branch=""
+  stashn=$(g stash list 2>/dev/null | wc -l)
+  stashn=$((stashn + 0))
+  inprog=false
+  for m in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD BISECT_LOG rebase-merge rebase-apply sequencer; do
+    mp=$(g rev-parse --git-path "$m" 2>/dev/null) && [ -e "$mp" ] && inprog=true
+  done
+  # Every commit reachable from any ref (branches, tags, notes, other refs, HEAD when detached) and from no
+  # remote-tracking ref. refs/stash is excluded here because the stash count reports it separately.
+  unp=$(g rev-list --count --exclude=refs/stash --all --not --remotes 2>/dev/null) || { err="${err:-git rev-list failed}"; unp=""; }
+  [ -z "$unp" ] || unp=$((unp + 0))
+  nrem=$(g remote 2>/dev/null | wc -l); nrem=$((nrem + 0))
+  has_remote=false; [ "$nrem" -gt 0 ] && has_remote=true
+  verified=false
+  if [ "$verify_remote" = 1 ] && [ "$nrem" -gt 0 ] && [ -z "$err" ]; then
+    heads=""; vok=1
+    for r in $(g remote 2>/dev/null); do
+      if command -v timeout >/dev/null 2>&1 && [ "$remote_timeout" -gt 0 ]; then
+        out=$(timeout "$remote_timeout" git --no-optional-locks -c credential.interactive=never ls-remote --heads "$r" 2>/dev/null) || { vok=0; break; }
+      else
+        out=$(g ls-remote --heads "$r" 2>/dev/null) || { vok=0; break; }
+      fi
+      heads="$heads$out$nl"
+    done
+    if [ "$vok" = 1 ]; then
+      verified=true; missing=0
+      for sha in $(g for-each-ref --format='%(objectname)' refs/heads 2>/dev/null); do
+        case $heads in *"$sha"*) ;; *) missing=$((missing + 1)) ;; esac
+      done
+      [ "$missing" -gt "$unp" ] && unp=$missing
+    fi
+  fi
+  emit_repo "$d" "$branch" "$dirty" "$untracked" "$ignored" "$unp" "$has_remote" "$verified" "$stashn" "$inprog" "$err"
+}
+
+if [ "$git_ok" = 1 ]; then
+  while IFS= read -r e; do
+    [ -n "$e" ] || continue
+    out=$( (probe_repo "$e") ) || complete=0
+    printf '%s%s' "$sep" "$out"; sep=","
+  done <<HN_END
+$list
+HN_END
+fi
+printf '],'
+
+# --- unmanaged files (warn only): regular files outside repos, hidden entries and node_modules ---------
+repo_dirs=""
+while IFS= read -r e; do
+  [ -n "$e" ] || continue
+  d=$(dec "$e"); repo_dirs="$repo_dirs${d%x}$nl"
+done <<HN_END
+$list
+HN_END
+unmanaged=0
+while IFS= read -r root; do
+  [ -n "$root" ] || continue
+  n=$(find "$root" -maxdepth "$max_depth" \( -name '.*' -o -name node_modules \) -prune -o -type f -print 2>/dev/null \
+      | HN_REPOS="$repo_dirs" awk 'BEGIN { n = split(ENVIRON["HN_REPOS"], r, "\n") }
+          { for (i = 1; i <= n; i++) if (r[i] != "" && index($0, r[i] "/") == 1) next; c++ }
+          END { print c + 0 }')
+  unmanaged=$((unmanaged + n))
+done <<HN_END
+$roots
+HN_END
+printf '"unmanaged_files":%s,"complete":' "$unmanaged"
+if [ "$complete" = 1 ]; then printf true; else printf false; fi
+printf '}\n'
+exit 0

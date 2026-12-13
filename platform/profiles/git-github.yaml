@@ -1,0 +1,37 @@
+# PROPOSED (not imported, not linted live): OpenShell provider profile for scoped GitHub HTTPS git access.
+# Decision record: docs/design/git-credential-delivery.md (option (a); needs the owner-authorized live spike).
+# provenance: shape copied from the reviewed EXP-008 Stage C profile (OpenShell v0.1.9 providers/claude-code.yaml,
+# upstream ce58cf8); the field names are source-reviewed there, NOT re-verified for a git use case.
+#
+# Per-sandbox provider (created and deleted by `hn`, named <sandbox>-g, token read from stdin, never argv):
+#   openshell -g <gw> provider profile lint   -f platform/profiles/git-github.yaml      (live; needs owner authorization)
+#   openshell -g <gw> provider profile import -f platform/profiles/git-github.yaml      (live; needs owner authorization)
+#
+# HYP-1: the proxy substitutes the placeholder for git's HTTPS credential. Known (S, FIND-092): a credential has exactly
+#        ONE permitted placement and a placeholder elsewhere is refused with 403 credential_placement_mismatch.
+#        git sends `Authorization: Basic base64(user:token)`; a placeholder inside base64 is probably NOT resolvable.
+#        The spike therefore tries, in order: (1) header `Authorization` with an `http.extraheader` carrying the
+#        placeholder literally (`Authorization: Bearer <placeholder>`); (2) Basic placement if the profile supports it.
+#        If neither works, fall back to option (b) in the decision record.
+# HYP-2: `protocol: rest` endpoints enforce on the git smart-HTTP paths (info/refs, git-upload-pack, git-receive-pack).
+# HYP-3: `binaries: [/usr/bin/git]` plus git's helper `git-remote-https` is enough (descendants of a listed binary match, S).
+id: git-github
+display_name: GitHub HTTPS (single-repo token)
+description: git over HTTPS to github.com with a single-repository fine-grained token held outside the sandbox
+category: scm
+credentials:
+  - name: token
+    description: Fine-grained personal access token limited to ONE repository (Contents read/write); expiry recorded by the operator
+    env_vars: [GIT_TOKEN]
+    required: true
+    auth_style: header          # HYP-1: Basic placement unverified; see header comment
+    header_name: Authorization
+discovery:
+  credentials: [token]
+endpoints:
+  - host: github.com
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+binaries: [/usr/bin/git, /usr/lib/git-core/git-remote-https]

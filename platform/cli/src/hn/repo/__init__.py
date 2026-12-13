@@ -181,14 +181,6 @@ def parse_probe(text: str) -> ProbeResult:
     )
 
 
-def hydrate(ctx: Context, name: str, alias: str) -> None:
-    raise NotImplementedError("repo hydration is implemented by workstream G")
-
-
-def probe(ctx: Context, name: str) -> ProbeResult:
-    raise NotImplementedError("the deletion-protection probe client is implemented by workstream G")
-
-
 @dataclass
 class FakeRepo:
     """In-memory stand-in: set `results[name]`; records hydrate calls."""
@@ -196,8 +188,23 @@ class FakeRepo:
     results: dict[str, ProbeResult] = field(default_factory=dict)
     hydrated: list[tuple[str, str]] = field(default_factory=list)
 
-    def hydrate(self, ctx: Context, name: str, alias: str) -> None:
+    def hydrate(self, ctx: Context, name: str, alias: str, *, branch: str | None = None) -> None:
         self.hydrated.append((name, alias))
 
     def probe(self, ctx: Context, name: str) -> ProbeResult:
         return self.results[name]
+
+
+from .client import (  # noqa: E402  (client imports the dataclasses above)
+    HydrateError,
+    ProbeUnknown,
+    hydrate,
+    probe,
+    repo_hydrate_cmd,
+    repo_status_cmd,
+)
+
+__all__ = [
+    "PROBE_SCHEMA_VERSION", "FakeRepo", "HydrateError", "ProbeResult", "ProbeUnknown", "RepoState",
+    "hydrate", "parse_probe", "probe", "repo_hydrate_cmd", "repo_status_cmd",
+]
