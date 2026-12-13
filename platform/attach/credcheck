@@ -109,6 +109,9 @@ def check_file(path: Path) -> tuple[int, list[str]]:
         elif BAD_VALUE_CHARS.search(val):
             msgs.append(f"line {n}: {key} value is quoted, contains whitespace, or shell metacharacters")
             rc = sev(rc, BAD_FILE)
+        elif key == "HN_ATTACH_MTLS_DIR" and not val.startswith("/"):
+            msgs.append(f"line {n}: HN_ATTACH_MTLS_DIR must be an absolute path")
+            rc = sev(rc, BAD_FILE)
         elif key == "OPENSHELL_WORKSPACE" and val == "default":
             msgs.append(f"line {n}: OPENSHELL_WORKSPACE must not be 'default'")
             rc = sev(rc, BAD_FILE)

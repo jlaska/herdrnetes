@@ -52,7 +52,7 @@ Cause: `hn` never generates 13; it appears only as an `hn-attach` exit code surf
 
 ### hn-attach rc 0 (detach)
 
-Cause: normal end of the attach session. Confirm: `hn status` shows no problem. Next step: none; the resume registration is released.
+Cause: normal end of the attach session. Confirm: the pane returned to the shell; the resume is released, so `hn status` now reports a missing registration for this sandbox (expected after a detach). Next step: none, or `hn attach <name>` to reattach.
 
 ### hn-attach rc 2 (usage or validation)
 
@@ -68,7 +68,7 @@ Cause: the sandbox main process has exited or is in a terminal phase. Confirm: `
 
 ### hn-attach rc 11 (identity changed)
 
-Cause: the main process start time differs from the registered baseline (restarted or replaced); attach is refused. Confirm: `hn status` row "registration identity differs". Next step: check the sandbox, then `hn attach <name>` to register the new identity.
+Cause: the main process start time differs from the registered baseline (restarted or replaced); attach is refused. Confirm: `hn status` row "registration identity differs". Next step: first verify the sandbox was intentionally replaced or restarted (`hn status`, `openshell sandbox get`); if it was not, treat it as an incident and do not attach. Only then `hn attach <name>` to register the new identity.
 
 ### hn-attach rc 12 (retries exhausted)
 

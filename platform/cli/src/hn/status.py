@@ -73,6 +73,25 @@ def parse_pane_list(text: str) -> list[tuple[str | None, str | None]]:
         raise ParseError(f"herdr pane list: unexpected output shape: {e}") from e
 
 
+class Problem(str):
+    """A problem line that carries its class explicitly. `unknown=False` marks a determined problem whose text embeds
+    Herdr-supplied strings (pane label, restore_error reason): its words never steer the exit code."""
+
+    unknown: bool | None = None
+
+    def __new__(cls, text: str, unknown: bool | None = None) -> Problem:
+        o = super().__new__(cls, text)
+        o.unknown = unknown
+        return o
+
+    def prefixed(self, prefix: str) -> Problem:
+        return Problem(prefix + str(self), self.unknown)
+
+
+def _pre(p: str, prefix: str) -> str:
+    return p.prefixed(prefix) if isinstance(p, Problem) else prefix + p
+
+
 @dataclass(frozen=True)
 class StatusPaths:
     session: str = HERDR_SESSION_PATH
@@ -173,8 +192,8 @@ def herdr_state(ctx: Context, paths: StatusPaths = StatusPaths()) -> tuple[Herdr
             st.session_readable = True
         except ParseError as e:
             st.problems.append(f"herdr session.json unparseable: {e}")
-    # 3. restore outcome in the server log (outside the readiness probe). `tail -n` would be better but the
-    # Runner classifies `tail` as mutating, so the log is read with `cat` and bounded here (last 2000 lines).
+    # 3. restore outcome in the server log (outside the readiness probe). A bounded `tail -n` is allowed by the
+    # classifier (mutation.py), but the log is read with `cat` and bounded here (last 2000 lines) to keep one read path.
     log = _herdr_exec(ctx, ["cat", paths.server_log])
     if log.rc == 0:
         outcomes = _RESTORE_RE.findall("\n".join(log.stdout.splitlines()[-2000:]))
@@ -193,7 +212,7 @@ def herdr_state(ctx: Context, paths: StatusPaths = StatusPaths()) -> tuple[Herdr
             st.problems.append(f"herdr pane list unparseable: {e}")
     for label, err in st.live_panes or []:
         if err and not (label and is_valid_attach_name(label)):  # labelled panes name their sandbox row instead
-            st.problems.append(f"pane {label or '(unlabelled)'} restore_error: {err[:120]}")
+            st.problems.append(Problem(f"pane {(label or '(unlabelled)')[:40]} restore_error: {err[:120]}", unknown=False))
     return st, regs, raw_session
 
 
@@ -316,7 +335,7 @@ def _collect(ctx: Context, repo: Any, paths: StatusPaths) -> tuple[dict[str, Any
         live = {lab for lab, _ in hs.live_panes if lab}
         for lab, err in hs.live_panes:
             if err and lab and is_valid_attach_name(lab):
-                problems.setdefault(lab, []).append(f"pane restore_error: {err[:120]} (agent not running in this pane)")
+                problems.setdefault(lab, []).append(Problem(f"pane restore_error: {err[:120]} (agent not running in this pane)", unknown=False))
         for n in by_name:
             if n not in live:
                 problems[n].append("registered agent pane missing from the live Herdr (not restored; hn-attach is not running)")
@@ -356,7 +375,7 @@ def _collect(ctx: Context, repo: Any, paths: StatusPaths) -> tuple[dict[str, Any
             dirty, unpushed, werr = _work_state(repo, ctx, n)
             if werr:
                 probs.append(werr)
-        probs.extend(f"herdr: {p}" for p in hs.problems)
+        probs.extend(_pre(p, "herdr: ") for p in hs.problems)
         rows.append({
             "name": n, "phase": phase, "registered": registered,
             "reattach": "auto" if registered else None,
@@ -366,7 +385,7 @@ def _collect(ctx: Context, repo: Any, paths: StatusPaths) -> tuple[dict[str, Any
     if not rows and hs.problems:  # Herdr-level problems with no sandbox rows still need a named row
         rows.append({"name": "herdr", "phase": "n/a", "registered": False, "reattach": None, "input_ready": None,
                      "cross_wired": False, "last_attach_rc": None, "dirty": None, "unpushed": None,
-                     "healthy": False, "problems": [f"herdr: {p}" for p in hs.problems]})
+                     "healthy": False, "problems": [_pre(p, "herdr: ") for p in hs.problems]})
     healthy = all(r["healthy"] for r in rows) and hs.healthy
     return {"schema_version": SCHEMA_VERSION, "healthy": healthy, "sandboxes": rows}, hs
 
@@ -400,8 +419,9 @@ _UNKNOWN_MARKERS = ("unknown", "unreadable", "unparseable", "malformed")
 
 def is_unknown(problem: str) -> bool:
     """Problems that mean 'could not be determined' (exit 5) rather than 'determined and bad' (exit 8)."""
-    own = problem.split("restore_error:", 1)[0]  # the Herdr-supplied reason text must not steer the exit code
-    return any(m in own for m in _UNKNOWN_MARKERS)
+    if isinstance(problem, Problem) and problem.unknown is not None:  # classified from structure, not from words
+        return problem.unknown
+    return any(m in problem for m in _UNKNOWN_MARKERS)
 
 
 class _LineSanitizer:

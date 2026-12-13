@@ -437,4 +437,15 @@ def test_herdr_supplied_restore_error_text_cannot_change_the_exit_code() -> None
                                  {"pane_id": "w_1-2", "label": B})
     rc, out = run(w, False)
     assert rc == 8 and "restore_error" in out
-    assert not status.is_unknown("pane restore_error: unknown") and status.is_unknown("herdr pane list unreadable (rc 1)")
+    assert not status.is_unknown(status.Problem("pane restore_error: unknown", unknown=False)) and status.is_unknown("herdr pane list unreadable (rc 1)")
+
+
+@pytest.mark.parametrize("word", ["unknown", "unreadable", "unparseable", "malformed"])
+def test_herdr_supplied_pane_label_cannot_change_the_exit_code(word: str) -> None:
+    w = healthy_world()
+    w.pane_list_json = pane_list({"pane_id": "w_1-1", "label": A}, {"pane_id": "w_1-2", "label": B},
+                                 {"pane_id": "w_1-3", "label": word, "restore_error": "gone"})
+    rc, out = run(w, False)
+    assert rc == 8 and f"pane {word} restore_error" in out
+    w.pane_list_json = pane_list({"pane_id": "w_1-1", "label": A}, {"pane_id": "w_1-2", "label": B}, {"pane_id": "x", "label": word + "x" * 80, "restore_error": "unknown"})
+    assert run(w, True)[0] == 8

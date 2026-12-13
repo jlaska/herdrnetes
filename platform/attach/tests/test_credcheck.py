@@ -54,6 +54,11 @@ def test_optional_keys_accepted(tmp_path: Path) -> None:
     assert run("file", str(cred(tmp_path, extra, 0o600))).returncode == 0
 
 
+def test_relative_mtls_dir_is_rejected(tmp_path: Path) -> None:
+    r = run("file", str(cred(tmp_path, GOOD + "HN_ATTACH_MTLS_DIR=relative/m\n", 0o600)))
+    assert r.returncode == 10 and "absolute" in r.stdout
+
+
 @pytest.mark.parametrize("bad,why", [
     (GOOD + "AWS_SECRET_ACCESS_KEY=abc\n", "forbidden key"),
     (GOOD + "export OPENSHELL_GATEWAY=x\n", "export prefix"),
