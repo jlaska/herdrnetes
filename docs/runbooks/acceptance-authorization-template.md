@@ -19,7 +19,7 @@ SCOPE
   Gateway: <gateway name>
   Gateway workspace (never "default"): <workspace>
   Remote transport target: <remote-target> (PRIVATE copy only); client: <which client machine>
-  Herdr image: from <from-digest> to <to-digest>; rollback target <rollback-target-digest> (= from). The only GitOps change authorized is the Herdr digest bump and its revert.
+  Herdr image: from <from-digest> to <to-digest>; rollback target <rollback-target-digest> (= from). Restore bump to <to-digest> after the rollback (S48): <allowed / not allowed>. The only GitOps change authorized is the Herdr digest bump and its revert.
   Repositories (disposable only): <repo-1 for the workflow>, <repo-2 unrelated, expected denied>
   Agents: steady state N = 2 in one Herdr workspace; peak concurrency 3 only during runbook step S24 (the third agent started and deleted, MVP-D7). No larger N.
   Start path: <ADR-0003 accepted on <date> / owner-recorded alternative>
@@ -55,6 +55,7 @@ CARRIED CREDENTIALS (#102: no live run within 24 h of any expiry; the run window
 EXPLICITLY NOT AUTHORIZED
   - any step outside docs/runbooks/acceptance.md as written; any other namespace, gateway workspace or repository
   - installing, stopping or updating Herdr from a client; bulk deletion of any kind (MVP-D9); peak concurrency above 3, or more than 2 agents outside step S24
+  - any use of `pods/exec` other than the read-only OV4 command (`sh -c 'env | cut -d= -f1'` in the Herdr pod); this is the only exec authorized in scope
   - changing gateway security policy, RBAC, RuntimeClass, controller or GitOps source other than the runbook's own upgrade and rollback steps
   - Tailscale or any overlay transport; automatic fallback to agent-readable raw credentials (MVP-D3)
   - publishing raw logs, hostnames, addresses, tokens, principals or other private identifiers

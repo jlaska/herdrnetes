@@ -114,6 +114,11 @@ def check(runbook: str, roadmap: str) -> list[str]:
         for ev in row[2]:
             if ev not in seen:
                 errs.append(f"item {n} cites unknown evidence record {ev}")
+    defined = set(re.findall(r"^- \*\*(OV\d) ", runbook, re.M))
+    for sid, d in steps.items():
+        for ref in re.findall(r"\bOV\d\b", d["command"]):
+            if ref not in defined:
+                errs.append(f"{sid}: references undefined {ref}")
     return errs
 
 
@@ -224,3 +229,8 @@ def test_neg_coverage_row_without_declared_mode_fails() -> None:
 
 def test_neg_empty_documents_fail() -> None:
     assert check("## Step table\n\n## Definition-of-done coverage\n", ROADMAP.read_text())
+
+
+def test_neg_undefined_operator_verification_reference_fails() -> None:
+    rb, rm = _good()
+    assert any("OV9" in e for e in check(rb.replace("OV3 (Service type", "OV9 (Service type"), rm))
