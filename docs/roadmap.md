@@ -32,12 +32,12 @@ A Kubernetes-hosted Herdr used for real daily development. The user reaches it w
 1. Read AGENTS.md, this roadmap, [requirements](requirements.md) and ADR-0002, then the issue and its Delivery block.
 2. Take an issue whose offline criteria you can do now. Blockers gate (live) criteria and closure, and offline work may proceed against `platform/contract/` and fakes (design-of-record decision 11, an orchestrator default). An issue labelled `needs-owner-decision` is open for offline evaluation. Do not implement beyond its stated default until the owner records the decision.
 3. Never run a (live) criterion without an owner authorization record for that run.
-4. Check the open PR stack (below) before writing code: much of the offline implementation already exists unmerged. Build on the branch that owns the paths, and do not duplicate it.
+4. Check main and the open PRs before writing code. The offline implementation stack is merged (see [Offline implementation PR stack](#offline-implementation-pr-stack-merged-2026-12-12)). Build on main and on the PR that owns the paths, and do not duplicate it.
 5. Close nothing yourself: open a PR, link it in the issue, and report to the owner.
 
 ## MVP milestones
 
-Columns: **Blocked by** = GitHub dependencies; **Offline** = agent work now; **Live** = owner-authorized runs. The status of the open PRs is in [Open offline PR stack](#open-offline-pr-stack-and-merge-order).
+Columns: **Blocked by** = GitHub dependencies; **Offline** = agent work now; **Live** = owner-authorized runs. The status of the implementation PRs is in [Offline implementation PR stack](#offline-implementation-pr-stack-merged-2026-12-12).
 
 ### R0 Foundation and decisions
 | Item | Pri | Blocked by | Offline | Live |
@@ -192,14 +192,14 @@ This sequence comes from #138. It is a suggested order, and each step needs its 
 9. #110: rollback result with an owner disposition.
 10. #114 and #118 against the live namespace, then #145 from a remote client with no Kubernetes credential.
 
-## Open offline PR stack and merge order
+## Offline implementation PR stack (merged 2026-12-12)
 
-All are agent-generated, offline-only and independently reviewed, and none is merged. The owner reviews and squash-merges.
+All are agent-generated, offline-only and independently reviewed. On the owner's instruction of 2026-12-12, the agent squash-merged #128 and the stack #130 to #139 in dependency order. Each merge followed an independent review against the revised requirements and MVP-D3..D10, with no blocker found. Both MAJOR findings were fixed in PR #139, and the minor items were filed on #114, #118, #121 and #123. At every merge step, `tools/check.sh` passed on exactly the merged tree. Merging is not live verification: every (live) criterion remains open.
 
 | PR | Issues | Content |
 |---|---|---|
 | #128 | #38 | Sanitization and private-identifier scanner |
-| #129 | #25 | Stage 1 remote-access research (input to MVP-D1; its sidecar-plus-Tailscale recommendation is no longer presumed) |
+| #129 | #25 | Stage 1 remote-access research (input to MVP-D1; its sidecar-plus-Tailscale recommendation is no longer presumed). **Open**: superseded as the MVP-D1 record by PR #151 (#140) |
 | #130 | #113, #121 | Design of record `docs/design/mvp-platform.md`, contracts, fixture stubs, lints, `hn` skeleton |
 | #131 | #119 | Credential lifecycle |
 | #132 | #123, #25 | GitOps deployment, Herdr image, remote-access kustomize component (sidecar; to be revisited under MVP-D1) |
@@ -210,7 +210,7 @@ All are agent-generated, offline-only and independently reviewed, and none is me
 | #137 | integration | Cross-workstream wiring |
 | #139 | #138, #122, #114 | Smoke fixture mode end to end, `hn doctor` |
 
-Merge order: #130, #131, #132, #136, #135, #134, #133, #137, #139; #128 and #129 independently. When MVP-D1 and MVP-D2 are recorded, update the design of record (decisions 1 and 7) and the remote-access component in a follow-up PR under #140 / #141, not by rewriting merged history.
+Merged in this order: #128, then #130, #131, #132, #136, #135, #134, #133, #137, #139. When MVP-D1 and MVP-D2 are recorded, update the design of record (decisions 1 and 7) and the remote-access component in a follow-up PR under #140 / #141, not by rewriting merged history.
 
 ## Post-MVP (epic #146, milestone Post-MVP)
 
