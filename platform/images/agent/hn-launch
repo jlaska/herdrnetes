@@ -1,0 +1,155 @@
+#!/bin/sh
+# hn-launch: the sandbox's canonical main process (design section 3.5). State-aware, one command for every start.
+# Adapted from an earlier proven launcher (provenance recorded in docs/runbooks/agent-image.md, section 7).
+#
+# usage: hn-launch [fresh|resume|refuse] [alias]       (no arguments: the mode is derived from the state on the volume)
+#
+#   fresh   no /sandbox/.hn/agent-session: wait (bounded, HN_READY_TIMEOUT seconds, default 120) for the ready marker
+#           /sandbox/.hn/ready that hn-hydrate writes after cloning to /sandbox/work/<alias>; then exec the agent with
+#           cwd /sandbox/work/<alias> and a new session id, recorded first.
+#   resume  agent-session present and valid, its transcript and work directory exist: no marker needed; exec the agent's
+#           native resume (claude --resume <session id>) with the same cwd.
+#   refuse  partial or inconsistent state, an explicit mode that contradicts the state, or a bad alias: exit nonzero,
+#           message on stderr, agent NOT started. Never falls back to a fresh session.
+#
+# alias: argument, else HN_REPO_ALIAS, else the first line of the ready marker (interface with hn-hydrate; see runbook).
+# Exit codes: 1 refuse (state), 2 usage or bad alias, 3 ready marker not seen in time, 4 agent binary missing,
+#             5 credential form refused. On success this process becomes the agent (exec); it never returns 0.
+# No credential is ever read into a file, echoed or logged: the only value inspected is the FORM (prefix) of
+# ANTHROPIC_API_KEY, which must be an OpenShell placeholder. Messages name variables, never values.
+set -eu
+umask 077
+
+# Test overrides are honoured only with HN_LAUNCH_TEST=1 (so an agent-set variable cannot redirect production paths).
+if [ "${HN_LAUNCH_TEST:-}" = 1 ]; then
+  SB=${HN_SANDBOX_ROOT:-/sandbox}
+  AGENT=${HN_AGENT_BIN:-/usr/local/bin/claude}
+  SEED=${HN_SETTINGS_SEED:-/usr/share/hn/agent/claude-settings-seed.json}
+else
+  SB=/sandbox
+  AGENT=/usr/local/bin/claude
+  SEED=/usr/share/hn/agent/claude-settings-seed.json
+fi
+STATE=$SB/.hn
+READY=$STATE/ready
+SESSION=$STATE/agent-session
+WORK=$SB/work
+CFG=$SB/.claude
+TIMEOUT=${HN_READY_TIMEOUT:-120}
+POLL=${HN_READY_POLL:-1}
+
+say() { printf 'hn-launch: %s\n' "$*" >&2; }
+refuse() { say "refused: $1; agent not started"; exit "${2:-1}"; }
+
+case $TIMEOUT in '' | *[!0-9]*) refuse "HN_READY_TIMEOUT is not a non-negative integer" 2 ;; esac
+case $POLL in '' | *[!0-9]* | 0) refuse "HN_READY_POLL is not a positive integer" 2 ;; esac
+
+REQ=auto
+case ${1:-} in
+fresh | resume | refuse) REQ=$1; shift ;;
+esac
+[ "$#" -le 1 ] || refuse "usage: hn-launch [fresh|resume|refuse] [alias]" 2
+ALIAS=${1:-${HN_REPO_ALIAS:-}}
+
+valid_alias() { # ^[a-z0-9][a-z0-9-]{0,31}$ and no path characters
+  case $1 in '' | -* | *[!a-z0-9-]*) return 1 ;; esac
+  [ "${#1}" -le 32 ]
+}
+valid_sid() { # lowercase uuid
+  case $1 in *[!0-9a-f-]*) return 1 ;; esac
+  [ "${#1}" -eq 36 ] || return 1
+  case $1 in ????????-????-????-????-????????????) return 0 ;; esac
+  return 1
+}
+
+[ "$REQ" != refuse ] || refuse "explicit refuse mode requested"
+[ -z "$ALIAS" ] || valid_alias "$ALIAS" || refuse "repository alias is not valid (^[a-z0-9][a-z0-9-]{0,31}\$)" 2
+
+# ---- mode from state; an explicit mode must agree with it
+if [ -e "$SESSION" ] || [ -L "$SESSION" ]; then MODE=resume; else MODE=fresh; fi
+if [ "$REQ" != auto ] && [ "$REQ" != "$MODE" ]; then refuse "mode $REQ requested but the state says $MODE"; fi
+
+if [ "$MODE" = resume ]; then
+  [ -f "$SESSION" ] && [ ! -L "$SESSION" ] || refuse "agent-session is not a regular file"
+  SID='' SALIAS=''
+  while IFS='=' read -r k v || [ -n "$k" ]; do
+    case $k in session) SID=$v ;; alias) SALIAS=$v ;; agent) ;; *) refuse "agent-session has an unknown key" ;; esac
+  done <"$SESSION"
+  valid_sid "$SID" || refuse "recorded session id is missing or malformed"
+  valid_alias "$SALIAS" || refuse "recorded alias is missing or malformed"
+  [ -z "$ALIAS" ] || [ "$ALIAS" = "$SALIAS" ] || refuse "alias differs from the recorded alias"
+  ALIAS=$SALIAS
+  set -- "$CFG"/projects/*/"$SID".jsonl
+  { [ "$#" -eq 1 ] && [ -f "$1" ]; } || refuse "transcript for the recorded session is missing or not unique"
+else
+  # ---- fresh: bounded wait for the ready marker; the main process exists at create, the repo arrives afterwards
+  waited=0
+  while [ ! -f "$READY" ] || [ -L "$READY" ]; do
+    if [ "$waited" -ge "$TIMEOUT" ]; then refuse "ready marker not present after ${TIMEOUT}s" 3; fi
+    sleep "$POLL"
+    waited=$((waited + POLL))
+  done
+  MARK=
+  IFS= read -r MARK <"$READY" || true
+  if [ -z "$ALIAS" ]; then ALIAS=$MARK; fi
+  valid_alias "$ALIAS" || refuse "no valid repository alias (argument, HN_REPO_ALIAS or marker first line)" 2
+  [ -z "$MARK" ] || [ "$MARK" = "$ALIAS" ] || refuse "alias differs from the ready marker"
+  SID=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || true)
+  valid_sid "$SID" || refuse "could not obtain a session id"
+fi
+
+CWD=$WORK/$ALIAS
+{ [ -d "$CWD" ] && [ ! -L "$CWD" ]; } || refuse "work directory for the alias is missing"
+[ -x "$AGENT" ] && [ -f "$AGENT" ] || refuse "agent binary is not executable" 4
+
+# ---- credential FORM (never the value): only an OpenShell placeholder may be present
+pp="openshell"; pp="$pp:resolve:" # assembled: never literal in an agent-readable file
+case ${ANTHROPIC_API_KEY:-} in
+'') refuse "ANTHROPIC_API_KEY is absent; expected an OpenShell placeholder" 5 ;;
+*sk-ant-*) refuse "ANTHROPIC_API_KEY looks like a real key (a real key must never enter the sandbox)" 5 ;;
+esac
+# required shape: <prefix>env:v<digits>_ANTHROPIC_API_KEY
+rest=${ANTHROPIC_API_KEY#"${pp}env:v"}
+[ "$rest" != "$ANTHROPIC_API_KEY" ] || refuse "ANTHROPIC_API_KEY is not an OpenShell placeholder (a real key must never enter the sandbox)" 5
+case ${rest%%_*} in '' | *[!0-9]*) refuse "placeholder version is not numeric" 5 ;; esac
+[ "${rest#*_}" = ANTHROPIC_API_KEY ] || refuse "placeholder does not name ANTHROPIC_API_KEY" 5
+unset rest
+case $ANTHROPIC_API_KEY in *[!A-Za-z0-9:_.-]*) refuse "placeholder has unexpected characters" 5 ;; esac
+AT=$(printf %s "$ANTHROPIC_API_KEY" | tail -c 20)
+# No Bearer-capable credential source may reach the agent: only the placeholder (sent as x-api-key).
+unset CLAUDE_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN
+# Plain resume only: no automatic resubmission of an interrupted turn.
+unset CLAUDE_CODE_RESUME_INTERRUPTED_TURN CLAUDE_CODE_RESUME_PROMPT CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS
+for v in $(env | sed -n 's/^\(CLAUDE_CODE_RESUME_[A-Z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+# Git must not trace credentials into agent-visible output (#27).
+unset GIT_TRACE GIT_TRACE_CURL GIT_TRACE_PACKET GIT_TRACE_REDACT GIT_CURL_VERBOSE
+
+mkdir -p "$STATE" "$CFG" "$SB/tmp" 2>/dev/null || refuse "cannot create state directories"
+# Settings seed (non-enforcing defaults for the user layer; the enforced baseline is the managed-settings file).
+if [ ! -e "$CFG/settings.json" ] && [ -f "$SEED" ]; then cp "$SEED" "$CFG/settings.json.tmp" && mv "$CFG/settings.json.tmp" "$CFG/settings.json"; fi
+# First-run state so the TUI does not block: onboarding done, folder trust, placeholder tail approved. Rewritten each launch
+# (a new provider revision changes the placeholder tail). Transcripts live in projects/*.jsonl and are not touched.
+# A JSON merge is impractical in POSIX sh without jq/python (not in the image). Instead: leave the file UNTOUCHED when it already
+# carries onboarding, this folder's trust and the current placeholder tail (so other keys survive restarts); otherwise
+# overwrite it (HYP: keys other than these three are lost, see runbook section 3).
+CJ=$CFG/.claude.json
+if [ -f "$CJ" ] && grep -Fq '"hasCompletedOnboarding": true' "$CJ" && grep -Fq "\"$AT\"" "$CJ" && grep -Fq "\"$CWD\"" "$CJ"; then
+  :
+else
+  printf '{"hasCompletedOnboarding": true, "customApiKeyResponses": {"approved": ["%s"], "rejected": []}, "projects": {"%s": {"hasTrustDialogAccepted": true}}}\n' "$AT" "$CWD" >"$CJ.tmp"
+  mv "$CJ.tmp" "$CJ"
+  cp "$CJ" "$SB/.claude.json.tmp" && mv "$SB/.claude.json.tmp" "$SB/.claude.json"
+fi
+unset AT
+
+if [ "$MODE" = fresh ]; then
+  printf 'session=%s\nalias=%s\nagent=claude\n' "$SID" "$ALIAS" >"$SESSION.tmp" && mv "$SESSION.tmp" "$SESSION"
+fi
+
+export HOME="$SB" CLAUDE_CONFIG_DIR="$CFG" TMPDIR="${TMPDIR:-/tmp}" GIT_TERMINAL_PROMPT=0 LANG="${LANG:-C.UTF-8}" \
+  DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+cd "$CWD"
+say "starting agent mode=$MODE alias=$ALIAS"
+# Flagless launch by decision (daily-development agent): no --bare, --tools or --model restrictions (HYP; runbook section 5).
+if [ "$MODE" = fresh ]; then exec "$AGENT" --session-id "$SID"; fi
+exec "$AGENT" --resume "$SID"
