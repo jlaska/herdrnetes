@@ -9,8 +9,8 @@
 #   survives) | 130 on SIGINT (user cancel: released). Everything but 3/2/HUP/TERM releases the Herdr resume.
 #
 # Credential/env allowlist (names only; values come from the KEY=VALUE file HN_ATTACH_CRED_FILE, parsed, never sourced):
-ALLOW="OPENSHELL_OIDC_CLIENT_SECRET OPENSHELL_GATEWAY OPENSHELL_WORKSPACE OPENSHELL_SYSTEM_GATEWAY_DIR"
-# HN_ATTACH_MTLS_DIR (optional, path, not secret) is symlinked to the gateway's mtls dir in the tmpfs XDG config.
+ALLOW="OPENSHELL_OIDC_CLIENT_SECRET OPENSHELL_GATEWAY OPENSHELL_WORKSPACE OPENSHELL_SYSTEM_GATEWAY_DIR HN_ATTACH_MTLS_DIR"
+# HN_ATTACH_MTLS_DIR (optional, path, not secret; accepted from the file or the environment, same set as credcheck) is symlinked to the gateway's mtls dir in the tmpfs XDG config.
 # Deliberately NOT allowed: OPENSHELL_GATEWAY_INSECURE (TLS off), OPENSHELL_GATEWAY_ENDPOINT (bypasses metadata).
 # The secret is never in hn-attach's own env or argv. It is in the env of the openshell child (and of its ssh /
 # ssh-proxy children); the OpenShell SESSION TOKEN (not the secret) is visible in ssh/ssh-proxy argv (SECURITY-PREREQS 9.2).

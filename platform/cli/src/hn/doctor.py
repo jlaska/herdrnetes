@@ -123,6 +123,36 @@ def _credential_check(local: Runner, root: Path) -> Check:
     return Check("credential", status, f"credcheck meta rc={res.rc}: {meaning}")  # its output is never echoed
 
 
+def allowlist_keys(credcheck_text: str, hn_attach_text: str) -> tuple[set[str], set[str]] | None:
+    """(keys credcheck accepts, keys hn-attach exports from the credential file); None if either is not recognisable.
+
+    Read as text, never executed: unlike `_credential_check` this runs nothing from the checkout.
+    """
+    cc = re.search(r"^ALLOWED = \(([^)]*)\)", credcheck_text, re.M)
+    ha = re.search(r'^ALLOW="([^"]+)"', hn_attach_text, re.M)
+    if not cc or not ha:
+        return None
+    return set(re.findall(r'"([A-Z][A-Z0-9_]*)"', cc.group(1))), set(ha.group(1).split())
+
+
+def _allowlist_check(root: Path) -> Check:
+    """#114 m9: a key credcheck accepts but hn-attach ignores is silently dropped at runtime."""
+    attach = root / "platform" / "attach"
+    try:
+        keys = allowlist_keys((attach / "credcheck").read_text(encoding="utf-8"), (attach / "hn-attach").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return Check("allowlist", UNKNOWN, f"credcheck or hn-attach not readable under {root} (use --repo-root)")
+    if keys is None:
+        return Check("allowlist", UNKNOWN, "could not recognise the credcheck ALLOWED or hn-attach ALLOW list")
+    accepted, exported = keys
+    ignored, unvalidated = sorted(accepted - exported), sorted(exported - accepted)
+    if ignored:
+        return Check("allowlist", PROBLEM, f"credcheck accepts {', '.join(ignored)} but hn-attach ignores it (a value in the file is silently dropped)")
+    if unvalidated:
+        return Check("allowlist", WARN, f"hn-attach exports {', '.join(unvalidated)} but credcheck rejects it (the file would fail validation)")
+    return Check("allowlist", OK, f"credcheck and hn-attach agree on {len(accepted)} credential-file keys")
+
+
 def _image_check(cfg: Config, root: Path) -> Check:
     if not cfg.agent_image:
         return Check("image", SKIP, "images.agent is not configured")
@@ -171,7 +201,7 @@ def _herdr_check(ctx: Context) -> Check:
 
 
 def run_checks(ctx: Context, root: Path, local: Runner) -> list[Check]:
-    return [*_config_check(ctx.cfg), _workspace_check(ctx.cfg), _credential_check(local, root), _image_check(ctx.cfg, root),
+    return [*_config_check(ctx.cfg), _workspace_check(ctx.cfg), _credential_check(local, root), _allowlist_check(root), _image_check(ctx.cfg, root),
             _gateway_check(ctx), _herdr_check(ctx)]
 
 

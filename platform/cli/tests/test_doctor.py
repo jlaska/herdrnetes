@@ -44,9 +44,10 @@ def meta(days: int | None) -> str:
 def repo_root(tmp: Path, *, days: int | None = 90, lock: str | None = None) -> Path:
     (tmp / "deploy").mkdir(exist_ok=True)
     (tmp / "platform" / "attach").mkdir(parents=True, exist_ok=True)
-    link = tmp / "platform" / "attach" / "credcheck"
-    if not link.exists():
-        link.symlink_to(ROOT / "platform" / "attach" / "credcheck")
+    for f in ("credcheck", "hn-attach"):
+        link = tmp / "platform" / "attach" / f
+        if not link.exists():
+            link.symlink_to(ROOT / "platform" / "attach" / f)
     (tmp / "deploy" / "credential-meta.yaml").write_text(meta(days), encoding="utf-8")
     (tmp / "deploy" / "images.lock.yaml").write_text(lock if lock is not None else LOCK % (AGENT_HEX, "published", "1" * 64), encoding="utf-8")
     return tmp
@@ -79,7 +80,7 @@ def test_all_ok_exits_zero_and_makes_no_mutating_call(tmp_path: Path) -> None:
            "git": {"user_name": "A B", "user_email": "1+x@users.noreply.github.com"}}
     checks, code, runner, local = run(tmp_path, cfg_over=cfg)
     got = by(checks)
-    assert {n: c.status for n, c in got.items()} == {"config": "ok", "workspace": "ok", "credential": "ok", "image": "ok",
+    assert {n: c.status for n, c in got.items()} == {"config": "ok", "workspace": "ok", "credential": "ok", "allowlist": "ok", "image": "ok",
                                                       "gateway": "ok", "herdr": "ok"}, got
     assert code == 0
     assert runner.calls and runner.mutating_count == 0
@@ -173,7 +174,7 @@ def test_main_doctor_json_and_text_through_the_cli_entry(tmp_path: Path, capsys:
     code = main(["doctor", "--json", "--repo-root", str(repo_root(tmp_path))], ctx=ctx)
     d = json.loads(capsys.readouterr().out)
     assert code == 8 and d["schema_version"] == 1 and [c["name"] for c in d["checks"]] == [
-        "config", "workspace", "credential", "image", "gateway", "herdr"]  # warn: config lacks [git]; skip: no credential file
+        "config", "workspace", "credential", "allowlist", "image", "gateway", "herdr"]  # warn: config lacks [git]; skip: no credential file
     assert main(["doctor", "--repo-root", str(tmp_path / "x")], ctx=ctx) == 5  # no lock, no credcheck: unknown wins
     assert "doctor:" in capsys.readouterr().out and rc.UNKNOWN == 5 and sys.version_info >= (3, 11)
 
@@ -195,3 +196,30 @@ def test_credcheck_is_run_isolated(tmp_path: Path) -> None:
     assert local.calls[0][1] == "-I"
     env = doctor._minimal_env()
     assert set(env) <= {"PATH", "LANG"}
+
+
+def test_allowlist_consistency_positive_and_negative_controls(tmp_path: Path) -> None:
+    assert by(run(tmp_path)[0])["allowlist"].status == "ok"
+    root = repo_root(_sub(tmp_path, "drift"))
+    (root / "platform" / "attach" / "hn-attach").unlink()
+    text = (ROOT / "platform" / "attach" / "hn-attach").read_text()
+    (root / "platform" / "attach" / "hn-attach").write_text(text.replace(" HN_ATTACH_MTLS_DIR\"", "\"", 1), encoding="utf-8")
+    checks, code, _, _ = run(tmp_path, root=root)
+    c = by(checks)["allowlist"]
+    assert c.status == "problem" and "HN_ATTACH_MTLS_DIR" in c.detail and "ignores" in c.detail and code == 8
+    (root / "platform" / "attach" / "hn-attach").write_text("#!/bin/sh\n", encoding="utf-8")
+    assert by(run(tmp_path, root=root)[0])["allowlist"].status == "unknown"
+
+
+def test_allowlist_keys_reports_the_reverse_direction_as_a_warning(tmp_path: Path) -> None:
+    root = repo_root(_sub(tmp_path, "rev"))
+    (root / "platform" / "attach" / "hn-attach").unlink()
+    text = (ROOT / "platform" / "attach" / "hn-attach").read_text()
+    (root / "platform" / "attach" / "hn-attach").write_text(text.replace('HN_ATTACH_MTLS_DIR"', 'HN_ATTACH_MTLS_DIR OPENSHELL_EXTRA"', 1), encoding="utf-8")
+    c = by(run(tmp_path, root=root)[0])["allowlist"]
+    assert c.status == "warn" and "OPENSHELL_EXTRA" in c.detail
+
+
+def _sub(tmp: Path, name: str) -> Path:
+    (tmp / name).mkdir()
+    return tmp / name

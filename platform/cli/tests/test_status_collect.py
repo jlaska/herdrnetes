@@ -102,7 +102,7 @@ def test_orphan_registration_is_a_row() -> None:
     assert r["phase"] == "missing" and r["registered"] and not r["healthy"]
 
 
-@pytest.mark.parametrize(("rc", "word"), [(13, "auth_failed"), (11, "identity"), (10, "window")])
+@pytest.mark.parametrize(("rc", "word"), [(13, "auth_failed"), (11, "identity"), (10, "exited"), (12, "retries")])
 def test_attach_rc_surfaced(rc: int, word: str) -> None:
     w = healthy_world()
     w.attach_state[B] = json.dumps({"last_rc": rc, "input_ready": None})
@@ -246,7 +246,7 @@ def test_remote_access_uses_ssh_and_kubectl_failure_is_informational() -> None:
 
     def h(argv):  # type: ignore[no-untyped-def]
         if argv[0] == "ssh":
-            assert argv[1:5] == ["-T", "-o", "BatchMode=yes", "herdr-host"] and argv[5] == "cat"
+            assert argv[1:5] == ["-T", "-o", "BatchMode=yes", "herdr-host"] and argv[5] in ("cat", "herdr")
             return w.handle(["kubectl", "exec", "--", *argv[5:]])
         if argv[0] == "kubectl":
             return Result(1, "", "no kubectl here")
@@ -379,3 +379,62 @@ def test_table_output_is_sanitized_and_json_is_escaped(monkeypatch: pytest.Monke
     assert "bad x?[2Jy?" in table.getvalue()
     status.run_status(ctx, json=True, out=js)  # JSON escapes control characters itself (control)
     assert "\x1b" not in js.getvalue() and json.loads(js.getvalue())["sandboxes"][0]["problems"] == [f"bad {evil}"]
+
+
+# ---- #16: restore_error and missing agents, outside the readiness probe (API pane list, not session.json)
+
+
+def pane_list(*panes: dict) -> str:  # type: ignore[type-arg]
+    return json.dumps({"id": "x", "result": {"type": "pane_list", "panes": list(panes)}})
+
+
+def test_restore_error_on_a_sandbox_pane_is_a_named_row_problem() -> None:
+    w = healthy_world()
+    w.pane_list_json = pane_list({"pane_id": "w_1-1", "label": A, "restore_error": "Saved directory is unavailable."},
+                                 {"pane_id": "w_1-2", "label": B})
+    ctx, runner, repo = make(w)
+    doc = status.collect(ctx, repo=repo)
+    assert validate(doc, schema()) == [] and not doc["healthy"]
+    assert any("restore_error" in p for p in rows(doc)[A]["problems"]) and rows(doc)[B]["healthy"]
+    assert runner.mutating_count == 0
+
+
+def test_unlabelled_restore_error_is_a_herdr_level_problem() -> None:
+    w = healthy_world()
+    w.pane_list_json = pane_list({"pane_id": "w_1-1", "label": A}, {"pane_id": "w_1-2", "label": B},
+                                 {"pane_id": "w_1-3", "restore_error": "Could not start the saved shell"})
+    ctx, _, repo = make(w)
+    doc = status.collect(ctx, repo=repo)
+    assert not doc["healthy"] and all("herdr: pane (unlabelled) restore_error" in r["problems"][0] for r in doc["sandboxes"])
+
+
+def test_registered_agent_pane_missing_from_live_herdr() -> None:
+    w = healthy_world()
+    w.pane_list_json = pane_list({"pane_id": "w_1-2", "label": B})
+    ctx, _, repo = make(w)
+    doc = status.collect(ctx, repo=repo)
+    assert any("missing from the live Herdr" in p for p in rows(doc)[A]["problems"]) and rows(doc)[B]["healthy"]
+
+
+def test_negative_control_clean_pane_list_is_healthy() -> None:
+    ctx, _, repo = make(healthy_world())
+    assert status.collect(ctx, repo=repo)["healthy"]
+
+
+@pytest.mark.parametrize("kw", [{"pane_list_rc": 1}, {"pane_list_json": "not json"},
+                                {"pane_list_json": '{"result": {"panes": 3}}'}])
+def test_refused_or_malformed_pane_list_is_unknown_not_healthy(kw: dict) -> None:  # type: ignore[type-arg]
+    w = healthy_world()
+    for k, v in kw.items():
+        setattr(w, k, v)
+    rc, out = run(w, False)
+    assert rc == 5 and ("restore state unknown" in out or "pane list unparseable" in out)
+
+
+def test_herdr_supplied_restore_error_text_cannot_change_the_exit_code() -> None:
+    w = healthy_world()
+    w.pane_list_json = pane_list({"pane_id": "w_1-1", "label": A, "restore_error": "unknown unreadable malformed unparseable"},
+                                 {"pane_id": "w_1-2", "label": B})
+    rc, out = run(w, False)
+    assert rc == 8 and "restore_error" in out
+    assert not status.is_unknown("pane restore_error: unknown") and status.is_unknown("herdr pane list unreadable (rc 1)")

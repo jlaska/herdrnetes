@@ -17,6 +17,17 @@ One row per platform sandbox in the configured gateway workspace (names matching
 
 The `herdr:` lines report Herdr pod and StatefulSet readiness, restart count, and the last `persist.restore` outcome from the server log. These come from outside Herdr's readiness probe (`herdr status server`), so a Ready pod can still show a restore problem (FIND-021, #16). The `herdr:` problems also mark every row unhealthy.
 
+### Restore state (#16)
+
+**Decision (#16): the result goes to `hn status` output** (named problem rows and exit 8/5), not to an alert or the readiness probe. `hn status` runs `herdr pane list` (a read verb in the mutation classifier) and reports:
+
+- a pane carrying `restore_error`: a problem on the sandbox row when the pane `label` is that sandbox's name, otherwise a `herdr:` problem naming the pane (which marks every row);
+- a registered pane (from `session.json`) with no live pane labelled with the sandbox name: "registered agent pane missing from the live Herdr (not restored; hn-attach is not running)".
+
+`restore_error` is runtime API state, not `session.json` state. In Herdr v0.9.5 it is a field of the API `PaneInfo` (`src/api/schema/panes.rs:460`), set when a saved directory or shell cannot be restored (`src/persist/restore.rs:443-450`, `src/app/agent_resume.rs:260,291`) and copied at `src/app/creation.rs:352`; the persisted `PaneSnapshot` (`src/persist/snapshot.rs:100-113`) has no such field. The pane list is `PaneList { panes }` (`src/api/schema/response.rs:120`). Pinned source: herdrdev/herdr commit 2ecf19a92fc3a7fff75b6ce3655ef04f4625ec01.
+
+If the pane list cannot be read (a failed or refused call, for example `herdr.access = remote` through an sshd sidecar shim that allows only a restricted command set, or a changed output shape), `hn status` reports `herdr pane list unreadable/unparseable: restore state unknown`, never healthy, and exits 5. The access path may change with the provisioner design (ADR-0003, proposed, not accepted). Text supplied by Herdr after `restore_error:` is never used to classify a problem, so it cannot change the exit code.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -26,7 +37,7 @@ The `herdr:` lines report Herdr pod and StatefulSet readiness, restart count, an
 | 6 | the gateway list or get failed |
 | 8 | at least one named row is determined unhealthy: missing registration, cross-wired pane, stale identity, hn-attach rc 10/11/12/13, phase not Ready, unknown work state, input not ready |
 
-Codes 5 and 6 follow `platform/contract/exit-codes.md`; 8 is proposed there for workstream A to record. Code 7 (partial failure) is deliberately not reused.
+Codes 5, 6 and 8 are recorded in `platform/contract/exit-codes.md`; per-code cause and next step are in the [troubleshooting runbook](troubleshooting.md). Code 7 (partial failure) is deliberately not reused.
 
 ## Problem meanings and responses
 
@@ -37,6 +48,9 @@ Codes 5 and 6 follow `platform/contract/exit-codes.md`; 8 is proposed there for 
 | registration identity differs | the sandbox restarted or was replaced; `hn attach <name>` after checking the sandbox |
 | last hn-attach rc 13 (`auth_failed`) | gateway login failed; check the credential Secret and rotation runbook (#119); no silent retry |
 | work state unknown | the probe could not run (sandbox not Ready or exec unreachable); treat as at risk; do not delete |
+| pane restore_error | the pane's saved directory or shell was not restored; restore the directory and restart the session; do not recreate the agent by hand |
+| registered agent pane missing from the live Herdr | the saved layout did not bring the pane back; check `herdr restore outcome`, then `hn attach <name>` |
+| herdr pane list unreadable | restore state unknown; fix Herdr access (see above) and re-run |
 | herdr restore outcome unsupported_version / parse_error / read_error | the saved layout was not restored; see `rollback.md` |
 
 ## Not determined by `hn status`
@@ -55,6 +69,9 @@ It relies on the pane `label` being the sandbox name (workstream E's `hn create`
 - Herdr pod paths: `/home/herdr/.config/herdr/session.json`, `herdr-server.log` beside it (overridable via `StatusPaths`).
 - hn-attach writes `/run/hn-attach/<sandbox>.json` with `{"last_rc": int|null, "input_ready": bool|null}`; a missing file reads as "not recorded".
 - Cross-wire rule: a pane whose `label` names a sandbox other than the one it is registered to, or whose registered start time equals another sandbox's. The label convention must be set by `hn create`.
+
+- HYP: the `herdr pane list` JSON envelope is `{"result": {"panes": [...]}}` and each pane's `label` is the sandbox name set by `hn create` (assumed from the `result.pane` shape `Herdr.open_pane` already reads); not live-verified. `restore_error` as a `PaneInfo` field is source-verified (above).
+- HYP: an agent pane whose process is not running is derived only from absence of the labelled pane; `agent` / `agent_status` of a present pane are not used (hn-attach reports `--state idle`).
 
 ## Live validation
 

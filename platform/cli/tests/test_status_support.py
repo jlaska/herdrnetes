@@ -88,10 +88,21 @@ class World:
     attach_state: dict[str, str] = field(default_factory=dict)
     server_log: str | None = 'event="persist.restore" outcome="ok"\n'
     gateway_rc: int = 0
+    pane_list_json: str | None = None  # None: derived from the session (every labelled pane live, no restore error)
+    pane_list_rc: int = 0
 
     def __post_init__(self) -> None:
         if self.session_json is None:
             self.session_json = session([(A, MS[A], A), (B, MS[B], B)])
+
+    def derived_pane_list(self) -> str:
+        try:
+            workspaces = json.loads(self.session_json or "{}").get("workspaces", [])
+        except ValueError:
+            workspaces = []
+        panes = [{"pane_id": f"w_1-{i}", "label": p.get("label")}
+                 for ws in workspaces for t in ws["tabs"] for i, p in enumerate(t["panes"].values())]
+        return json.dumps({"id": "x", "result": {"type": "pane_list", "panes": panes}})
 
     def handle(self, argv: Sequence[str]) -> Result:
         a = list(argv)
@@ -108,6 +119,8 @@ class World:
             return Result(1, "", "not found")
         if a[0] == "kubectl" and "get" in a:
             return Result(0, self.pod_json if "pod" in a else self.sts_json, "")
+        if a[0] == "kubectl" and "exec" in a and a[-3:] == ["herdr", "pane", "list"]:
+            return Result(self.pane_list_rc, self.pane_list_json or self.derived_pane_list(), "")
         if a[0] == "kubectl" and "exec" in a:
             path = a[-1]
             if path.endswith("session.json"):

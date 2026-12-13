@@ -169,6 +169,9 @@ def _kubectl_exec(st: dict[str, Any], argv: list[str], commit: Any) -> Handled |
         if remote[1] == SERVER_LOG_PATH:
             return "exec-herdr-0-server-log", "world", {}, None
         return None
+    if remote == ["herdr", "pane", "list"]:  # read-only; the live panes with their labels (no restore_error in the world)
+        panes = [{"pane_id": f"{w['id']}:p{p['num']}", "label": p["label"]} for w in st["workspaces"] for p in w["panes"].values()]
+        return "exec-herdr-0-pane-list", "world", {"PANES": json.dumps(panes)}, None
     if remote[:2] == ["herdr", "workspace"] and remote[2:3] == ["create"] and "--label" in remote:
         label = remote[remote.index("--label") + 1]
         n = len(st["workspaces"]) + 2  # w1 is the recorded default workspace
