@@ -85,11 +85,13 @@ def check(runbook: str, roadmap: str) -> list[str]:
         if d["result"] not in ALLOWED_RESULTS or re.search(r"PASS", d["result"], re.I):
             errs.append(f"{sid}: result {d['result']!r} is not an unrun state (no PASS in the committed runbook)")
     cov: dict[int, tuple[str, list[str], list[str]]] = {}
+    modes: dict[int, str] = {}
     for r in table_after(runbook, "## Definition-of-done coverage"):
         if len(r) != 5 or not r[0].isdigit():
             errs.append(f"coverage row malformed: {r[:2]}")
             continue
         cov[int(r[0])] = (r[1], ids(r[2]), ids(r[3]))
+        modes[int(r[0])] = r[4]
     if [cov[k][0] for k in sorted(cov)] != titles:
         have = [v[0] for v in cov.values()]
         errs.append(f"coverage titles differ from the roadmap; missing: {[t for t in titles if t not in have]}")
@@ -100,6 +102,8 @@ def check(runbook: str, roadmap: str) -> list[str]:
             continue
         if not row[1]:
             errs.append(f"item {n} ({title}) lists no step")
+        if not re.search(r"live|ref|owner|offline", modes[n], re.I):
+            errs.append(f"item {n} ({title}): mode must declare live, reference, owner or offline: {modes[n]!r}")
         for sid in row[1]:
             if sid not in steps:
                 errs.append(f"item {n} lists unknown step {sid}")
@@ -129,7 +133,11 @@ def test_runbook_states_the_decided_basis_and_failure_rules() -> None:
     rows = table_after(t, "## Step table")
     assert [r[0] for r in rows if r[6] == "disposition"] == ["S46"]
     prov = {r[0] for r in rows if "PROVISIONAL" in r[3]}
-    assert {"S20", "S22", "S24", "S36"} <= prov
+    hn_steps = {"S20", "S22", "S23", "S24", "S33", "S34", "S35", "S36", "S40", "S50", "S51", "S53", "S54"}
+    assert hn_steps <= prov, sorted(hn_steps - prov)
+    cov = table_after(t, "## Definition-of-done coverage")
+    assert "PROVISIONAL" in next(r for r in cov if r[0] == "10")[4]
+    assert "PROVISIONAL" in t.split("## Step table", 1)[0]
 
 
 def test_template_has_the_required_sections_and_does_not_reuse_the_smoke_token() -> None:
@@ -160,9 +168,11 @@ def test_neg_runbook_missing_an_item_fails() -> None:
 
 def test_neg_roadmap_with_an_extra_item_fails() -> None:
     rb, rm = _good()
-    marker = "- [ ] **Evidence discipline.**"
-    assert marker in rm
-    assert check(rb, rm.replace(marker, "- [ ] **A brand new item.** text\n" + marker))
+    sec = rm.index("## Definition of MVP done")
+    first = re.search(r"^- \[[ xX]\] \*\*", rm[sec:], re.M)
+    assert first
+    at = sec + first.start()
+    assert any("coverage" in e for e in check(rb, rm[:at] + "- [x] **A brand new item.** text\n" + rm[at:]))
 
 
 def test_neg_step_without_command_fails() -> None:
@@ -192,9 +202,24 @@ def test_neg_step_marked_pass_fails() -> None:
     assert any("S01" in e and "PASS" in e for e in check(rb.replace(row, row[: -len(NOT_STARTED + " |")] + "PASS |"), rm))
 
 
-def test_neg_item_with_no_step_fails() -> None:
+def test_neg_coverage_cites_a_missing_step_fails() -> None:
     rb, rm = _good()
-    assert any("S05" in e or "item 13" in e for e in check(_drop_row(rb, "| S05 |"), rm))
+    assert any("unknown step S05" in e for e in check(_drop_row(rb, "| S05 |"), rm))
+
+
+def test_neg_item_referenced_by_no_step_fails() -> None:
+    rb, rm = _good()
+    row = next(ln for ln in rb.splitlines() if ln.startswith("| S05 |"))
+    cells = row.split("|")
+    cells[2] = " 14 "
+    errs = check(rb.replace(row, "|".join(cells)), rm)
+    assert any("item 13" in e and "referenced by no step" in e for e in errs)
+
+
+def test_neg_coverage_row_without_declared_mode_fails() -> None:
+    rb, rm = _good()
+    assert "| ACC-04-extensibility-ref | by reference |" in rb
+    assert any("item 2" in e and "mode" in e for e in check(rb.replace("| ACC-04-extensibility-ref | by reference |", "| ACC-04-extensibility-ref |  |"), rm))
 
 
 def test_neg_empty_documents_fail() -> None:
