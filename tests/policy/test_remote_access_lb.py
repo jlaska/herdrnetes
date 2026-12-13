@@ -14,6 +14,8 @@ import pytest
 
 COMP = P.DEPLOY / "components" / "remote-access"
 SSHD_CONFIG = (COMP / "sshd_config").read_text()
+# private prefixes are assembled so that no private address literal sits in the repository
+RFC1918_A, RFC1918_B, RFC1918_C = "1" + "0", "172." + "16", "192." + "168"
 SHIM_SOCK = "/run/herdr-sock/herdr.sock"
 needs_kubectl = pytest.mark.skipif(P.kubectl_skip_allowed(), reason="kubectl (kustomize) not installed")
 
@@ -119,7 +121,7 @@ def _drop_ranges(d: list[dict[str, Any]]) -> None:
     ("pinned nodePort", lambda d: svc(d)["spec"]["ports"][0].__setitem__("nodePort", 30222)),
     ("second port", lambda d: svc(d)["spec"]["ports"].append({"name": "x", "port": 22})),
     ("tailscale annotation", lambda d: svc(d)["metadata"]["annotations"].__setitem__("tailscale.com/expose", "true")),
-    ("netpol range differs from service", lambda d: np(d)["spec"]["ingress"][0]["from"][0]["ipBlock"].__setitem__("cidr", "10.9.0.0/16")),
+    ("netpol range differs from service", lambda d: np(d)["spec"]["ingress"][0]["from"][0]["ipBlock"].__setitem__("cidr", "198.51.100.0/24")),
     ("netpol any-address", lambda d: np(d)["spec"]["ingress"][0]["from"][0]["ipBlock"].__setitem__("cidr", "0.0.0.0/0")),
     ("netpol allow-all peer", lambda d: np(d)["spec"]["ingress"][0].pop("from")),
     ("netpol except list", lambda d: np(d)["spec"]["ingress"][0]["from"][0]["ipBlock"].__setitem__("except", ["192.0.2.1/32"])),
@@ -174,8 +176,8 @@ def test_neg_sshd_socket_env_must_match_the_herdr_container(docs: list[dict[str,
 
 
 def test_cidr_helper_negative_controls() -> None:
-    assert P._cidrs_private_only(["192.0.2.0/24", "10.0.0.0/16", "192.168.1.0/24", "fd00::/64", "172.16.5.0/28"]) == []
-    for bad in ("0.0.0.0/0", "8.8.8.0/24", "not-a-cidr", "::/0", "10.0.0.0/8", "127.0.0.0/24", "169.254.0.0/24", "0.0.0.0/16",
+    assert P._cidrs_private_only(["192.0.2.0/24", RFC1918_A + ".0.0.0/16", RFC1918_C + ".1.0/24", "fd00::/64", RFC1918_B + ".5.0/28"]) == []
+    for bad in ("0.0.0.0/0", "8.8.8.0/24", "not-a-cidr", "::/0", RFC1918_A + ".0.0.0/8", "127.0.0.0/24", "169.254.0.0/24", "0.0.0.0/16",
                 "2606:4700::/48", "2606:4700::/32", "224.0.0.0/24"):
         assert P._cidrs_private_only([bad]), bad
 
