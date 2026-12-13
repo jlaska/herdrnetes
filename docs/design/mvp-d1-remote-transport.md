@@ -2,8 +2,14 @@
 
 *Agent-generated (Claude Code); offline research only. No cluster, gateway, network, SSH, overlay-network or credential operation was performed, and nothing here authorizes one.*
 
-**Status:** Proposed (agent recommendation); awaiting owner decision MVP-D1.
+**Status:** Decided: E2 sshd sidecar + X1 private load-balancer Service (owner 2026-12-12). The analysis below is kept as written; the agent recommendation was E1, which was not chosen.
 **Issue:** [#140](https://github.com/jlaska/herdrnetes/issues/140) (parent [#25](https://github.com/jlaska/herdrnetes/issues/25), epic [#126](https://github.com/jlaska/herdrnetes/issues/126)). Requirements: REQ-007, REQ-015, REQ-021. Related: [#141](https://github.com/jlaska/herdrnetes/issues/141) (MVP-D2), [#142](https://github.com/jlaska/herdrnetes/issues/142), [#123](https://github.com/jlaska/herdrnetes/issues/123).
+
+## Owner decision (2026-12-12) (DECIDED)
+
+The owner decided MVP-D1 on #140: **E2, the sshd sidecar** (the optional `deploy/components/remote-access/` component), exposed by **X1, a Service on the cluster's existing private load-balancer pool**. Clients are **LAN-only**, and the owner states the pool is **private by construction** (not publicly routed). No Tailscale or overlay dependency. Base manifests carry no transport. The agent recommendation in Section 6 was E1 (sshd in the Herdr container); it is retained as the recommendation not chosen, and E1's recorded losses and the sidecar's partial isolation (Section 3.2, Section 6) describe the trade the owner accepted. The answers to the record's open questions are in Section 9. This decision grants no live permission: the live steps of #25 each need a separate owner authorization.
+
+Because MVP-D2 was decided as option B (in-pod provisioner; ADR-0003 is being drafted and is not accepted), day-to-day pane operations no longer need to traverse SSH from the client. The sidecar's verb allow-list is **not** finalized here; ADR-0003's design owns it.
 
 **Supersession.** This record supersedes the research document of PR #129 ([docs/research/remote-access-options.md](../research/remote-access-options.md)) as the MVP-D1 record. That document is retained as research input, with a header note and no other change. In it and in PR #132 (a sidecar component) and PR #130 (design of record, section 5 decision 7, "Tailscale SSH sidecar first"), an sshd sidecar and Tailscale are **candidates, not defaults**. Nothing in this repository has selected a transport until the owner records MVP-D1. Decision 7, REQ-007, #25 and the roadmap are updated only after that record (Section 9).
 
@@ -192,10 +198,10 @@ Rehearsals (offline, local container, no cluster): the prompt-path test with the
 **Decision MVP-D1 (owner):** adopt the recommendation (E1 plus X1), choose E2, E3 or an exposure from Section 3, or give another instruction. The owner records it on #140. After that, in follow-up PRs under #140 (not by rewriting merged history): update design of record decision 7, the REQ-007 text, #25, and the remote-access component of #123/PR #132; mark PR #129's document as historical.
 
 **Open questions that need the owner (facts, not agent-resolvable):**
-1. Do the owner's remote clients (the places `herdr --remote` and `hn` will run) reach the private load balancer pool and the gateway endpoint today, and over which existing path (LAN only, or an already-operated overlay or VPN route)?
-2. Does the owner accept `sshd` in the Herdr image and a host key readable by panes (the E1 trade), or prefer the sidecar's isolation?
-3. Is the load balancer pool private by construction (no public routing)? The record assumes yes (OWNER-CTX).
-4. Who holds the host key and operator keys (owner-sealed; agents never see them).
+1. **Answered (owner, 2026-12-12): clients are LAN-only** and reach the private load-balancer pool. (Original question: do the owner's remote clients (the places `herdr --remote` and `hn` will run) reach the private load balancer pool and the gateway endpoint today, and over which existing path (LAN only, or an already-operated overlay or VPN route)?)
+2. **Answered by the decision: E2** (sidecar chosen). (Original question: does the owner accept `sshd` in the Herdr image and a host key readable by panes (the E1 trade), or prefer the sidecar's isolation?)
+3. **Answered (owner, 2026-12-12): the pool is private by construction** (no public routing). (Original question: is the pool private?)
+4. Key custody: the owner holds the host and operator keys; agents never see them.
 
 **How `sshd` is started (constraint; the final design is an open item for #142 and #25).** The entrypoint ends in `exec env -i ... herdr server`, and #142 makes the server a session leader. `sshd` must be launched **before** that `exec` by a process that is not the server and not inside a pane's session: the entrypoint starts, with `setsid`, a small background loop that waits for `herdr status server` to succeed and then runs `sshd -D`, so `sshd` is reparented to `tini` and is not a descendant of the server or of any pane. Environment: the Section 2.5 contract (its own `HOME`/`XDG_CONFIG_HOME`; no secret values in variables; the host key and authorized keys come from files), and sessions get theirs through `SetEnv`. Constraint for #142: its `setsid` change must not put the `sshd` loop in the server's session. A pane can still signal `sshd` (same uid); that is an accepted E1 loss. HYP until rehearsed.
 
