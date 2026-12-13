@@ -6,6 +6,8 @@
 # binary with a clean environment, and refuses everything else with exit status 255 (a non-255 failure would send the stock client
 # into its install/stop prompt path). This is NOT an authorization boundary: an SSH identity that can run the bridge is equivalent
 # to a shell in the Herdr container (single-operator MVP).
+# TODO(#141, ADR-0003 draft): whether client-side `hn` pane verbs must pass this shim is decided by the provisioner design (MVP-D2). The
+# allowlist below is intentionally unchanged: status client|server --json and remote-client-bridge only.
 set -eu
 
 # Fixed paths. Tests rewrite these two marked lines in a COPY of this file; there is no environment override on purpose.

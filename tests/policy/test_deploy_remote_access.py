@@ -124,12 +124,10 @@ def test_neg_component_mutations_are_caught(docs: list[dict[str, Any]], name: st
 @needs_kubectl
 def test_neg_service_and_network_exposure(docs: list[dict[str, Any]]) -> None:
     for mutate in (
-        lambda d: P.one(d, "Service", "herdr-ssh")["spec"].__setitem__("type", "LoadBalancer"),
         lambda d: P.one(d, "Service", "herdr-ssh")["spec"]["ports"].append({"name": "x", "port": 22}),
-        lambda d: P.one(d, "NetworkPolicy", "herdr-remote-access-ingress")["spec"]["ingress"][0]["from"][0].pop("podSelector"),
         lambda d: P.one(d, "NetworkPolicy", "herdr-remote-access-ingress")["spec"]["ingress"][0]["ports"].append({"protocol": "TCP", "port": 22}),
         lambda d: P.one(d, "NetworkPolicy", "herdr-remote-access-ingress")["spec"]["ingress"].append({"ports": [{"protocol": "TCP", "port": 2222}]}),
-        lambda d: P.one(d, "NetworkPolicy", "herdr-remote-access-ingress")["spec"]["ingress"][0].__setitem__("from", [{"ipBlock": {"cidr": "192.0.2.0/24"}}]),
+        lambda d: P.one(d, "Service", "herdr")["spec"].__setitem__("type", "NodePort"),
         lambda d: d.append({"kind": "Ingress", "metadata": {"name": "i"}}),
         lambda d: d.append({"kind": "CustomResourceDefinition", "metadata": {"name": "c"}}),
         lambda d: d.append({"kind": "ClusterRoleBinding", "metadata": {"name": "r"}}),

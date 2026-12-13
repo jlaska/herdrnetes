@@ -1,5 +1,6 @@
-# Production overlay WITH remote access (owner-gated, live; see docs/runbooks/deploy.md). Not referenced by the Argo CD Application
-# until the owner changes its path in an owner-authored commit.
+# Production overlay WITH remote access (owner-gated, live; docs/runbooks/remote-access.md). Not referenced by the Argo CD Application
+# until the owner changes its path in an owner-authored commit. MVP-D1: sshd sidecar on a LoadBalancer Service in the cluster's
+# private pool; no Tailscale or overlay dependency. Every REPLACE-* / 192.0.2.* value below is an owner input (REQ-021).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 # Same namespace as ../prod (a test asserts equality): the namespace transformer must also cover the component's resources.
@@ -13,22 +14,27 @@ images:
     newName: ghcr.io/jlaska/herdrnetes-herdr-sshd
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000002
 patches:
-  # Tailnet exposure through the operator the owner installs separately (hostname and tags per the owner's ACL are set there).
+  # Owner inputs for the Service: the LAN source ranges (CIDRs of the clients' LAN) and the annotation that selects the existing
+  # private load-balancer pool (the annotation key depends on the load-balancer implementation; the owner sets both key and value).
   - target:
       kind: Service
       name: herdr-ssh
     patch: |-
+      - op: replace
+        path: /spec/loadBalancerSourceRanges
+        value:
+          - 192.0.2.0/24
       - op: add
         path: /metadata/annotations
         value:
-          tailscale.com/expose: "true"
+          lb-pool.example.invalid/REPLACE-pool-annotation-key: REPLACE-private-pool-name
+  # The same ranges again for the NetworkPolicy (a test asserts both lists are equal). One `from` entry per range.
   - target:
       kind: NetworkPolicy
       name: herdr-remote-access-ingress
     patch: |-
       - op: replace
-        path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/kubernetes.io~1metadata.name
-        value: REPLACE-proxy-namespace
-      - op: replace
-        path: /spec/ingress/0/from/0/podSelector/matchLabels/app.kubernetes.io~1name
-        value: REPLACE-proxy
+        path: /spec/ingress/0/from
+        value:
+          - ipBlock:
+              cidr: 192.0.2.0/24

@@ -354,27 +354,7 @@ def check_remote_access(docs: list[Doc]) -> list[str]:
         sc = c.get("securityContext") or {}
         if sc.get("runAsUser") != 1000 or sc.get("runAsGroup") != 1000:
             out.append(f"{c['name']}: must run as uid/gid 1000")
-    svc = one(docs, "Service", "herdr-ssh")
-    ports = svc["spec"].get("ports") or []
-    if svc["spec"].get("type") != "ClusterIP" or [p["port"] for p in ports] != [2222]:
-        out.append("herdr-ssh must be a ClusterIP Service exposing only 2222")
-    for s in by_kind(docs, "Service"):
-        if s["spec"].get("type") in ("NodePort", "LoadBalancer"):
-            out.append(f"Service {s['metadata']['name']} type {s['spec']['type']} is not allowed")
-    if by_kind(docs, "Ingress"):
-        out.append("Ingress is not allowed")
-    nps = {d["metadata"]["name"]: d for d in by_kind(docs, "NetworkPolicy")}
-    ing = nps.get("herdr-remote-access-ingress")
-    if not ing or "default-deny-all" not in nps:
-        out.append("ingress allow policy and the base default-deny must both exist")
-    else:
-        rules = ing["spec"].get("ingress") or []
-        ok = len(rules) == 1 and len(rules[0].get("from") or []) == 1
-        ok = ok and {(p["protocol"], p["port"]) for p in rules[0].get("ports") or []} == {("TCP", 2222)}
-        peer = rules[0]["from"][0] if ok else {}
-        ok = ok and "namespaceSelector" in peer and "podSelector" in peer and "ipBlock" not in peer
-        if not ok or ing["spec"].get("egress"):
-            out.append("exactly one ingress allow (TCP/2222 from the proxy pods by namespace+pod selector) is required")
+    out += check_remote_exposure(docs)
     # SSH secret placeholder and no operator install
     ss = one(docs, "SealedSecret", "herdr-ssh")
     if set(ss["spec"]["encryptedData"]) != {"ssh_host_ed25519_key", "authorized_keys"}:
@@ -387,10 +367,71 @@ def check_remote_access(docs: list[Doc]) -> list[str]:
     return out
 
 
+def _cidrs_private_only(cidrs: list[str]) -> list[str]:
+    import ipaddress
+
+    out = []
+    for c in cidrs:
+        try:
+            n = ipaddress.ip_network(c, strict=True)
+        except ValueError:
+            out.append(f"{c!r} is not a CIDR")
+            continue
+        if n.prefixlen == 0 or n.num_addresses > 2**24:
+            out.append(f"{c}: source range is too wide")
+        elif not (n.is_private or n.subnet_of(ipaddress.ip_network("192.0.2.0/24")) or n.subnet_of(ipaddress.ip_network("198.51.100.0/24"))
+                  or n.subnet_of(ipaddress.ip_network("203.0.113.0/24"))):
+            out.append(f"{c}: not a private or documentation range")
+    return out
+
+
+def check_remote_exposure(docs: list[Doc]) -> list[str]:
+    """MVP-D1: a LoadBalancer Service on the private pool, source-restricted by loadBalancerSourceRanges AND a NetworkPolicy ipBlock."""
+    out: list[str] = []
+    svc = one(docs, "Service", "herdr-ssh")["spec"]
+    if svc.get("type") != "LoadBalancer" or [p["port"] for p in svc.get("ports") or []] != [2222]:
+        out.append("herdr-ssh must be a LoadBalancer Service exposing only 2222")
+    if any(p.get("nodePort") for p in svc.get("ports") or []):
+        out.append("herdr-ssh must not pin a nodePort")
+    if svc.get("externalTrafficPolicy") != "Local":
+        out.append("herdr-ssh needs externalTrafficPolicy Local (client source address must survive for the source restriction)")
+    if svc.get("loadBalancerIP") or svc.get("externalIPs"):
+        out.append("herdr-ssh must not set loadBalancerIP or externalIPs (the private pool assigns the address)")
+    ranges = svc.get("loadBalancerSourceRanges") or []
+    if not ranges:
+        out.append("herdr-ssh needs loadBalancerSourceRanges")
+    out += [f"loadBalancerSourceRanges: {m}" for m in _cidrs_private_only(ranges)]
+    for s in by_kind(docs, "Service"):
+        n = s["metadata"]["name"]
+        if s["spec"].get("type") in ("NodePort", "LoadBalancer") and n != "herdr-ssh":
+            out.append(f"Service {n} type {s['spec']['type']} is not allowed")
+        for k in s["metadata"].get("annotations") or {}:
+            if "tailscale" in k.lower():
+                out.append(f"Service {n}: Tailscale annotation {k} is not part of the MVP-D1 transport")
+    if by_kind(docs, "Ingress"):
+        out.append("Ingress is not allowed")
+    nps = {d["metadata"]["name"]: d for d in by_kind(docs, "NetworkPolicy")}
+    ing = nps.get("herdr-remote-access-ingress")
+    if not ing or "default-deny-all" not in nps:
+        return [*out, "ingress allow policy and the base default-deny must both exist"]
+    rules = ing["spec"].get("ingress") or []
+    peers = rules[0].get("from") if len(rules) == 1 else None
+    ok = bool(peers) and {(p["protocol"], p["port"]) for p in rules[0].get("ports") or []} == {("TCP", 2222)}
+    ok = ok and all(set(x) == {"ipBlock"} and set(x["ipBlock"]) == {"cidr"} for x in peers or [])
+    if not ok or ing["spec"].get("egress") or ing["spec"].get("policyTypes") != ["Ingress"]:
+        out.append("exactly one ingress allow (TCP/2222 from ipBlock CIDRs only, no except/selectors) is required")
+    elif sorted(x["ipBlock"]["cidr"] for x in peers) != sorted(ranges):
+        out.append("NetworkPolicy ipBlock CIDRs must equal the Service loadBalancerSourceRanges")
+    return out
+
+
 SSHD_REQUIRED = {
     "Port": "2222", "PasswordAuthentication": "no", "KbdInteractiveAuthentication": "no", "AuthenticationMethods": "publickey",
     "AllowUsers": "herdr", "DisableForwarding": "yes", "PermitOpen": "none", "PermitUserRC": "no", "PermitUserEnvironment": "no",
     "PermitRootLogin": "no", "PermitTTY": "no", "StrictModes": "no", "GatewayPorts": "no", "UsePAM": "no", "LogLevel": "VERBOSE", "MaxSessions": "4",
+    "MaxAuthTries": "3", "PubkeyAuthentication": "yes", "PermitEmptyPasswords": "no", "HostKeyAlgorithms": "ssh-ed25519",
+    "HostKey": "/run/sshd-keys/keys/ssh_host_ed25519_key", "AuthorizedKeysFile": "/run/sshd-keys/keys/authorized_keys",
+    "AllowAgentForwarding": "no", "X11Forwarding": "no", "PermitTunnel": "no",
 }
 
 

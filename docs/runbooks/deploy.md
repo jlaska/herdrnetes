@@ -106,12 +106,11 @@ cases: this step covers a graceful restart only.
 `StrictModes no` is deliberate and asserted by the tests: the key directory is an `emptyDir` whose mount root is world-writable, which StrictModes rejects. The keys are copied by the
 init container into a `0700` subdirectory of a tmpfs, `0600`, owned by the sshd user, and only that user (uid 1000) runs in the pod. Do not "fix" it by re-enabling StrictModes without moving the keys.
 
-## Remote access component (REQ-007; owner-gated, live)
+## Remote access component (REQ-007; MVP-D1; owner-gated, live)
 
-`deploy/overlays/prod-remote` adds the credential-free sshd sidecar. It is **not** referenced by the Application. Enabling it replaces the Herdr
-pod and needs the owner to: accept the proposal in `docs/research/remote-access-options.md` (an SSH identity equals a shell in the Herdr
-container), install the tailnet proxy operator and ACL outside this repository (no operator is installed from here), seal the host key and
-authorized keys into `deploy/components/remote-access/sealedsecret-ssh.yaml` (every `authorized_keys` line must start with `restrict`; the client always uses `ssh -T`, so `PermitTTY no` is set and a PTY request fails), publish the `herdr-sshd` image, and set the proxy namespace and
-labels in `deploy/overlays/prod-remote`. The live validation sequence is section 8 of that research document. (live; needs owner authorization)
+`deploy/overlays/prod-remote` adds the credential-free sshd sidecar, exposed by a `LoadBalancer` Service on the cluster's existing private
+load-balancer pool (owner decision MVP-D1, 2026-12-12; LAN-only clients; no Tailscale or overlay). It is **not** referenced by the
+Application. Enabling it replaces the Herdr pod and needs explicit owner authorization. The owner steps (overlay inputs, sealing the host
+key and `authorized_keys`, client `known_hosts` pinning) and the live checks are in [remote-access.md](remote-access.md). (live; needs owner authorization)
 The server-as-session-leader entrypoint change in that document is not implemented here: until it is rehearsed offline and authorized, the
 stock client shows a default-No restart prompt on each attach and the shim refuses `server stop`.

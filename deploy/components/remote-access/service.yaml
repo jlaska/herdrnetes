@@ -1,5 +1,13 @@
-# ClusterIP Service for the sidecar; port 2222 only. Exposure to a tailnet (annotation of the operator) is added by the
-# overlay that the owner authorizes; no NodePort, no LoadBalancer, no Ingress.
+# MVP-D1 (owner decision 2026-12-12): the sshd sidecar is exposed by a Service of type LoadBalancer on the cluster's EXISTING PRIVATE
+# load-balancer pool, for LAN-only clients. No Tailscale, no overlay, no NodePort, no Ingress, no public address.
+# Everything environment-specific is an overlay input (REQ-021): loadBalancerSourceRanges and the pool-selection annotation are
+# placeholders here and are replaced in deploy/overlays/prod-remote. The placeholder range is a documentation range (RFC 5737).
+#
+# externalTrafficPolicy: Local keeps the client's source address. With Cluster, kube-proxy SNATs LB traffic to a node address, so
+# loadBalancerSourceRanges (enforced by the load balancer or the data path) and the NetworkPolicy ipBlock in networkpolicy.yaml
+# would see node addresses, not clients; the source restriction would then be either ineffective or impossible to state. With one
+# Herdr replica, Local also means only the node that runs the pod answers the LB health check. Whether the CNI evaluates the
+# NetworkPolicy ipBlock against the preserved client address is a live check (docs/runbooks/remote-access.md).
 apiVersion: v1
 kind: Service
 metadata:
@@ -8,7 +16,10 @@ metadata:
     app.kubernetes.io/name: herdr
     app.kubernetes.io/component: remote-access
 spec:
-  type: ClusterIP
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  loadBalancerSourceRanges:
+    - 192.0.2.0/24
   selector:
     app.kubernetes.io/name: herdr
   ports:
