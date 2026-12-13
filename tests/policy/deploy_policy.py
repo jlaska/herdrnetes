@@ -490,12 +490,10 @@ def check_base_identifier_free(text: str) -> list[str]:
     """The rendered base may only carry documented placeholder forms: REPLACE-* tokens, `.invalid` hosts, an all-zero digest."""
     out = scan_text(text)
     for m in re.finditer(r"\b(?:[a-z0-9-]+\.)+(?:io|com|org|net|dev|local|lan|internal|svc)\b", text):
-        if not BASE_PLACEHOLDER.fullmatch(m.group(0)) and not m.group(0).endswith(("kubernetes.io", "k8s.io", "herdrnetes.io")):
+        if not BASE_PLACEHOLDER.fullmatch(m.group(0)) and not any(m.group(0) == s or m.group(0).endswith("." + s) for s in ("kubernetes.io", "k8s.io", "herdrnetes.io")):
             out.append(f"hostname-like value {m.group(0)!r} is not a documented placeholder")
     for m in IPV4.finditer(text):
         out.append(f"IP literal {m.group(1)} in the base (environment topology belongs in an overlay)")
-    if re.search(r"^\s+namespace:", text, re.M) and "namespaceSelector" not in text:
-        out.append("namespace set in the base")
     for m in re.finditer(r"(?:ghcr\.io|quay\.io|docker\.io|registry\.[a-z0-9.-]+)/[^\s@:]+", text):
         if ".invalid/" not in m.group(0):
             out.append(f"real-looking registry reference {m.group(0)!r}")
@@ -503,6 +501,10 @@ def check_base_identifier_free(text: str) -> list[str]:
         if set(m.group(1)) != {"0"}:
             out.append("non-placeholder digest in the base")
     return out
+
+
+def check_base_namespace_free(docs: list[Doc]) -> list[str]:
+    return [f"{d['kind']}/{d['metadata']['name']} sets a namespace in the base" for d in docs if "namespace" in d["metadata"]]
 
 
 def check_base_no_transport(docs: list[Doc], text: str) -> list[str]:

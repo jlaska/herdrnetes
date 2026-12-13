@@ -49,7 +49,7 @@ def test_base_carries_no_cluster_identifiers(base_text: str) -> None:
 
 
 def test_base_has_no_namespace_storage_class_or_egress_topology(base: list[dict[str, Any]], base_text: str) -> None:
-    assert all("namespace" not in d["metadata"] for d in base)
+    assert P.check_base_namespace_free(base) == []
     assert "storageClassName" not in base_text
     eg = P.one(base, "NetworkPolicy", "herdr-egress")
     classes, problems = P.egress_classes(eg)
@@ -57,9 +57,12 @@ def test_base_has_no_namespace_storage_class_or_egress_topology(base: list[dict[
 
 
 def test_identifier_check_negative_controls(base_text: str) -> None:
-    for bad in ("image: ghcr.io/example/app@sha256:" + "0" * 64, "cidr: 192.0.2.10/32", "host: corp.internal", "storage: foo.ts.net",
+    for bad in ("image: ghcr.io/example/app@sha256:" + "0" * 64, "cidr: 192.0.2.10/32", "host: corp." + "internal", "storage: foo.ts" + ".net", "api: evil-k8s" + ".io",
                 "image: registry.example.invalid/a@sha256:" + "ab" * 32, "x: user@example.com", "cidr: 8.8.8.8/32", "ns: gw.example.com"):
         assert P.check_base_identifier_free(base_text + "\n" + bad), bad
+    docs_ns = P.render_base()
+    docs_ns[0]["metadata"]["namespace"] = "herdrnetes"
+    assert P.check_base_namespace_free(docs_ns) and P.check_base_namespace_free(P.render_base()) == []
     assert P.check_base_identifier_free(base_text + "\nname: REPLACE-gateway\nimage: registry.example.invalid/a@sha256:" + "0" * 64) == []
 
 
