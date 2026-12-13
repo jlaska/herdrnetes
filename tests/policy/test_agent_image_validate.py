@@ -217,3 +217,19 @@ def test_helper_allowlist_refuses_every_non_placeholder_without_opt_in() -> None
         assert helper(gh, "get", env={"HN_GIT_TOKEN": raw, "HN_GIT_ALLOW_RAW_TOKEN": "0"}).stdout == ""
         r = helper(gh, "get", env={"HN_GIT_TOKEN": raw, "HN_GIT_ALLOW_RAW_TOKEN": "1"})
         assert r.stdout == f"username=x-access-token\npassword={raw}\n"
+
+
+def test_helper_never_prints_a_value_with_a_line_break_even_with_opt_in() -> None:
+    gh = "protocol=https\nhost=github.com\n\n"
+    for raw in (PLACEHOLDER + "\npassword=evil", "tok\npassword=evil", "tok\r", PLACEHOLDER + "\n"):
+        for opt in ({}, {"HN_GIT_ALLOW_RAW_TOKEN": "1"}):
+            assert helper(gh, "get", env={"HN_GIT_TOKEN": raw, **opt}).stdout == ""
+
+
+def test_helper_placeholder_name_must_be_an_upper_case_env_name() -> None:
+    gh = "protocol=https\nhost=github.com\n\n"
+    pp = "openshell:resolve:" + "env:v1_"
+    for bad in (pp + "_", pp + "git_token", pp + "1X", pp + "A.B", pp + "A-B"):
+        assert helper(gh, "get", env={"HN_GIT_TOKEN": bad}).stdout == "", bad
+    for good in (pp + "GIT_TOKEN", pp + "GITHUB_TOKEN", pp + "X"):
+        assert helper(gh, "get", env={"HN_GIT_TOKEN": good}).stdout == f"username=x-access-token\npassword={good}\n"

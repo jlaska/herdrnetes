@@ -115,9 +115,9 @@ fi
 primary=$alias; also=""
 if [ -f "$state_dir/ready" ]; then
   first=$(sed -n '1s/^alias=//p' "$state_dir/ready")
-  if printf '%s' "$first" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$'; then
+  if printf '%s' "$first" | grep -Eq '^[a-z0-9][a-z0-9-]{0,31}$'; then
     primary=$first
-    also=$(sed -n 's/^also=//p' "$state_dir/ready" | grep -Ex '[a-z0-9][a-z0-9._-]{0,39}' | grep -vFx -- "$primary")
+    also=$(sed -n 's/^also=//p' "$state_dir/ready" | grep -Ex '[a-z0-9][a-z0-9-]{0,31}' | grep -vFx -- "$primary")
   fi
 fi
 if [ "$alias" != "$primary" ]; then

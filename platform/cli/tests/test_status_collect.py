@@ -270,13 +270,12 @@ def test_kubectl_access_execs_in_the_herdr_container() -> None:
 
 def test_remote_access_refuses_unsafe_token_before_running() -> None:
     from hn import config
-    from hn.errors import ParseError
     from hn.lifecycle import Context
     from hn.runner import RecordingRunner
     cfg = config.parse({"gateway": {"name": "gw", "workspace": "ws"}, "herdr": {"access": "remote", "target": "herdr-host"}})
     runner = RecordingRunner()
-    with pytest.raises(ParseError):
-        status._herdr_exec(Context(cfg, runner), ["cat", "/x; id"])
+    res = status._herdr_exec(Context(cfg, runner), ["cat", "/x; id"])
+    assert res.rc != 0 and "refused unsafe herdr argument" in res.stderr
     assert runner.calls == []
 
 
