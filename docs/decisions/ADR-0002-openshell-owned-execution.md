@@ -68,6 +68,11 @@ live experiments, mutate the cluster or gateway, or handle credentials.
 (HYP/FUT to DEM at N=2, n=1) and the Herdr-restart row; the "D2 M6 is not demonstrated" limitation (live R1 and M6 passed in EXP-009 RUN 1211-1854); the Consequences wording ("If accepted"); and the
 stale pointer to a follow-up on `docs/architecture.md`. The Decision text, Alternatives, Non-goals and Revisit triggers are unchanged.
 
+**Later MVP requirements that touch this ADR (cross-reference added 2026-12-12 with the owner's MVP definition update; it changes no decision).**
+- REQ-018 (transparent agent start) must be met within decision 1 (Herdr never creates, stops or deletes sandboxes) unless the owner accepts an amendment. The entry point and provisioning identity are decision MVP-D2 (#141). Its default, the platform CLI on the user's client under the operator identity, needs no amendment.
+- This ADR does not decide the remote-access transport for Herdr clients. That is REQ-007 and decision MVP-D1 (#140).
+- REQ-019 (several agents per Herdr workspace) extends the N=2 evidence above. It is an MVP validation item (#144), not a change of decision.
+
 ## Context
 
 ADR-0001 runs agents inside the Herdr pod, so a Herdr upgrade, rollback or pod replacement ends every agent process (EXP-001,

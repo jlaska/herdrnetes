@@ -7,7 +7,7 @@ Evidence classes used here: **DEMONSTRATED** (observed; scope and link given), *
 ## Target MVP architecture (DECIDED: ADR-0002)
 
 ```text
-Herdr desktop/SSH clients
+Herdr remote clients (native `herdr --remote`; transport per MVP-D1, none predetermined)
           |
    Herdr StatefulSet (1 replica, immutable pinned image)      <- disposable client
       |  panes run `hn-attach <sandbox> <start-time>`
@@ -24,7 +24,9 @@ Herdr desktop/SSH clients
 
 Optional mobile/integration services: separate pods (namespace decision open)
 GitOps: Argo CD drives Herdr image and declarative configuration changes
-Operator path (REQ-015): a reusable platform CLI (outside experiments/) creates, hydrates, lists, attaches and deletes sandboxes, refusing deletion of unpushed work; today experiments use harness-driven steps
+Operator path (REQ-015, REQ-018, REQ-020): a reusable platform CLI (outside experiments/) starts agents in one action
+  (provision, hydrate, credential, launch, attach), lists, attaches, diagnoses and deletes them, refusing deletion of
+  unpushed work; where the start action runs and with which identity is MVP-D2 (default: the user's client, operator identity)
 ```
 
 Ownership (DECIDED, ADR-0002): OpenShell owns the process, the agent owns the conversation, Herdr owns a disposable attachment and the user interface, a provider owns the inference credential, each sandbox owns its workspace. Herdr never creates, stops or deletes sandboxes; this holds by convention, not enforcement (OpenShell v0.1.9 role `user`; REQ-014 is Future, proposed).
@@ -65,14 +67,17 @@ One Herdr StatefulSet runs trusted shells and Claude/Codex agents in-pod, with p
 ## Scope: MVP, later hardening, research
 
 - **MVP build (DECIDED):** ADR-0002 as above. Herdr reattaching OpenShell Kata sandboxes with default PVCs plus Git push.
-- **Required for MVP completion (owner-approved Definition of MVP done, 2026-12-12; not yet designed or validated), see [roadmap](roadmap.md):**
+- **Required for MVP completion (Definition of MVP done, owner 2026-12-12, including the MVP definition update; not yet built or validated), see [roadmap](roadmap.md):**
+  - Native remote Herdr access over the simplest secure transport upstream Herdr supports, with no user-visible `kubectl`. No OpenSSH sidecar or Tailscale dependency is presumed, and the transport is decision MVP-D1 (REQ-007; #25, #140).
+  - Transparent agent start: one action provisions the sandbox, hydrates the repository, delivers the scoped credential, launches the agent and attaches a pane (REQ-018; #143). Under ADR-0002 decision 1, Herdr itself does not provision. The entry point and identity are MVP-D2 (#141).
+  - Multiple independently running agents per Herdr workspace (REQ-019; #144).
+  - Scoped repository credentials and the end-to-end workflow: hydrate, commit, push, delete, recreate, recover in a fresh sandbox (REQ-008, REQ-016, REQ-003; #26, #112, #121).
+  - Continuity across Herdr disconnects, restarts and upgrades; rollback recorded (REQ-009; #122, #25, #110).
+  - Safe cleanup and diagnostics: deletion protection per the REQ-015 rule, no-leak delete, dry-run orphan sweep, `hn status` and `hn doctor` (REQ-015, REQ-020; #121, #118, #114).
   - Platform CLI as a reusable product component with no experiment-specific names, schemes, namespaces or harness imports (REQ-015; #121).
-  - Repository hydration, commit, push and recovery in a fresh sandbox after delete and recreate (REQ-016, REQ-003; #112).
-  - Deletion protection per the rule in REQ-015 (refuse on uncommitted, untracked, stashed or unpushed work, in-progress merge/rebase or undeterminable state; override `--discard-unpushed-work`), refusals tested (REQ-016, REQ-015; #121).
-  - Scoped repository credential delivery per sandbox or repository, least privilege, never in images or Git (REQ-008; #26).
-  - Native remote Herdr access with no user-visible `kubectl` (REQ-007; #25).
+  - Deployment extensibility: environment values in overlays and components only; Helm distribution is post-MVP (REQ-021; #123, #147).
   - Gateway operations minimum: upgrade procedure and credential lifecycle (REQ-017; #123, #119). Standing audit and backup are hardening (#124).
 - **Later hardening (Future):** attach-only credential or broker (REQ-014, Alternative F; first an offline source study), Kata plus `ptrace_scope` restoration (REQ-013), optional thin Herdr plugin for UX.
-- **Later capability and research:** per-repository PVCs (REQ-010), hibernation and backup (EXP-007, REQ-012), rollback and larger N, remote and mobile access (EXP-003), reconciler. Plugin-owned lifecycle and a Herdr fork are rejected (ADR-0002).
+- **Later capability and research (post-MVP epic #146):** configurable Helm distribution (REQ-021), per-repository PVCs (REQ-010), hibernation and backup (EXP-007, REQ-012), N>2 scaling (#111), mobile and browser access (EXP-003), reconciler. Plugin-owned lifecycle and a Herdr fork are rejected (ADR-0002).
 
 See [ADR-0002](decisions/ADR-0002-openshell-owned-execution.md), [ADR-0001](decisions/ADR-0001-trusted-mvp.md) and the [experiment index](experiments/README.md). Earlier EXP-006 observation of a tmux-held process surviving Herdr pod replacement (FIND-074, FIND-076) is the alternative-B precedent; EXP-008 Stage A (local Podman) found that both gateway restart modes replaced the process under that driver (FIND-083, FIND-084); the Kubernetes driver survived a graceful gateway restart (FIND-088, FIND-089).
