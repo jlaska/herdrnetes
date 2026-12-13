@@ -22,3 +22,7 @@ experiments/exp-005-rwx/tests/simkube.py	S.LOCAL	Python constant, not a host
 experiments/exp-005-rwx/tests/simkube.py	self.local	Python attribute, not a host
 experiments/exp-008/stage-d/image/bashrc	bashrc.local	filename of per-user bashrc override, not a host
 experiments/exp-008/stage-d/tests/d1/run.sh	localhost.localdomain	standard localhost alias in test
+platform/images/herdr/bashrc	bashrc.local	filename ~/.bashrc.local (user rc hook), not a host
+tests/policy/test_deploy_base.py	10.0.0.0	synthetic negative-policy test input (invented CIDR; MVP deploy policy tests)
+tests/policy/test_deploy_base.py	10.1.2.3	synthetic secret/identifier scan test needle (invented value)
+tests/policy/test_deploy_base.py	x.tail1234.ts.net	synthetic secret/identifier scan test needle (invented tailnet-shaped name)

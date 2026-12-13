@@ -1,0 +1,34 @@
+# Production overlay WITH remote access (owner-gated, live; see docs/runbooks/deploy.md). Not referenced by the Argo CD Application
+# until the owner changes its path in an owner-authored commit.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Same namespace as ../prod (a test asserts equality): the namespace transformer must also cover the component's resources.
+namespace: herdrnetes
+resources:
+  - ../prod
+components:
+  - ../../components/remote-access
+images:
+  - name: ghcr.io/jlaska/herdrnetes-herdr-sshd
+    newName: ghcr.io/jlaska/herdrnetes-herdr-sshd
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000002
+patches:
+  # Tailnet exposure through the operator the owner installs separately (hostname and tags per the owner's ACL are set there).
+  - target:
+      kind: Service
+      name: herdr-ssh
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          tailscale.com/expose: "true"
+  - target:
+      kind: NetworkPolicy
+      name: herdr-remote-access-ingress
+    patch: |-
+      - op: replace
+        path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/kubernetes.io~1metadata.name
+        value: REPLACE-proxy-namespace
+      - op: replace
+        path: /spec/ingress/0/from/0/podSelector/matchLabels/app.kubernetes.io~1name
+        value: REPLACE-proxy

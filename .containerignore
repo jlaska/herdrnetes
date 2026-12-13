@@ -1,0 +1,11 @@
+# Build context for the image Containerfiles is the repository root; keep unrelated and private material out of it.
+.git
+.venv
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+experiments/**/local
+experiments/exp-006/local
+node_modules

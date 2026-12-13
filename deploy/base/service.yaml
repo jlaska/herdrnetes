@@ -1,0 +1,12 @@
+# Headless governing Service of the StatefulSet. It exposes no port: nothing connects to Herdr over the network
+# (remote access is the optional remote-access component).
+apiVersion: v1
+kind: Service
+metadata:
+  name: herdr
+  labels:
+    app.kubernetes.io/name: herdr
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: herdr
