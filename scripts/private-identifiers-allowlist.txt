@@ -1,0 +1,24 @@
+# Reviewed SYNTHETIC values. Format: exact-path<TAB>value<TAB>reason. Issue #38.
+# Real identifiers must be replaced with placeholders (<private-ip>, <pod-ip-N>), never listed here.
+experiments/exp-005-rwx/tests/test_cli.py	10.1.2.3	synthetic scanner/redaction test input (exp-005 tests; invented values)
+experiments/exp-005-rwx/tests/test_cli.py	a.lab.internal	synthetic scanner/redaction test input (exp-005 tests; invented values)
+experiments/exp-005-rwx/tests/test_cli.py	lab.internal	synthetic scanner/redaction test input (exp-005 tests; invented values)
+experiments/exp-005-rwx/tests/test_rwxlib.py	10.0.0.9	synthetic scanner/redaction test input (exp-005 tests; invented values)
+experiments/exp-005-rwx/tests/test_rwxlib.py	10.1.2.3	synthetic scanner/redaction test input (exp-005 tests; invented values)
+experiments/exp-005-rwx/tests/test_rwxlib.py	10.43.12.7	synthetic scanner/redaction test input (exp-005 tests; invented values)
+experiments/exp-005-rwx/tests/test_rwxlib.py	192.168.1.5	synthetic scanner/redaction test input (exp-005 tests; invented values)
+experiments/exp-005-rwx/tests/test_rwxlib.py	api.lab.internal	synthetic scanner/redaction test input (exp-005 tests; invented values)
+experiments/exp-005-rwx/tests/test_rwxlib.py	fd00:1::2	synthetic scanner/redaction test input (exp-005 tests; invented values)
+experiments/exp-005-rwx/tests/test_rwxlib.py	fileserver.home	synthetic scanner/redaction test input (exp-005 tests; invented values)
+experiments/exp-005-rwx/tests/test_rwxlib.py	talos-abc-1.lab.internal	synthetic scanner/redaction test input (exp-005 tests; invented values)
+experiments/exp-008/stage-d/d1/lib.sh	100.64.0.0	synthetic CIDR-classification test input or range label (no real host)
+experiments/exp-008/stage-d/d1/lib.sh	172.16.0.0	synthetic CIDR-classification test input or range label (no real host)
+experiments/exp-008/stage-d/tests/d1/run.sh	10.1.2.3	synthetic CIDR-classification test input or range label (no real host)
+experiments/exp-008/stage-d/tests/d1/run.sh	100.64.0.20	synthetic CIDR-classification test input or range label (no real host)
+experiments/exp-008/stage-d/tests/d1/run.sh	172.16.5.4	synthetic CIDR-classification test input or range label (no real host)
+.gitignore	settings.local	gitignored settings filename, not a host
+experiments/exp-002/image/bashrc	bashrc.local	filename of per-user bashrc override, not a host
+experiments/exp-005-rwx/tests/simkube.py	S.LOCAL	Python constant, not a host
+experiments/exp-005-rwx/tests/simkube.py	self.local	Python attribute, not a host
+experiments/exp-008/stage-d/image/bashrc	bashrc.local	filename of per-user bashrc override, not a host
+experiments/exp-008/stage-d/tests/d1/run.sh	localhost.localdomain	standard localhost alias in test
