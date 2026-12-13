@@ -20,6 +20,28 @@ URL_CRED = re.compile(r"[a-z][a-z0-9+.-]*://[^/\s:@'\"]+:[^/\s@'\"]+@")
 DOCKERCFG = re.compile(r"dockerconfigjson|\"auths\"\s*:", re.I)
 BLOB = re.compile(r"[A-Za-z0-9+/_-]{40,}={0,2}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+_HEX = re.compile(r"[0-9a-f]{40,128}")
+_WORD = re.compile(r"[a-z][a-z0-9]*|[0-9]+")  # lowercase words: random base64 almost never splits this way
+_CAMEL = re.compile(r"[A-Za-z][a-z0-9]*(?:[A-Z][a-z0-9]*)*|[0-9]+")  # allowed for a minority of segments (matchLabels)
+_PATH_WORDS = frozenset({"run", "etc", "usr", "var", "home", "opt", "tmp", "bin", "lib", "spec", "sbin", "dev", "proc", "mnt",
+                         "platform", "deploy", "images", "sshd", "keys", "herdr", "herdrnetes", "ghcr", "build", "key", "ed25519"})
+
+
+def _benign_blob(tok: str) -> bool:
+    """Not a secret: a pure hex digest (git SHA, sha256), or a path-like identifier of 3+ short lowercase words.
+
+    "Path-like" means a leading `/`, or at least one segment from a small dictionary of path words; all-lowercase
+    segments alone are not enough. A randomized negative control (below) keeps this honest.
+    """
+    if _HEX.fullmatch(tok):
+        return True
+    segs = [x for x in re.split(r"[/_-]+", tok) if x]
+    if len(segs) < 3 or not all(len(x) <= 24 and _CAMEL.fullmatch(x) for x in segs):
+        return False
+    lower = sum(1 for x in segs if _WORD.fullmatch(x))
+    if lower * 2 < len(segs):  # at least half of the segments are plain lowercase words or numbers
+        return False
+    return tok.startswith("/") or any(x in _PATH_WORDS for x in segs)
 ASSIGN = re.compile(r"^\s*(?:-\s*)?OPENSHELL_OIDC_CLIENT_SECRET\s*[=:]\s*\S+")
 KIND = re.compile(r"""^kind:\s*["']?([A-Za-z]+)["']?\s*(?:#.*)?$""", re.M)
 PLAIN_SECRET = re.compile(r"""(?<![A-Za-z])kind["']?\s*:\s*["']?Secret["']?(?![A-Za-z])""")
@@ -84,7 +106,7 @@ def scan_doc(rel: str, first: int, doc: str, out: list[str]) -> None:
                          ("credential value assignment", ASSIGN)):
             if rx.search(line):
                 out.append(f"{rel}:{n}: {name}")
-        if BLOB.search(DIGEST.sub("", line)):
+        if any(not _benign_blob(m.group(0)) for m in BLOB.finditer(DIGEST.sub("", line))):
             out.append(f"{rel}:{n}: long base64-like blob")
         e = ENVNAME.match(line)
         if e:  # `- name: SOME_TOKEN` followed by a literal `value:` in the same list item
@@ -147,6 +169,7 @@ CASES = {
     "anthropic key": "t: " + "sk-" + "ant-" + "a" * 30 + "\n",
     "aws key": "t: " + "AKIA" + "ABCDEFGHIJKLMNOP\n",
     "blob": f"x: {BLOB40}\n",
+    "blob with slashes": "x: " + "Zm9vYmFy/QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo/MDEyMzQ1Njc4OQ" + "\n",
     "plain secret": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: x\n",
     "plain secret with comment": "kind: Secret # note\n",
     "plain secret double-quoted": 'kind: "Secret"\n',
@@ -184,6 +207,7 @@ def test_hidden_directories_under_deploy_are_scanned(tmp_path: Path) -> None:
 
 
 OK_CASES = {
+    "path, git sha and hyphenated image name": "run: chmod 0600 /run/sshd-keys/keys/ssh_host_ed25519_key\nu: a@" + "3d3c42e5" * 5 + "\nt: ghcr.io/org/some-long-image-name-herdr-sshd:build\n",
     "digest and comment": f"image: reg.example/x@sha256:{'a' * 64}\n# {BLOB40}\n",
     "configmap data": "apiVersion: v1\nkind: ConfigMap\ndata:\n  config.toml: |\n    a = 1\n",
     "configmap in multidoc with sealed": "kind: ConfigMap\ndata:\n  a: b\n---\nkind: SealedSecret\nspec:\n  encryptedData:\n    env: x\n",
@@ -219,3 +243,21 @@ def test_real_sealed_secret_ciphertext_allowed_outside_templates_only(tmp_path: 
     assert scan(tree(tmp_path, "overlays/prod/cred.yaml", tpl("Ag" + BLOB40 * 5))) == []
     assert scan(tree(tmp_path, "overlays/prod/other.yaml", "x: " + "Ag" + BLOB40 * 5 + "\n")), \
         "ciphertext is tolerated only inside a SealedSecret's encryptedData"
+
+
+def test_random_tokens_are_always_flagged(tmp_path: Path) -> None:
+    """The path/digest relaxation must not let random secrets through (seeded, repeated)."""
+    import random
+    import secrets as _s
+    rng = random.Random(1234)
+    flagged = 0
+    for _ in range(300):
+        n = rng.choice([30, 36, 48, 64])
+        tok = _s.token_urlsafe(n)
+        if rng.random() < 0.5:  # sprinkle path-like separators, as base64 and path-ish secrets both do
+            tok = "/".join(tok[i:i + rng.randint(3, 12)] for i in range(0, len(tok), 8))
+        if len(tok) < 40:
+            continue
+        flagged += bool(scan(tree(tmp_path, f"overlays/p/r{flagged}.yaml", f"x: {tok}\n")))
+        assert not _benign_blob(max(re.findall(r"[A-Za-z0-9+/_-]{40,}", tok), key=len, default="")), tok
+    assert flagged >= 100
