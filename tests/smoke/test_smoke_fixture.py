@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from smokelib import FixtureHn, Report, SmokeConfig, fixture_env, hn_driver, run_smoke
 
 CFG = SmokeConfig(settle_polls=1, settle_interval_s=0)
@@ -18,12 +19,18 @@ EXPECTED_STEPS = {
     "after_restart:registered", "egress_control", "egress_denied", "audit_counts", "audit_scope",
     "upgrade:image_changed", "after_upgrade:status_exit", "git:commit_push", "git:fresh_create", "git:fresh_recovers",
     "deletion_protection", "deletion_protection:probe_reports_risk",
+    "same_workspace", "distinct_pane", "pvc_bound", "pvc_distinct", "conversation_resumes", "conversation_distinct",
+    "d7:third_started", "d7:third_deleted", "d7:same_pane", "d7:same_process", "d7:no_cross_wiring",
+    "reconnect:same_pane", "reconnect:same_process", "reconnect:no_cross_wiring",
+    "attach_kill:same_pane", "attach_kill:same_process", "attach_kill:other_unchanged",
+    "forced_pod_delete:happened", "forced_pod_delete:agent_running", "forced_pod_delete:pane_reattached",
+    "forced_pod_delete:conversation_resumes", "forced_pod_delete:layout_recorded", "forced_pod_delete:no_cross_wiring",
 }
 
 
-def go(tmp: Path, faults: tuple[str, ...] = ()) -> tuple[Report, FixtureHn]:
+def go(tmp: Path, faults: tuple[str, ...] = (), env_faults: tuple[str, ...] = ()) -> tuple[Report, FixtureHn]:
     drv = hn_driver(tmp, faults)
-    return run_smoke(drv, fixture_env(drv), CFG, sleep=lambda s: None), drv
+    return run_smoke(drv, fixture_env(drv, env_faults), CFG, sleep=lambda s: None), drv
 
 
 def failed(rep: Report) -> set[str]:
@@ -34,7 +41,7 @@ def test_fixture_mode_end_to_end(tmp_path: Path) -> None:
     rep, drv = go(tmp_path)
     assert rep.ok, rep.render()
     assert EXPECTED_STEPS <= {r.step for r in rep.results}, "a step silently disappeared"
-    assert len(rep.sandboxes) == 3  # two baseline sandboxes and the fresh one of the Git workflow
+    assert len(rep.sandboxes) == 4  # two baseline, the D7 third agent (deleted) and the fresh one of the Git workflow
     assert all(r.status == "pass" for r in rep.results)
 
 
@@ -45,9 +52,11 @@ def test_end_to_end_replays_only_known_calls_and_never_mutates_outside_the_lifec
     assert log and not [ln for ln in log if "verdict=refused" in ln]
     assert not [ln for ln in log if "MUTATING=?" in ln], "an unclassified call reached the stubs"
     mutating = [ln for ln in log if "MUTATING=1" in ln]
-    # three creates; the suite deletes nothing (its one delete attempt is refused by deletion protection)
-    assert sum("sandbox create" in ln for ln in mutating) == 3
-    assert not [ln for ln in mutating if "delete" in ln], "a delete was replayed although every delete was refused"
+    # four creates; the only delete replayed is the D7 third agent's (clean); the dirty sandbox's delete is refused
+    assert sum("sandbox create" in ln for ln in mutating) == 4
+    deletes = [ln for ln in mutating if "delete" in ln]
+    # the third's sandbox and its own per-sandbox provider, and nothing that names another sandbox
+    assert len(deletes) == 2 and all(rep.deleted[0] in ln for ln in deletes), deletes
     assert rep.cleanup and all(c.startswith(("hn delete", "git push")) for c in rep.cleanup)  # nothing deleted automatically
 
 
@@ -115,3 +124,31 @@ def test_doctor_through_the_replay_stubs_is_read_only(tmp_path: Path) -> None:
     assert got["credential"] == "unknown" and r.rc == 5
     log = drv.stub_log.read_text(encoding="utf-8").splitlines()
     assert log and not [ln for ln in log if "MUTATING=1" in ln or "MUTATING=?" in ln or "verdict=refused" in ln]
+
+
+CONTINUITY_FAULTS = [
+    ("workspace_split", "same_workspace"),
+    ("pvc_shared", "pvc_distinct"),
+    ("pvc_unbound", "pvc_bound"),
+    ("conversation_lost", "conversation_resumes"),
+    ("d7_disturbs", "d7:same_process"),
+    ("reconnect_crosswire", "reconnect:same_pane"),
+    ("reconnect_restarts_agent", "reconnect:same_process"),
+    ("attach_kill_new_pane", "attach_kill:same_pane"),
+    ("forced_delete_kills_agent", "forced_pod_delete:agent_running"),
+    ("layout_unknown", "forced_pod_delete:layout_recorded"),
+]
+
+
+@pytest.mark.parametrize(("fault", "step"), CONTINUITY_FAULTS)
+def test_negative_continuity_fault_fails_its_step_in_fixture_mode(tmp_path: Path, fault: str, step: str) -> None:
+    rep, _ = go(tmp_path, env_faults=(fault,))
+    assert not rep.ok and step in failed(rep), (fault, sorted(failed(rep)))
+
+
+def test_forced_pod_delete_has_a_result_slot_per_agent(tmp_path: Path) -> None:
+    rep, _ = go(tmp_path)
+    ps = rep.per_sandbox()
+    for n in rep.sandboxes[:2]:
+        assert {ps[n][f"forced_pod_delete:{s}"] for s in ("agent_running", "pane_reattached", "conversation_resumes")} == {"pass"}
+        assert ps[n]["pvc_bound"] == "pass" and ps[n]["conversation_resumes"] == "pass"

@@ -23,6 +23,21 @@ Run after every change to the Herdr image digest, agent image digest, or OpenShe
 6. [ ] (live) Attach the per-sandbox result JSON (sanitized; no hostnames or principals beyond role names) to the PR or issue.
 7. [ ] If a check fails: do not promote; follow `rollback.md`; record the result and owner disposition.
 
+## Continuity steps (REQ-009, REQ-019; MVP-D7)
+
+After the upgrade check, per agent (two agents in one Herdr workspace): `same_workspace`, `distinct_pane`, `pvc_bound` (own bound PVC), `conversation_resumes` (own conversation), plus `pvc_distinct` and `conversation_distinct`. Then:
+
+| Step | What happens | Pass means |
+| --- | --- | --- |
+| `d7:*` | a third agent is started and deleted (plain `hn delete`, clean tree) while the two continue | the two have the same pane and agent process start time afterwards, no cross-wiring |
+| `reconnect:*` | the Herdr client disconnects and reconnects | same pane and process start per agent |
+| `attach_kill:*` | the hn-attach child of one agent is killed; bounded settle polls are the retry budget | same pane and process for it, the other agent unchanged |
+| `forced_pod_delete:*` | the Herdr pod is deleted without grace | see below |
+
+**Forced Herdr pod deletion (ADR-0002; `upgrade.md` "forced restart").** Expected outcome: the pod UID changes; every agent keeps running in its sandbox (same process start; conversation still resumes); panes reattach after the pod returns (a new pane id is acceptable; registered, `reattach=auto`, not cross-wired); the restored layout may be older than the last save, which is recorded (`layout_recorded`: `older` or `saved` pass, `unknown` fails), never asserted current. Result slots per agent: `forced_pod_delete:agent_running`, `:pane_reattached`, `:conversation_resumes` (blocked slots are emitted per agent when the step cannot run). This is a forced restart, not evidence for a graceful restart or an upgrade.
+
+Live probes (all optional inputs; unset means the step is **blocked**, never pass): `HN_SMOKE_PANE_CMD` (runs in the Herdr pod with the sandbox name appended; prints `{"pane","workspace"}`), `HN_SMOKE_AGENT_START_CMD` (in the sandbox; prints the agent process start time), `HN_SMOKE_CONV_CMD` (in the sandbox; prints `{"id","resumes"}`), `HN_SMOKE_LAYOUT_CMD` (in the Herdr pod; prints `saved` or `older`). PVC lookup assumes the label `openshell.io/sandbox=<name>` (unverified). Disruptive: `HN_SMOKE_RECONNECT_CMD` (the operator's command that disconnects and reconnects the native `herdr --remote` client; blocked on #25, sshd sidecar transport), and `HN_SMOKE_ALLOW_FORCED_POD_DELETE=1` for the forced deletion; both sit behind the same owner authorization record. Not run by this change.
+
 ## Live mode
 
 (live; needs owner authorization)

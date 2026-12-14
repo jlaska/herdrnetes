@@ -32,7 +32,7 @@ def test_positive_all_pass_with_per_sandbox_results() -> None:
     rep = run_smoke(sim, sim, CFG, sleep=lambda s: None)
     assert rep.ok, rep.render()
     per = rep.per_sandbox()
-    assert len(per) == 3 and rep.cleanup and all(c.startswith(('hn delete', 'git push')) for c in rep.cleanup)  # two smoke sandboxes plus the fresh recovery sandbox
+    assert len(per) == 4 and rep.cleanup and all(c.startswith(('hn delete', 'git push')) for c in rep.cleanup)  # two smoke sandboxes, the D7 third agent and the fresh recovery sandbox
     first, second = sorted(per)[:2]
     for n in (first, second):
         assert per[n]["after_restart:reattach_auto"] == "pass" and per[n]["egress_denied"] == "pass"
@@ -63,6 +63,48 @@ def test_negative_controls_each_fault_fails_its_check(faults: Faults, failing: s
     bad = [k for k, v in results.items() if v == "fail"]
     assert any(k.startswith(failing) for k in bad), (failing, bad)
     assert not run_smoke(Sim(faults=faults), Sim(faults=faults), CFG, sleep=lambda s: None).ok
+
+
+@pytest.mark.parametrize(("fault", "step"), [
+    ("workspace_split", "same_workspace"), ("pvc_shared", "pvc_distinct"), ("pvc_unbound", "pvc_bound"),
+    ("conversation_lost", "conversation_resumes"), ("d7_disturbs", "d7:same_process"),
+    ("reconnect_crosswire", "reconnect:same_pane"), ("reconnect_restarts_agent", "reconnect:same_process"),
+    ("attach_kill_new_pane", "attach_kill:same_pane"), ("forced_delete_kills_agent", "forced_pod_delete:agent_running"),
+    ("layout_unknown", "forced_pod_delete:layout_recorded"),
+])
+def test_negative_continuity_faults_fail_their_step(fault: str, step: str) -> None:
+    sim = Sim(faults=Faults(agent_faults=(fault,)))
+    rep = run_smoke(sim, sim, CFG, sleep=lambda s: None)
+    assert not rep.ok and any(r.step == step and r.status == "fail" for r in rep.results), rep.render()
+
+
+def test_reconnect_crosswire_is_scored_per_sandbox_and_globally() -> None:
+    sim = Sim(faults=Faults(agent_faults=("reconnect_crosswire",)))
+    rep = run_smoke(sim, sim, CFG, sleep=lambda s: None)
+    per = rep.per_sandbox()
+    a, b = sorted(per)[:2]
+    assert per[a]["reconnect:same_pane"] == "fail" and per[b]["reconnect:same_pane"] == "fail"
+
+
+def test_blocked_continuity_probe_is_blocked_and_does_not_hide_other_steps() -> None:
+    class NoReconnect(Sim):
+        def client_reconnect(self) -> None:
+            raise Blocked("reconnect transport not available (#25)")
+    sim = NoReconnect()
+    rep = run_smoke(sim, sim, CFG, sleep=lambda s: None)
+    assert not rep.ok and any(r.step == "reconnect" and r.status == "blocked" for r in rep.results)
+    assert any(r.step == "attach_kill:same_pane" and r.status == "pass" for r in rep.results)
+    assert any(r.step == "git:fresh_recovers" and r.status == "pass" for r in rep.results)
+
+
+def test_forced_pod_delete_blocked_fills_a_blocked_slot_per_agent() -> None:
+    class NoForce(Sim):
+        def force_delete_herdr_pod(self) -> None:
+            raise Blocked("forced deletion not authorized")
+    sim = NoForce()
+    rep = run_smoke(sim, sim, CFG, sleep=lambda s: None)
+    slots = [r for r in rep.results if r.step == "forced_pod_delete:agent_running"]
+    assert len(slots) == 2 and all(r.status == "blocked" and r.sandbox for r in slots) and not rep.ok
 
 
 def test_cross_wire_is_scored_per_sandbox_not_globally() -> None:
@@ -104,10 +146,12 @@ def test_audit_events_for_other_sandboxes_are_out_of_scope() -> None:
 def test_cleanup_lists_exact_commands_and_deletes_nothing() -> None:
     sim = Sim()
     rep = run_smoke(sim, sim, CFG, sleep=lambda s: None)
+    assert len(rep.deleted) == 1  # only the D7 third agent, deleted on purpose through plain `hn delete` (clean tree)
     for n in rep.sandboxes:
-        assert f"hn delete {n} --discard-unpushed-work --confirm {n}" in rep.cleanup
+        line = f"hn delete {n} --discard-unpushed-work --confirm {n}"
+        assert (line in rep.cleanup) == (n not in rep.deleted)  # an already-deleted sandbox is not listed for cleanup
     assert any(c.startswith("git push origin --delete smoke/") for c in rep.cleanup)
-    assert len(sim.sandboxes) == 3  # nothing removed (the dirty one was refused)
+    assert len(sim.sandboxes) == 3  # four created, the third removed; the dirty one was refused
 
 
 def test_cleanup_is_listed_even_when_a_step_blocks_midway() -> None:
@@ -132,7 +176,7 @@ def test_only_names_reported_by_create_are_adopted() -> None:
     sim = Sim()
     sim.sandboxes.append("hn-preexist-00000")  # present before the run; not created by it
     run_smoke(sim, sim, CFG, sleep=lambda s: None)
-    assert "hn-preexist-00000" not in sim.adopted and len(sim.adopted) == 3
+    assert "hn-preexist-00000" not in sim.adopted and len(sim.adopted) == 4  # two, the D7 third, the fresh one
     assert "hn-preexist-00000" not in sim.dirty
 
 
