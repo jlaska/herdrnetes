@@ -31,7 +31,7 @@ HN_REQUIRE_FILLED=1 uv run pytest -q tests/policy/test_deploy_base.py   # fails 
 Owner decisions and inputs, none of which an agent may create:
 
 1. Registry location (the manifests assume `ghcr.io/jlaska/herdrnetes-herdr` and `...-herdr-sshd`; change repository names in
-   `deploy/images.lock.yaml`, the overlays and `deploy/base/statefulset.yaml` together if different).
+   `deploy/images.lock.yaml` and the overlays' `images:` entries together if different; the base names only a placeholder repository).
 2. Cluster values: gateway namespace, gateway pod label, the IdP address(es) (`/32` ipBlocks), StorageClass whose **PV reclaim policy
    is `Retain`**, the gateway name and its public CA certificate for `deploy/overlays/prod/gateway-config/`.
 3. A credential file in the `platform/contract/cred-file.md` format, sealed with the cluster's sealed-secrets controller key into
@@ -115,3 +115,36 @@ authorized keys into `deploy/components/remote-access/sealedsecret-ssh.yaml` (ev
 labels in `deploy/overlays/prod-remote`. The live validation sequence is section 8 of that research document. (live; needs owner authorization)
 The server-as-session-leader entrypoint change in that document is not implemented here: until it is rehearsed offline and authorized, the
 stock client shows a default-No restart prompt on each attach and the shim refuses `server stop`.
+
+## Extension points (REQ-021)
+
+`deploy/base` is a generic skeleton: no namespace, registry, StorageClass, gateway or IdP topology, and no remote-access transport. It renders
+alone (`kubectl kustomize deploy/base`) and holds only placeholder forms (an all-zero digest, a `registry.example.invalid` repository).
+Everything environment-specific is supplied by an overlay. Each input is addressed by resource name (no list-index patch paths).
+
+| Input (register name) | Where it is set | Example placeholder | Covered by |
+| --- | --- | --- | --- |
+| `namespace` | `namespace:` and `namespace.yaml` in the overlay | `herdrnetes` | `test_deploy_base.py` (namespace checks), `test_deploy_extensibility.py` |
+| `image-repository-and-digest` | overlay `images:` (name maps the base placeholder repository) | `ghcr.io/jlaska/herdrnetes-herdr`, digest `sha256:...01` | `check_images`, `test_deploy_images.py`, digest-pin lint |
+| `storage-class` | `patch-storage.yaml` | `REPLACE-storage-class` | values register; PVC template equality test |
+| `gateway-egress` | `patch-egress.yaml` (appended to `herdr-egress`) | `REPLACE-gateway-namespace`, `REPLACE-gateway`, TCP 8080 | `check_network_policy` (egress set is exactly gateway and IdP) |
+| `idp-egress` | `patch-egress.yaml` | `192.0.2.10/32` (RFC 5737), TCP 443 | `check_network_policy` (single /32) |
+| `gateway-registry` | `gateway-config/` files and `patch-gateway-config.yaml` | `REPLACE-gateway-service` | values register; release gate |
+| `gateway-credential` | `sealedsecret-credential.yaml` | `PLACEHOLDER-sealed-by-owner` | `check_no_plaintext_secrets`, credential mount checks |
+
+`tests/policy/test_deploy_extensibility.py` renders the base and the prod overlay, diffs them, and fails if any differing field is not in
+this register (`ENV_VALUE_REGISTER` in `tests/policy/deploy_policy.py`), if a register entry is no longer set by any overlay, or if an entry is missing from
+this table. To add an environment value: set it in an overlay, add it to `ENV_VALUE_REGISTER`, and add a row here. The same test file asserts the base has
+no cluster identifiers and no transport surface (no sshd, ssh or 2222, no LoadBalancer or NodePort Service, no tailscale annotation).
+
+Optional components (kustomize components under `deploy/components/`, enabled by an overlay):
+
+- `remote-access`: the sshd sidecar, its Service and ingress policy (REQ-007, MVP-D1). Enabled by `deploy/overlays/prod-remote`; see the remote access documentation. Not part of the base.
+- Provisioner: a separate component holding create authority for starting agents is planned (MVP-D2, ADR-0003, #141). ADR-0003 is a draft and not accepted; nothing is implemented here.
+
+Adding a new environment: copy `deploy/overlays/prod` to `deploy/overlays/<name>`, change the `namespace`, the `images:` repository and digest, the
+two patch files, the gateway config files and the sealed credential, then add the overlay to the policy tests' render list and an Argo CD
+Application path (`deploy/argocd`, owner-authored). Run `tools/check.sh`; every existing security check runs against each overlay you add.
+
+A configurable Helm distribution is post-MVP (#147). It must preserve digest pinning of every image, the default-deny and egress-set checks, and
+Argo CD compatibility (plain rendered manifests that sync without hooks that need cluster-side secrets).

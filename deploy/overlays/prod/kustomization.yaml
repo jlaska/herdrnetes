@@ -12,36 +12,25 @@ configMapGenerator:
     files:
       - metadata.json=gateway-config/metadata.json
       - ca.crt=gateway-config/ca.crt
-# Image digests (REQ-002). Kept equal to deploy/images.lock.yaml by tests/policy. No tags.
+# Image repository and digest (REQ-002). The base names a placeholder repository; this maps it to the real one. Digest kept equal to
+# deploy/images.lock.yaml by tests/policy. No tags.
 images:
-  - name: ghcr.io/jlaska/herdrnetes-herdr
+  - name: registry.example.invalid/herdrnetes/herdr
     newName: ghcr.io/jlaska/herdrnetes-herdr
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000001
 patches:
-  # Egress: gateway Service pods and IdP only (plus DNS in the base).
-  - target:
+  # Environment-specific inputs, each a patch file addressed by resource NAME (never by list index):
+  #   patch-egress.yaml   gateway namespace/pod labels/port and the IdP address (appended to NetworkPolicy herdr-egress)
+  #   patch-storage.yaml  StorageClass of the home PVC
+  # The full register is in docs/runbooks/deploy.md "Extension points (REQ-021)" and enforced by tests/policy/test_deploy_extensibility.py.
+  - path: patch-egress.yaml
+    target:
       kind: NetworkPolicy
       name: herdr-egress
-    patch: |-
-      - op: replace
-        path: /spec/egress/1/to/0/namespaceSelector/matchLabels/kubernetes.io~1metadata.name
-        value: REPLACE-gateway-namespace
-      - op: replace
-        path: /spec/egress/1/to/0/podSelector/matchLabels/app.kubernetes.io~1name
-        value: REPLACE-gateway
-      - op: replace
-        path: /spec/egress/1/ports/0/port
-        value: 8080
-      - op: replace
-        path: /spec/egress/2/to/0/ipBlock/cidr
-        value: 192.0.2.10/32
-  - target:
+  - path: patch-storage.yaml
+    target:
       kind: StatefulSet
       name: herdr
-    patch: |-
-      - op: replace
-        path: /spec/volumeClaimTemplates/0/spec/storageClassName
-        value: REPLACE-storage-class
   # Strategic merge keyed by container and volume NAME (not list index).
   - path: patch-gateway-config.yaml
     target:
